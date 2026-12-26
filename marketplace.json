@@ -24,7 +24,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/account-pool-balanced",
-          "range": "^0.4.171",
+          "range": "^0.4.172",
           "tagPrefix": "account-pool-balanced/"
         }
       },
@@ -50,7 +50,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/automation-catalog",
-          "range": "^0.1.35",
+          "range": "^0.1.36",
           "tagPrefix": "automation-catalog/"
         }
       },
@@ -76,7 +76,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/vpn-guard",
-          "range": "^0.1.51",
+          "range": "^0.1.52",
           "tagPrefix": "vpn-guard/"
         }
       },
@@ -102,7 +102,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-projects",
-          "range": "^0.2.16",
+          "range": "^0.2.17",
           "tagPrefix": "oxi-projects/"
         }
       },
@@ -131,7 +131,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/model-connections",
-          "range": "^0.1.9",
+          "range": "^0.1.10",
           "tagPrefix": "model-connections/"
         }
       },
@@ -184,7 +184,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/federation-pilot",
-          "range": "^0.2.22",
+          "range": "^0.2.23",
           "tagPrefix": "federation-pilot/"
         }
       },

@@ -28,7 +28,7 @@ const request = () => new Request("https://pool.test/grok/v1/responses", {
   headers: {
     "content-type": "application/json",
     "x-grok-model-override": "grok-build",
-    "x-unrelated-header": "drop-me",
+    "x-unrelated-header": "kept",
   },
   body: JSON.stringify({ model: "grok-build", input: "fixture" }),
 });
@@ -43,7 +43,7 @@ describe("Grok adapter", () => {
     expect(headers.get("authorization")).toBe("Bearer synthetic-access-token");
     expect(headers.get("x-xai-token-auth")).toBe("xai-grok-cli");
     expect(headers.get("x-grok-model-override")).toBe("grok-build");
-    expect(headers.has("x-unrelated-header")).toBe(false);
+    expect(headers.get("x-unrelated-header")).toBe("kept");
   });
 
   it("routes API-key accounts to the configured xAI endpoint", () => {

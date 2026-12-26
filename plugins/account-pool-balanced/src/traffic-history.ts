@@ -21,6 +21,7 @@ const counters = z.object({
   upstreamAuthErrors: count, upstream5xx: count, localHeld429: count,
   upstream503: count.default(0), codexSseOverloads: count.default(0), accountSwitches: count.default(0), accountSwitchSuccesses: count.default(0),
   authRefreshes: count.default(0), authRefreshSucceeded: count.default(0), authRefreshTransient: count.default(0),
+  catalogRequests: count.default(0), catalogAttempts: count.default(0), catalogErrors: count.default(0),
   authRefreshRejected: count.default(0), authRefreshFailed: count.default(0), lastUpstream503At: count.default(0), lastAuthRefreshFailureAt: count.default(0),
   queueWaits: count, queueFailures: count, queueWaitMs: count,
   streamEnds: count, streamErrors: count, streamCanceled: count, streamMs: count,
@@ -37,7 +38,7 @@ const rowSchema = counters.extend({
 type Row = z.infer<typeof rowSchema>;
 const snapshotSchema = z.object({
   schema: z.literal('bb-account-pool/traffic-history/1'),
-  overloadDetailStartedAt: count.optional(),
+  overloadDetailStartedAt: count.optional(), catalogSplitStartedAt: count.optional(),
   startedAt: count, extendedCountersStartedAt: count.optional(), capacityDroppedEvents: count, capacityEvictedBuckets: count, rows: z.array(rowSchema).max(HISTORY_MAX_ROWS),
 });
 const empty = (): Counters => Object.fromEntries(Object.keys(counters.shape).map(k => [k, 0])) as Counters;
@@ -50,6 +51,8 @@ export class TrafficHistory {
   private startedAt: number;
   private extendedCountersStartedAt: number;
   private overloadDetailStartedAt: number;
+  /** Before this, reads of the model list were counted among the requests to a model. */
+  private catalogSplitStartedAt: number;
   private detailCount = 0;
   private capacityDroppedEvents = 0;
   private capacityEvictedBuckets = 0;
@@ -57,7 +60,7 @@ export class TrafficHistory {
   private dirty = false;
   private writing: Promise<void> | null = null;
   private lastPruneHour = -1;
-  constructor(private readonly file: string, private readonly now = Date.now) { this.startedAt = this.extendedCountersStartedAt = this.overloadDetailStartedAt = now(); }
+  constructor(private readonly file: string, private readonly now = Date.now) { this.startedAt = this.extendedCountersStartedAt = this.overloadDetailStartedAt = this.catalogSplitStartedAt = now(); }
 
   async initialize(): Promise<void> {
     try {
@@ -74,6 +77,7 @@ export class TrafficHistory {
         if (this.extendedCountersStartedAt > this.now()) throw Error("future extended coverage");
         this.overloadDetailStartedAt = data.overloadDetailStartedAt ?? this.now();
         if (this.overloadDetailStartedAt > this.now()) throw Error('future detail coverage');
+        this.catalogSplitStartedAt = Math.min(data.catalogSplitStartedAt ?? this.now(), this.now());
         this.capacityDroppedEvents = data.capacityDroppedEvents;
         this.capacityEvictedBuckets = data.capacityEvictedBuckets;
         const originalKeys=new Set<string>();
@@ -103,7 +107,7 @@ export class TrafficHistory {
           if(row.clientHash!==null||row.projectId!==null)this.dirty=true;
         }
       }
-    } catch { this.rows.clear(); this.detailCount = 0; this.overloadDetailStartedAt = this.startedAt = this.now(); this.extendedCountersStartedAt = this.now(); this.storageFailures++; }
+    } catch { this.rows.clear(); this.detailCount = 0; this.catalogSplitStartedAt = this.overloadDetailStartedAt = this.startedAt = this.now(); this.extendedCountersStartedAt = this.now(); this.storageFailures++; }
     this.prune();
   }
 
@@ -131,10 +135,13 @@ export class TrafficHistory {
       row = { ...identity, ...empty() }; this.rows.set(id, row);
     }
     const inc = (k: keyof Counters, n = 1) => { row![k] = add(row![k], n); };
-    if (r.event === 'request') inc('requests');
-    if (r.event === 'attempt') { inc('attempts'); if (r.attempt === 1) inc('firstDispatches'); }
+    // A read of the model list is not a request to a model. Its refusals still tell about the account.
+    const catalog = r.requestKind === 'models';
+    if (r.event === 'request') inc(catalog ? 'catalogRequests' : 'requests');
+    if (r.event === 'attempt' && catalog) inc('catalogAttempts');
+    else if (r.event === 'attempt') { inc('attempts'); if (r.attempt === 1) inc('firstDispatches'); }
     if (r.event === 'upstream') {
-      inc('upstreamResponses');
+      if (!catalog) inc('upstreamResponses');
       if (r.status === 503) { inc('upstream503'); row.lastUpstream503At = Math.max(row.lastUpstream503At,r.at); }
       if (r.status === 429) { inc('upstream429'); row.lastUpstream429At = Math.max(row.lastUpstream429At,r.at); }
       if (r.status === 401 || r.status === 403) { inc('upstreamAuthErrors'); row.lastAuthErrorAt = Math.max(row.lastAuthErrorAt,r.at); }
@@ -155,7 +162,8 @@ export class TrafficHistory {
       inc('queueWaits'); if (r.status === 503) { inc('queueFailures'); row.lastQueueFailureAt = Math.max(row.lastQueueFailureAt,r.at); }
       inc('queueWaitMs', Math.floor(r.durationMs ?? 0));
     }
-    if (r.event === 'stream-end') {
+    if (r.event === 'stream-end' && catalog) { if (r.outcome === 'error') inc('catalogErrors'); }
+    else if (r.event === 'stream-end') {
       if (r.provider === 'codex' && r.codexSseOverload !== undefined) {
         inc('codexSseOverloads');
         if (r.accountId && r.model && publicModelSchema.safeParse(r.model).success) {
@@ -175,7 +183,7 @@ export class TrafficHistory {
       if (r.outcome === 'canceled') inc('streamCanceled');
     }
     // The hub increments the account count before dispatch observation, and decrements at stream end.
-    if (r.event === 'attempt' || r.event === 'upstream')
+    if (!catalog && (r.event === 'attempt' || r.event === 'upstream'))
       row.peakAccountInFlight = Math.max(row.peakAccountInFlight, r.accountInFlight);
     this.dirty = true;
   }
@@ -184,7 +192,7 @@ export class TrafficHistory {
     this.prune();
     return {
       schema: 'bb-account-pool/traffic-history/1' as const, startedAt: this.startedAt,
-      overloadDetailStartedAt:this.overloadDetailStartedAt, overloadDetails:this.detailCount,
+      overloadDetailStartedAt:this.overloadDetailStartedAt, overloadDetails:this.detailCount, catalogSplitStartedAt:this.catalogSplitStartedAt,
       observedAt: this.now(), extendedCountersStartedAt:this.extendedCountersStartedAt, retentionMs: HISTORY_TTL_MS, bucketMs: HOUR_MS,
       maxRows: HISTORY_MAX_ROWS, maxBytes: HISTORY_MAX_BYTES,
       coverage: 'forward-events-since-start' as const,
@@ -241,7 +249,7 @@ export class TrafficHistory {
     this.prune(); if (!this.dirty) return;
     this.dirty = false;
     const data = { schema: 'bb-account-pool/traffic-history/1', startedAt: this.startedAt, extendedCountersStartedAt:this.extendedCountersStartedAt,
-      overloadDetailStartedAt:this.overloadDetailStartedAt,
+      overloadDetailStartedAt:this.overloadDetailStartedAt, catalogSplitStartedAt:this.catalogSplitStartedAt,
       capacityDroppedEvents: this.capacityDroppedEvents, capacityEvictedBuckets: this.capacityEvictedBuckets, rows: [...this.rows.values()] };
     this.writing = (async () => {
       try {

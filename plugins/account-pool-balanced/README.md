@@ -35,7 +35,7 @@ bb plugin install vpn-guard@oxi-public
 # bb plugin install oxi-provider-icons@oxi-public
 ```
 
-See also [external clients](docs/external-clients.md) and [updating Pooler](docs/updating.md).
+See also [external clients](docs/external-clients.md), [headers between a caller and a provider](docs/provider-headers.md) and [updating Pooler](docs/updating.md).
 
 # Account quotas
 
@@ -223,7 +223,8 @@ or 403 to a catalog request of the account, or a Guard refusal of a refresh, era
 catalogs.
 
 The kind of request is the upstream URL with `client_version`, the exit profile and the
-forwarded headers except the media type, the coding and session identifiers. A read with
+forwarded headers except the media type, the coding and session identifiers. Which headers a
+read of the model list carries is in [provider headers](docs/provider-headers.md). A read with
 a session identifier, and an answer with `Vary: *` or without context windows, never use
 the memory. It holds up to 64 catalogs and 16 MiB, drops the least recently used first and
 is empty after a restart. The model catalog log shows `memory` or `stale` as the cache

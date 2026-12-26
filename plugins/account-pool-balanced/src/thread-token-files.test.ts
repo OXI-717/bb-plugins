@@ -1,7 +1,9 @@
+import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, readdir, rm, stat, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, expect, it} from 'vitest';
+import {ZodError} from 'zod';
 import {HubTokenStore} from './store.js';
 
 const dirs: string[] = [];
@@ -70,4 +72,42 @@ it('prefers the newer key when an older version ran in between and does not brin
   await store.remove('host-one');
   expect(await legacyFiles(dir)).toEqual([]);
   expect(await new HubTokenStore(dir, () => 7000).authenticate(rotated)).toBeNull();
+});
+
+const hashOf = (hostId: string, threadId: string) => createHash('sha256').update(JSON.stringify([hostId, 'project-a', threadId])).digest('hex');
+
+it('neither loses a new key nor returns a removed one when both change the same file at the same time', async () => {
+  const dir = await folder();
+  const store = new HubTokenStore(dir, () => 1000);
+  const issue = (host: string, thread: string) => store.forThread(host, 'project-a', thread);
+  // Every thread below belongs to one file.
+  const names = (host: string) => Array.from({length: 400}, (_, i) => `thread-${i}`).filter(thread => hashOf(host, thread)[0] === '0');
+  const [gone, stays, fresh] = [names('host-gone'), names('host-stays'), names('host-new')];
+  for (const list of [gone, stays, fresh]) expect(list.length).toBeGreaterThan(5);
+  const removed = await Promise.all(gone.map(thread => issue('host-gone', thread)));
+  const kept = await Promise.all(stays.map(thread => issue('host-stays', thread)));
+  const half = Math.floor(fresh.length / 2);
+  const before = fresh.slice(0, half).map(thread => issue('host-new', thread));
+  const removal = store.remove('host-gone');
+  const after = fresh.slice(half).map(thread => issue('host-new', thread));
+  const added = await Promise.all([...before, ...after]);
+  await removal;
+  expect((await readdir(dir)).filter(name => name.startsWith('thread-tokens-'))).toEqual(['thread-tokens-0.json']);
+  for (const reader of [store, new HubTokenStore(dir, () => 1000)]) {
+    for (const token of removed) expect(await reader.authenticate(token)).toBeNull();
+    for (const token of kept) expect(await reader.authenticate(token)).toBe('host-stays');
+    for (const token of added) expect(await reader.authenticate(token)).toBe('host-new');
+  }
+});
+
+it.each(['', 'short', 'A'.repeat(64), `${'0'.repeat(63)}g`, `${'0'.repeat(64)}\n`, '0'.repeat(65)])('refuses to store a thread key with the damaged hash %j', async hash => {
+  const dir = await folder();
+  const store = new HubTokenStore(dir, () => 1000);
+  await store.initialize();
+  const save = (store as unknown as {saveThreads(changes: Map<string, null>): Promise<void>}).saveThreads.bind(store);
+  await expect(save(new Map([[`thread_scope_${hash}`, null]]))).rejects.toThrow(ZodError);
+  expect(await readdir(dir)).toEqual([]);
+  // The same call takes a key in the right form.
+  await save(new Map([[`thread_scope_${'a'.repeat(64)}`, null]]));
+  expect(await readdir(dir)).toEqual(['thread-tokens-a.json']);
 });

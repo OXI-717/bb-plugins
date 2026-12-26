@@ -23,7 +23,7 @@ ERROR_PATTERNS = (
 
 FAILED_COMMAND = re.compile(
     r'(?:Source unavailable \(|Source command failed: )'
-    r'((?:bb|aim-auto|launchctl|systemctl|journalctl|sysctl|log)(?: [a-z][a-z_-]{0,40}){0,5}|external command)'
+    r'((?:bb|aim-auto|launchctl|systemctl|sysctl|log)(?: [a-z][a-z_-]{0,40}){0,5}|external command)'
     r': (exit \d{1,3}|signal \d{1,3}|timeout|response too large|rejected)(?=\)|\s|"|$)')
 
 

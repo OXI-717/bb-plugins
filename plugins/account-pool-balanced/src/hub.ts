@@ -2,9 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
+import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
+import { accountDay, dayFigures } from './codex-usage-history.js';
+import { codexVersion, requestKind, type CodexTokens } from './codex-usage.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
-import { inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
+import { clientHash, inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import {GuardRequiredError} from './network-errors.js';
 import { headerReadings, reserveRefusal, savedReadings } from "./account-remaining.js";
@@ -133,18 +136,6 @@ const SUBSCRIPTION_CATALOG_TIMEOUT_MS = 4_200;
 /** This pool could not look now. It says nothing about what the credential may use. */
 const TRANSIENT_CATALOG_ERRORS: ReadonlySet<string | null> = new Set(["POOL_QUEUE_TIMEOUT", "POOL_QUEUE_FULL",
   "POOL_CATALOG_EXPIRED", "POOL_SHUTTING_DOWN", "POOL_MAINTENANCE", "VPN_GUARD_UNAVAILABLE"]);
-const DROPPED_RESPONSE_HEADERS = new Set([
-  "content-encoding",
-  "content-length",
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-]);
 
 /** Providers whose accounts can have an assigned exit, which an account-scoped client requires. */
 const scopedProvider = (provider: PoolProvider): boolean => provider === "codex" || provider === "claude";
@@ -550,6 +541,18 @@ export class AccountPoolHub {
 
   observations(limit=100) { return this.options.journal?.snapshot(limit) ?? { unavailable:true }; }
   trafficDiagnostics(from:number,to:number){return this.options.journal?.historySummary(from,to)??{unavailable:true as const};}
+  /** Token counts of Codex answers, with the machines and keys behind the hashes of this page. */
+  async codexUsage(offset = 0, limit = 100) {
+    const usage = this.options.journal?.codexUsage(offset,limit);
+    if (!usage) return { unavailable:true as const };
+    const shown = new Set([...usage.rows, ...usage.day.clients].map(row => row.clientHash));
+    const clients = (await this.options.hubTokens.list()).map(({hostId}) => ({clientHash:clientHash(hostId),hostId})).filter(row => shown.has(row.clientHash));
+    return { ...usage, clients };
+  }
+  codexClientDay(hostId: string) {
+    const row = this.options.journal?.codexUsageDay().clients.find(row => row.clientHash === clientHash(hostId));
+    return row ? dayFigures(row) : { responses:0, withUsage:0, cachedShare:null, averageInputTokens:null };
+  }
   trafficHistory(offset = 0, limit = 100) { return this.options.journal?.historySnapshot(offset,limit) ?? { unavailable:true as const }; }
   private observe(trace: Trace, fields: Partial<Observation>): void {
     try {
@@ -684,7 +687,7 @@ export class AccountPoolHub {
       // A conversation has its own account and exit. Only the ordinary way may look them up.
       if (affinityId !== null) return null;
       const kindFor = (account: Account) => catalogKind(adapter.upstreamUrl(request, this.options.getSettings()), request.headers,
-        adapter.requestHeaders(request.headers, account, KIND_SECRET));
+        sharedReadHeaders(adapter.requestHeaders(request.headers, account, KIND_SECRET)));
       const tokens = this.options.hubTokens;
       const issuance = tokens.catalogRevision?.(credential);
       const quotaException = () => accountScope !== undefined && tokens.allowsQuotaException?.(credential, accountScope) === true;
@@ -1164,13 +1167,15 @@ export class AccountPoolHub {
     };
     const activeFor = (provider: PoolProvider) => this.activeAccounts.get(provider)?.accountId ??
       [...this.activeAccounts].filter(([key]) => key.startsWith(`${provider}:`)).at(-1)?.[1].accountId ?? null;
+    const hosts = await this.options.hubTokens.list();
+    const day = this.options.journal?.codexUsageDay();
     return {
       route: this.options.route,
       vpn: { state: vpnState, blockedProviders,guardEnabled:settings.vpnGuardEnabled,assurance:vpnEvidence.assurance,reason:vpnEvidence.reason },
       enabledAccountCount: accounts.filter((account) => account.enabled).length,
       inFlight: this.inFlightCount(),
       accepting: this.accepting,
-      hosts: await this.options.hubTokens.list(),
+      hosts,
       activeAccounts: {
         claude: activeFor("claude"),
         codex: activeFor("codex"),
@@ -1216,6 +1221,7 @@ export class AccountPoolHub {
           eligible: eligibleIds.has(account.id),
           status: accountStatus(account, quota, limits, now),
           ...(team ? { teamKeys: team } : {}),
+          ...(day && account.provider === "codex" ? { codexDay: accountDay(day, account.id, hosts.map(host => host.hostId)) } : {}),
         };
       }),
     };
@@ -1320,6 +1326,7 @@ export class AccountPoolHub {
     );
     const candidateIds = new Set(accounts.map((account) => account.id));
     const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
+    const audience: Audience = isExternalClient(hostId) ? "key" : "bb";
     const parsed = adapter.parseRequest(body, request.headers, request);
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
@@ -1328,7 +1335,9 @@ export class AccountPoolHub {
       (adapter.provider === "codex" || (purpose === undefined && scopedProvider(adapter.provider))) &&
       this.options.hubTokens.allowsQuotaException?.(credential ?? null, accountScope) === true;
     const freeTier = adapter.provider === "opencode-go" && isOpenCodeGoFreeModelBody(body);
-    const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"));
+    const trace = newTrace(adapter.provider, hostId, projectId, threadId, parsed.model, family, request.headers.get("user-agent"), {
+      kind: requestKind(adapter.provider, request.method, new URL(request.url).pathname),
+      ...(adapter.provider === "codex" ? { version: codexVersion(request.headers), labels: parsed.codex } : {}) });
     const startedAt = this.options.now();
     const admissionDeadline = catalogTrace ? catalogTrace.arrival + CATALOG_TIMEOUT_MS : startedAt + ACCOUNT_QUEUE_MAX_WAIT_MS;
     let attempt = 0;
@@ -1766,7 +1775,7 @@ export class AccountPoolHub {
           // A catalog carries no inference usage. Never replay quota observations or
           // pace generations on a catalog 429. Keep normal OAuth rejection handling.
           if (catalog && response.status !== 401) {
-            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false), catalogTrace));
+            return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false, audience, true), catalogTrace));
           }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
@@ -1791,7 +1800,7 @@ export class AccountPoolHub {
             // Require enough time for backoff and another admission before committing to replay.
             if (signal.aborted || performance.now() + backoffMs + 1_000 >= deliveryDeadline) {
               retry.reason = signal.aborted ? 'canceled' : 'deadline';
-              return result(this.clientResponse(upstream, true));
+              return result(this.clientResponse(upstream, true, audience));
             }
             const reserve = threadReplay && attempt===1 ? reserveFor(selected.account.id) : undefined;
             retry.reason = 'retry_scheduled';
@@ -1817,8 +1826,8 @@ export class AccountPoolHub {
             this.observe(trace,{event:'hold',attempt,accountId:selected.account.id,status:429,holdSource:'upstream429',
               heldUntil,retryAfterMs:delay,retryAfterSupplied:retryAfter!==null,quotaEvidence:adapter.isQuotaRejection(response.headers)});
           }
-          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true));
-          if (overload !== null) return result(this.clientResponse(upstream, true));
+          if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true, audience));
+          if (overload !== null) return result(this.clientResponse(upstream, true, audience));
           await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);
@@ -1831,7 +1840,7 @@ export class AccountPoolHub {
             if (adapter.provider === "codex" && response.status === 401 && authRetried) {
               await this.markAuthError(selected.account, secret, "OpenAI returned HTTP 401 after OAuth refresh.", signal);
             }
-            return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
+            return result(this.clientResponse(upstream, adapter.provider !== 'cursor', audience));
           }
           if (response.status === 429) {
             if (adapter.isQuotaRejection(response.headers)) {
@@ -1951,7 +1960,7 @@ export class AccountPoolHub {
             if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'accepted'});
             if (!upstream.inspectedCodexResponses) this.options.quotas.recordSuccessfulRequest(selected.account.id);
           }
-          return result(this.clientResponse(upstream, adapter.provider !== 'cursor'));
+          return result(this.clientResponse(upstream, adapter.provider !== 'cursor', audience));
         }
         // OAuth recovery may retry only the selected account on its assigned route.
         if (replayTarget !== null || (route.assigned && authRetried) || deliveryTimer !== undefined) break;
@@ -2859,6 +2868,7 @@ export class AccountPoolHub {
     const openedAt=this.options.now();
     let upstreamStatus:number|null=null;
     const metrics: Partial<Observation> = {};
+    let tokens: CodexTokens | null = null;
     let completed=false, early=false;
     let finishHealth: ((outcome:HealthOutcome)=>boolean|undefined) | null = null;
     let codexSseOverload: CodexSseOverload | null = null;
@@ -2889,7 +2899,7 @@ export class AccountPoolHub {
         metrics.breaker='open';
       }
       const finalOutcome = canceled ? 'canceled' : codexSseOverload !== null || metrics.codexFailureEvent ? 'error' : controller.signal.aborted ? 'canceled' : upstreamStatus === null ? 'error' : outcome;
-      this.observe(trace,{...metrics,event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
+      this.observe(trace,{...metrics,...(trace.codexLabels ? {codexUsage:{...trace.codexLabels,tokens}} : {}),event:'stream-end',attempt,accountId:account.id,status:upstreamStatus,durationMs:Math.max(0,this.options.now()-openedAt),
         outcome:finalOutcome,errorClass:finalOutcome==='canceled'?'canceled':finalOutcome==='error'?'stream-error':null,
         ...(codexSseOverload === null ? {} : {codexSseOverload,
           retry_skip_reason:controller.signal.aborted && outcome === 'canceled' && admission.retry.reason !== 'retry_scheduled'
@@ -2911,7 +2921,8 @@ export class AccountPoolHub {
         account,
         secret,
       );
-      const headers = adapter.requestHeaders(request.headers, account, secret);
+      const allHeaders = adapter.requestHeaders(request.headers, account, secret);
+      const headers = catalog ? sharedReadHeaders(allHeaders) : allHeaders;
       const method=adapter.upstreamMethod?.(request)??request.method;
       let phase:'before-dispatch'|'after-headers'|'cooldown'='before-dispatch';
       const check=async()=>{
@@ -3132,6 +3143,7 @@ export class AccountPoolHub {
             inferEventStream: request.method==='POST' && mountedPathSuffix(request)==='v1/responses',
             maxWaitMs: replayPrelude ? Math.max(0, replayPrelude.deadline - performance.now()) : 0,
             onJsonCompleted: ()=>{ completed=true; },
+            onUsage: counted=>{ tokens=counted; },
             requestBytes:body.byteLength, signal:controller.signal,
             onEvent: event=>{
               const ms=Math.max(0,this.options.now()-openedAt);
@@ -3143,9 +3155,13 @@ export class AccountPoolHub {
             onOverload: code => { codexSseOverload ??= code; },
           })
         : null;
+      // Only read on the way: no wait, no retry and no health decision.
+      const compact = trace.requestKind === 'compact' && account.provider === 'codex'
+        ? await inspectCodexSse(forwarded, {maxWaitMs:0, requestBytes:body.byteLength, signal:controller.signal, onUsage:counted=>{ tokens=counted; }})
+        : null;
       admission.retry.reason ??= inspected?.reason;
       return {
-        response: inspected?.response ?? forwarded, controller, release,
+        response: inspected?.response ?? compact?.response ?? forwarded, controller, release,
         inferredEventStream: inspected?.eventStream,
         inspectedCodexResponses: inspected !== null, codexEarlyOverload: inspected?.overload ?? null,
         ...(adapter.provider === 'cursor' && /^agent\.v[0-9]+\.AgentService\/Run(?:SSE|Poll)?$/.test(rpc ?? '') ? {poolRequestId:trace.requestId} : {}),
@@ -3156,16 +3172,11 @@ export class AccountPoolHub {
     }
   }
 
-  private clientResponse(upstream: UpstreamResult, allowSseError: boolean): Response {
-    const headers = new Headers();
-    for (const [name, value] of upstream.response.headers) {
-      if (!DROPPED_RESPONSE_HEADERS.has(name.toLowerCase()))
-        headers.append(name, value);
-    }
+  private clientResponse(upstream: UpstreamResult, allowSseError: boolean, audience: Audience, own = false): Response {
+    const headers = returnedHeaders(upstream.response.headers, audience, { own });
     // Repair only the outgoing header. Stream error handling and observations
     // must continue to use the original upstream MIME.
     if (upstream.inferredEventStream) headers.set('content-type','text/event-stream');
-    headers.delete("x-bb-pool-request-id");
     if (upstream.poolRequestId) headers.set("x-bb-pool-request-id", upstream.poolRequestId);
     if (upstream.response.body === null) {
       upstream.release();
@@ -3524,7 +3535,6 @@ export function createHub(options: {
         freeUpstreamBody: isOpenCodeGoFreeModelBody,
         usagesUrl:
           options.opencodeGoUsagesUrl ?? DEFAULT_OPENCODE_GO_USAGES_URL,
-        allowedHeaderPrefixes: ["x-opencode-", "anthropic-"],
         normalizeUpstreamPathSuffix: opencodeGoUpstreamPathSuffix,
         // Anthropic clients authenticate with x-api-key, not Bearer.
         inboundToken: (headers) => headers.get("x-api-key"),

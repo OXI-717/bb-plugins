@@ -224,17 +224,17 @@ const t = {
   of: "из", configured: "подключённых", http: "В работе сейчас", queue: "в очереди", attention: "Внимание",
   go: "перейти", healthy: "всё в норме", inactive: "Нет активных маршрутов",
   loading: "загрузка", failed: "Статус пула недоступен",
-  stale: "Данные устарели · показан последний снимок в карточках",
   offline: "Pooler не принимает запросы", partial: "Неполные данные",
 };
 
 export function PoolOverviewStrip({
-  overview, weekly, loading, failure, offline, partial, onFocusAttention,
+  overview, weekly, loading, failed, offline, partial, onFocusAttention,
 }: {
   overview: PoolOverviewKpis;
   weekly?: readonly string[];
   loading: boolean;
-  failure?: "failed" | "stale";
+  /** Nothing is known about the pool yet. */
+  failed?: boolean;
   offline?: boolean;
   /** Some accounts are not known yet, so the page does not call the pool healthy. */
   partial?: boolean;
@@ -260,7 +260,7 @@ export function PoolOverviewStrip({
   </>;
   return (
     <section aria-label={t.title} className="pool-kpi-strip">
-      {failure ? <div role="alert" className="pool-kpi-card pool-kpi-wide">{t[failure]}</div> : <>
+      {failed ? <div role="alert" className="pool-kpi-card pool-kpi-wide">{t.failed}</div> : <>
         {stats.map(([label, count, sub], index) => (
           <div className="pool-kpi-card" key={label}>
             <span className="pool-kpi-label">{label}</span>

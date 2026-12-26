@@ -7,6 +7,7 @@ import type {
   ModelFamily,
   PoolProvider,
 } from "./contracts.js";
+import type { CodexLabels } from "./codex-usage.js";
 import { retryAfterMilliseconds } from "./quota.js";
 import type { AccountStore, QuotaStore } from "./store.js";
 
@@ -113,6 +114,7 @@ export interface ProviderAdapter {
     family: ModelFamily;
     affinityId: string | null;
     parentAffinityId: string | null;
+    codex?: CodexLabels;
     forAccount: (account: Account, secret: AccountSecret) => Uint8Array;
   };
   upstreamUrl(
@@ -233,24 +235,6 @@ export async function fetchOAuthRefresh(
   } finally {
     signal.removeEventListener("abort", onTimeout);
   }
-}
-
-export function filterRequestHeaders(
-  inbound: Headers,
-  allowed: ReadonlySet<string>,
-  prefixes: readonly string[],
-): Headers {
-  const headers = new Headers();
-  for (const [name, value] of inbound) {
-    const normalized = name.toLowerCase();
-    if (
-      allowed.has(normalized) ||
-      prefixes.some((prefix) => normalized.startsWith(prefix))
-    ) {
-      headers.append(name, value);
-    }
-  }
-  return headers;
 }
 
 export function mountedPathSuffix(
