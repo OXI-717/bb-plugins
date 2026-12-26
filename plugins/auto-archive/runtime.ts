@@ -1,6 +1,6 @@
 import { readAutomationTargets, type AutomationTargets } from "./automation-targets.js";
 import { readInventory } from "./inventory.js";
-import { findHolds, holdReasons } from "./live-work.js";
+import { findHolds, holdReasons, type Candidate } from "./live-work.js";
 import { MissingWorkspaces } from "./missing-workspaces.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -41,10 +41,15 @@ export interface Report extends Plan {
   candidates: { id: string; title: string; scope: "root" | "child" }[];
   /** Quiet threads that stay because of live or unsent work on their machine. */
   held: { id: string; title: string; reasons: string[] }[];
-  heldReasons: { threads: number; liveProcess: number; unsentCommits: number; notChecked: number };
+  heldReasons: { threads: number; liveProcess: number; unsentCommits: number; uncommittedChanges: number; notChecked: number };
 }
 /** Where a live thread works. It is not part of a plan's fingerprint. */
-type Places = Map<string, { hostId: string | null; environmentId: string | null }>;
+type Places = Map<string, Omit<Candidate, "id" | "abandoned">>;
+/** Newer than the oldest supported SDK, so its form is not taken for granted. */
+function workEnvironments(thread: object): string[] | null {
+  const { workEnvironmentIds: ids = [] } = thread as { workEnvironmentIds?: unknown };
+  return Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "") ? ids : null;
+}
 async function mapBatches<T>(items: T[], fn: (item: T) => Promise<void>) {
   for (let i = 0; i < items.length; i += 8)
     await Promise.all(items.slice(i, i + 8).map(fn));
@@ -99,7 +104,11 @@ export async function collect(
   const automations = await readAutomationTargets(bb, signal);
   for (const t of rows.values())
     if (t.archivedAt === null)
-      places?.set(t.id, { hostId: t.environmentHostId ?? null, environmentId: t.environmentId ?? null });
+      places?.set(t.id, {
+        hostId: t.environmentHostId ?? null,
+        environmentId: t.environmentId ?? null,
+        workEnvironmentIds: workEnvironments(t),
+      });
   const snapshots: Snapshot[] = [...rows.values()].map((t) => ({
     id: t.id,
     title: t.title,
@@ -222,12 +231,15 @@ async function planChecked<P extends { actions: Action[] }>(
     if (!unchecked.length) return plan;
     const leaving = new Set([...doomed, ...planned]);
     const inUse = new Set<string>();
-    for (const [id, place] of places)
-      if (place.environmentId !== null && !leaving.has(id)) inUse.add(place.environmentId);
+    for (const [id, { environmentId, workEnvironmentIds }] of places)
+      if (!leaving.has(id))
+        for (const used of [environmentId, ...(workEnvironmentIds ?? [])]) if (used !== null) inUse.add(used);
     const holds = await findHolds(bb, unchecked.map((id) => {
-      const { hostId, environmentId } = places.get(id)!;
-      const abandoned = environmentId !== null && !inUse.has(environmentId) && byId.get(id)!.workspace !== "missing";
-      return { id, hostId, abandonedEnvironmentId: abandoned ? environmentId : null };
+      const place = places.get(id)!;
+      const own = byId.get(id)!.workspace === "missing" ? null : place.environmentId;
+      const abandoned = new Set([own, ...(place.workEnvironmentIds ?? [])]
+        .filter((used): used is string => used !== null && !inUse.has(used)));
+      return { id, ...place, abandoned };
     }), signal);
     for (const id of unchecked) {
       checked.add(id);
@@ -308,6 +320,7 @@ async function operate(
       threads: held.length,
       liveProcess: held.filter((t) => t.hold!.processes).length,
       unsentCommits: held.filter((t) => t.hold!.commits).length,
+      uncommittedChanges: held.filter((t) => t.hold!.uncommitted).length,
       notChecked: held.filter((t) => t.hold!.unchecked !== undefined).length,
     },
   };

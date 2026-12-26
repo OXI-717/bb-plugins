@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkLiveWork } from "./live-work-host.js";
+import { readLinuxProcesses } from "./processes.js";
 import { unsentCommits } from "./unsent.js";
 
 // Each git command is a process of its own; a busy machine needs time for them.
@@ -54,9 +56,9 @@ describe("unsent commits", () => {
     writeFileSync(config, readFileSync(config, "utf8").replace("REMOTE", remote));
     return { remote, tree };
   };
-  const ask = async (tree: string, budgetMs = 20_000) => (await checkLiveWork(
+  const ask = async (tree: string, budgetMs = 20_000, platform?: NodeJS.Platform) => (await checkLiveWork(
     { threads: [], worktrees: [{ id: "env", paths: [tree] }], budgetMs },
-    { signal, daemonPid: 2, processes: async () => ({ parents: new Map(), own: [] }) },
+    { signal, daemonPid: 2, platform, processes: async () => ({ parents: new Map(), own: [] }) },
   )).worktrees.env;
   const sent = { processes: 0, commits: 0 };
 
@@ -137,6 +139,59 @@ describe("unsent commits", () => {
     commit(tree, "one");
     publish(fork, tree, "work");
     expect(await ask(tree)).toEqual(sent);
+  });
+
+  describe("a remote on the network", () => {
+    let server: Server | undefined;
+    afterEach(() => { server?.closeAllConnections(); server?.close(); });
+    /** Answers with 401, or accepts the request and stays silent. */
+    const listen = async (silent: boolean) => {
+      let requests = 0;
+      server = createServer((_request, response) => {
+        requests++;
+        if (!silent) response.writeHead(401, { "WWW-Authenticate": 'Basic realm="synthetic"' }).end();
+      });
+      await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as { port: number };
+      return { url: `http://127.0.0.1:${port}/example.git`, requests: () => requests };
+    };
+
+    it("is never asked on macOS, nor is a credential helper", async () => {
+      const { url, requests } = await listen(false);
+      const { tree } = setup();
+      const called = path.join(root, `helper${serial++}`);
+      git(tree, "remote", "set-url", "origin", url);
+      git(tree, "config", "credential.helper", `!touch '${called}'; true`);
+      expect(await ask(tree, 20_000, "darwin")).toEqual(sent);
+      commit(tree, "one");
+      expect(await ask(tree, 20_000, "darwin")).toEqual({ processes: 0, commits: null, reason: "remote" });
+      expect(requests()).toBe(0);
+      expect(existsSync(called)).toBe(false);
+      // Elsewhere the same remote is asked.
+      expect(await ask(tree, 20_000, "linux")).toEqual({ processes: 0, commits: null, reason: "remote" });
+      expect(requests()).toBeGreaterThan(0);
+    });
+
+    it("still counts a local remote on macOS", async () => {
+      const { remote, tree } = setup();
+      commit(tree, "one");
+      expect(await ask(tree, 20_000, "darwin")).toEqual({ processes: 0, commits: 1 });
+      publish(remote, tree, "work");
+      expect(await ask(tree, 20_000, "darwin")).toEqual(sent);
+      git(tree, "remote", "set-url", "origin", `file://${remote}`);
+      expect(await ask(tree, 20_000, "darwin")).toEqual(sent);
+    });
+
+    it.runIf(process.platform === "linux")("leaves no git process behind when it does not answer", async () => {
+      const { url, requests } = await listen(true);
+      const { tree } = setup();
+      git(tree, "remote", "set-url", "origin", url);
+      commit(tree, "one");
+      expect(await ask(tree, 3000, "linux")).toEqual({ processes: 0, commits: null, reason: "timeout" });
+      expect(requests()).toBeGreaterThan(0);
+      const inside = (await readLinuxProcesses(signal)).own.filter((p) => p.cwd === tree);
+      expect(inside.map((p) => p.command[0])).toEqual([]);
+    });
   });
 
   it("reports a broken checkout, an empty repository and a spent budget", async () => {

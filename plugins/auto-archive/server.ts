@@ -274,7 +274,7 @@ export default async function plugin(bb: BbPluginApi) {
           );
           if (r.heldReasons.threads)
             bb.log.info(
-              `sweep: ${r.heldReasons.threads} quiet threads kept: ${r.heldReasons.liveProcess} with a live process, ${r.heldReasons.unsentCommits} with unsent commits, ${r.heldReasons.notChecked} not checked`,
+              `sweep: ${r.heldReasons.threads} quiet threads kept: ${r.heldReasons.liveProcess} with a live process, ${r.heldReasons.unsentCommits} with unsent commits, ${r.heldReasons.uncommittedChanges} with uncommitted changes, ${r.heldReasons.notChecked} not checked`,
             );
           if (r.automationsUnavailable !== undefined)
             bb.log.warn(`sweep: nothing archived, automation list unavailable: ${r.automationsUnavailable}`);

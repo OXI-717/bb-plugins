@@ -272,12 +272,19 @@ archive would remove. Everything below the BB daemon is left out: that is the
 agent itself, its MCP servers and its commands, which end with the session.
 OpenCode's own servers (`opencode serve`, `opencode-pty daemon`) are left out
 too, because they can outlive a session for days; what they started counts.
-A forgotten server or watcher keeps its thread until it is stopped.
 
-**Would commits be lost?** Only worktrees that BB manages and that no other live
-thread uses are checked. A commit is sent if a fetched remote branch contains it.
-Otherwise the remote is asked once per repository (`git ls-remote`), because a
-single-branch clone does not record its pushes. Code hosts keep the commits of a
+**Is there unsent work?** Only worktrees that BB manages and that no other live
+thread uses are checked. BB removes their directory after the archive. It keeps
+a branch it created while no remote has its commits, so those commits can still
+be found in the repository. Commits on a detached `HEAD` have no branch and are
+lost in time, and so is every file that is not committed. The check keeps the
+thread and its worktree until the work is sent.
+
+A commit is sent if a fetched remote branch contains it. Otherwise the remote is
+asked once per repository (`git ls-remote`), because a single-branch clone does
+not record its pushes. On macOS a remote on the network is never asked: any
+request can start a credential helper that opens a keychain prompt or deletes a
+refused password. There, fetched branches and local remotes have to be enough. Code hosts keep the commits of a
 pull request, so a squash-merged branch does not hold its thread.
 
 | Case | Result |
@@ -285,7 +292,8 @@ pull request, so a squash-merged branch does not hold its thread.
 | No remote | Commits that no other local branch contains protect the thread. |
 | Detached `HEAD` | Checked like a branch. |
 | Shared project checkout, or a worktree BB did not create | Not checked: BB does not remove it. |
-| Remote over SSH | Never asked, because a key agent could open a prompt. Commits that no fetched branch contains are reported as not checked. |
+| Remote over SSH; on macOS any remote on the network | Never asked, because a key agent or keychain could open a prompt. Commits that no fetched branch contains are reported as not checked. |
+| Agent on the BB server, or a thread with further environments | Every environment that the thread made or attached is checked on its own machine, including uncommitted changes in worktrees that BB would remove. |
 | Rebased or amended copy of a sent commit | Counts as unsent. |
 | Other local branches and stashes | Not checked: they stay in the repository. |
 | Files ignored by Git | **Not protected.** They are removed with the worktree. |
@@ -294,15 +302,26 @@ If a question has no answer, the thread stays: the machine is offline, does not
 have this version yet or exceeds the time limit (60 seconds per machine), or the
 remote cannot be reached. The next pass asks again.
 
+Some reasons never end by themselves:
+
+- A forgotten server or watcher runs: stop it.
+- A remote is never asked or no longer exists, and the branch was not fetched:
+  fetch it explicitly, for example
+  `git fetch origin my-branch:refs/remotes/origin/my-branch`. If it was deleted
+  after a merge, fetch the pull request:
+  `git fetch origin refs/pull/12/head:refs/remotes/origin/pr-12`.
+- The commits are not needed: archive the thread yourself.
+
 `run --dry-run`, `prune --dry-run` and `status` list these threads in `held`
-with their reasons: `live process (2)`, `unsent commits (3)` or `could not
-check: …`. `heldReasons` counts them. `status` shows the result of the last full
+with their reasons: `live process (2)`, `unsent commits (3)`, `uncommitted
+changes` or `could not check: …`. `heldReasons` counts them. `status` shows the result of the last full
 sweep. The background log has one line with the counts.
 
 The machine returns numbers only. It reads no variable except `BB_THREAD_ID`
 from the environment of a process, and logs neither commands nor paths.
 Processes of other users, in containers with their own process list, or started
-with a cleared environment outside the worktree are not seen. macOS hides the
+with a cleared environment outside the worktree are not seen. Neither are
+processes that forbid inspection even by their own user, such as `ssh-agent`. macOS hides the
 environment of Apple's own programs such as `/bin/bash`; there they are found
 only by their directory.
 

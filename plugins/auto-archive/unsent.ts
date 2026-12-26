@@ -1,14 +1,15 @@
 // Counts commits of a checkout that no remote has.
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { WorktreeState } from "./live-work-contract.js";
 
 const COMMAND_MS = 20_000;
-/** A remote is asked only over these; SSH could open a prompt of a key agent. */
-const QUIET_REMOTE = /^(https?:\/\/|file:\/\/|\/)/i;
+const MAX_OUTPUT = 64 * 1024 * 1024;
 
 class RemoteUnknown extends Error {}
 
-function environment(): NodeJS.ProcessEnv {
+function environment(platform: NodeJS.Platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE"])
     delete env[name];
@@ -21,32 +22,78 @@ function environment(): NodeJS.ProcessEnv {
     GIT_TERMINAL_PROMPT: "0",
     GIT_ASKPASS: "false",
     GCM_INTERACTIVE: "never",
+    // If this worker is killed, a silent connection ends by itself.
+    GIT_HTTP_LOW_SPEED_LIMIT: "1",
+    GIT_HTTP_LOW_SPEED_TIME: "20",
+    ...(platform === "darwin" ? { GIT_ALLOW_PROTOCOL: "file" } : {}),
   };
 }
 
 type Git = (args: string[], input?: string) => Promise<string>;
-const gitIn = (cwd: string, signal: AbortSignal): Git => (args, input) =>
-  new Promise((resolve, reject) => {
-    const child = execFile("git", ["-C", cwd, ...args],
-      { signal, timeout: COMMAND_MS, maxBuffer: 64 * 1024 * 1024, env: environment() },
-      (error, stdout) => (error ? reject(new Error("git failed")) : resolve(stdout)));
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(input ?? "");
+type Opener = ((cwd: string, extra?: NodeJS.ProcessEnv) => Git) & { platform: NodeJS.Platform };
+/**
+ * Git talks to a remote through child processes that outlive it. They work
+ * inside the checkout and would look like live work, so a command that is
+ * stopped takes its whole process group with it.
+ */
+const gitIn = (cwd: string, signal: AbortSignal, platform: NodeJS.Platform, extra: NodeJS.ProcessEnv = {}): Git =>
+  (args, input) => new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error("git stopped"));
+    const child = spawn("git", ["-C", cwd, ...args],
+      { detached: true, stdio: ["pipe", "pipe", "ignore"], env: { ...environment(platform), ...extra } });
+    const output: Buffer[] = [];
+    let size = 0;
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch { /* The group has ended. */ }
+    };
+    const timer = setTimeout(stop, COMMAND_MS);
+    signal.addEventListener("abort", stop, { once: true });
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT) stop();
+      else output.push(chunk);
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(input ?? "");
+    const finish = (code: number | null) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      if (code === 0 && !stopped) resolve(Buffer.concat(output).toString("utf8"));
+      else reject(new Error("git failed"));
+    };
+    child.on("error", () => finish(null));
+    // Not "exit": the output is complete, and every process that held it is gone.
+    child.on("close", finish);
   });
 const lines = (text: string) => text.split("\n").filter(Boolean);
 
 /** Commits any branch or pull request of a remote points to and this repository knows. */
 export type RemoteTips = Map<string, Promise<string[]>>;
-async function readTips(git: Git, remote: string): Promise<string[]> {
+async function listRemote(git: Git, open: Opener, remote: string): Promise<string> {
   const url = (await git(["remote", "get-url", remote])).trim();
-  if (!QUIET_REMOTE.test(url)) throw new RemoteUnknown();
-  const listed = await git(["ls-remote", "--quiet", remote]).catch(() => { throw new RemoteUnknown(); });
+  const local = /^file:\/\//i.test(url) ? fileURLToPath(url) : path.isAbsolute(url) ? url : undefined;
+  // Reading its refs in place starts no transport. The ceiling keeps git from
+  // answering for a repository further up when this one is gone.
+  if (local !== undefined)
+    return open(local, { GIT_CEILING_DIRECTORIES: path.dirname(local) })(["for-each-ref", "--format=%(objectname)"]);
+  // SSH can open a prompt of a key agent. On macOS any request can: credential
+  // helpers read the keychain, and a refused one deletes the saved password.
+  if (open.platform === "darwin" || !/^https?:\/\//i.test(url)) throw new RemoteUnknown();
+  return git(["ls-remote", "--quiet", remote]);
+}
+async function readTips(git: Git, open: Opener, remote: string): Promise<string[]> {
+  const listed = await listRemote(git, open, remote).catch(() => { throw new RemoteUnknown(); });
   const hashes = new Set(lines(listed).map((line) => line.split("\t", 1)[0]).filter((hash) => /^[0-9a-f]{40,64}$/.test(hash)));
   const known = await git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], [...hashes].join("\n") + "\n");
   return lines(known).filter((line) => line.endsWith(" commit")).map((line) => line.split(" ", 1)[0]);
 }
 
-async function countUnsent(git: Git, tips: RemoteTips): Promise<number> {
+async function countUnsent(git: Git, open: Opener, tips: RemoteTips): Promise<number> {
   // Usually one command settles it: every commit is on a branch fetched before.
   if ((await git(["rev-list", "--count", "HEAD", "--not", "--remotes"]).catch(() => "")).trim() === "0") return 0;
   const refs = lines(await git(["for-each-ref", "--format=%(refname)", "--count=1", "refs/heads", "refs/remotes"]));
@@ -78,7 +125,7 @@ async function countUnsent(git: Git, tips: RemoteTips): Promise<number> {
   for (const remote of remotes.sort((a, b) => Number(b === "origin") - Number(a === "origin")).slice(0, 5)) {
     const key = `${common}\0${remote}`;
     let answer = tips.get(key);
-    if (!answer) tips.set(key, answer = readTips(git, remote));
+    if (!answer) tips.set(key, answer = readTips(git, open, remote));
     try {
       excluded.push(...await answer);
     } catch {
@@ -93,13 +140,15 @@ async function countUnsent(git: Git, tips: RemoteTips): Promise<number> {
 }
 
 export async function unsentCommits(
-  paths: readonly string[], tips: RemoteTips, signal: AbortSignal,
+  paths: readonly string[], tips: RemoteTips, signal: AbortSignal, platform: NodeJS.Platform = process.platform,
 ): Promise<Pick<WorktreeState, "commits" | "reason">> {
+  const open: Opener = Object.assign(
+    (cwd: string, extra?: NodeJS.ProcessEnv) => gitIn(cwd, signal, platform, extra), { platform });
   try {
     let commits = 0;
-    for (const path of paths) {
+    for (const checkout of paths) {
       signal.throwIfAborted();
-      commits += await countUnsent(gitIn(path, signal), tips);
+      commits += await countUnsent(open(checkout), open, tips);
     }
     return { commits };
   } catch (error) {

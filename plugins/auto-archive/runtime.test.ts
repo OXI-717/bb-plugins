@@ -491,7 +491,7 @@ it("omits unbounded internal prune ancestry from diagnostics", () => {
     archivedChildren: 0,
     exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0, automation: 0, automationsUnavailable: 0 } },
     detached: 0,
-    held: [], heldReasons: { threads: 0, liveProcess: 0, unsentCommits: 0, notChecked: 0 }, candidates: [],
+    held: [], heldReasons: { threads: 0, liveProcess: 0, unsentCommits: 0, uncommittedChanges: 0, notChecked: 0 }, candidates: [],
     pruneAncestorIds: Array.from({ length: 105 }, (_, i) => "thread-" + i),
   };
   expect(summarize(report)).not.toHaveProperty("pruneAncestorIds");
@@ -1005,6 +1005,81 @@ describe("live work on the thread's machine", () => {
     expect(h.archive).not.toHaveBeenCalled();
   });
 
+  describe("a thread whose agent runs on the BB server", () => {
+    /** Such a thread has no environment of its own, only the ones it made or attached. */
+    const remoteAgent = (workEnvironmentIds: unknown, ...more: Record<string, unknown>[]) => family(
+      { ...quiet, environmentId: null, environmentHostId: null, environmentIsWorktree: null, workEnvironmentIds }, ...more,
+    );
+    const planned = (r: { actions: { rootId: string }[] }) => r.actions.map((a) => a.rootId);
+    const heldAs = (r: { held: { id: string; reasons: string[] }[] }) => r.held.find((t) => t.id === "child2")?.reasons;
+    const on = (hosts: Record<string, Record<string, unknown>>) =>
+      async ({ environmentId }: { environmentId: string }) => ({
+        id: environmentId, hostId: "host_example", path: `/synthetic/${environmentId}`, managed: true, isGitRepo: true, status: "ready",
+        ...hosts[environmentId],
+      });
+
+    it("is archived when all its worktrees are clean, and each machine is asked", async () => {
+      const h = remoteAgent(["env_one", "env_two"]);
+      h.environment.mockImplementation(on({ env_two: { hostId: "host_other" } }));
+      expect(planned(await preview(h, childConfig))).toContain("child2");
+      const asked = Object.fromEntries(h.call.mock.calls.map(([, input, options]) => [options.hostId, input]));
+      expect(asked.host_other).toMatchObject({ threads: ["child2"], worktrees: [{ id: "env_two" }] });
+      expect(asked.host_example.worktrees.map((w) => w.id)).toEqual(["env_leaf", "env_one"]);
+    });
+    it("stays for commits, processes and uncommitted changes in any of them", async () => {
+      const h = remoteAgent(["env_one", "env_two"]);
+      h.work.worktrees = { env_one: { processes: 0, commits: 1 }, env_two: { processes: 0, commits: 2 } };
+      expect(heldAs(await preview(h, childConfig))).toEqual(["unsent commits (3)"]);
+      h.work.worktrees = {};
+      h.work.threads = { child2: 1 };
+      expect(heldAs(await preview(h, childConfig))).toEqual(["live process (1)"]);
+      h.work.threads = {};
+      h.status.mockImplementation((async ({ environmentId }: { environmentId: string }) => present(environmentId === "env_two")) as never);
+      const r = await preview(h, childConfig);
+      expect(heldAs(r)).toEqual(["uncommitted changes"]);
+      expect(r.heldReasons.uncommittedChanges).toBe(1);
+    });
+    it("looks for processes but not for commits in a checkout that stays", async () => {
+      const h = remoteAgent(["env_shared"]);
+      h.environment.mockImplementation(on({ env_shared: { managed: false } }));
+      h.status.mockImplementation((async ({ environmentId }: { environmentId: string }) => present(environmentId === "env_shared")) as never);
+      h.work.worktrees = { env_shared: { processes: 0, commits: 5 } };
+      expect(planned(await preview(h, childConfig))).toContain("child2");
+      h.work.threads = { child2: 1 };
+      expect(heldAs(await preview(h, childConfig))).toEqual(["live process (1)"]);
+    });
+    it("shares a worktree with another live thread, in both directions", async () => {
+      const h = remoteAgent(["env_leaf"]);
+      h.work.worktrees = { env_leaf: { processes: 0, commits: 1 } };
+      // Both users of env_leaf would leave, so it is checked for both.
+      expect((await preview(h, childConfig)).held.map((t) => t.id)).toEqual(["child1", "child2"]);
+      // The thread that attached it stays active and keeps it.
+      h.rows[3].latestAttentionAt = now;
+      expect(planned(await preview(h, childConfig))).toEqual(["child1"]);
+    });
+    it("is not held by a worktree that is already gone", async () => {
+      const h = remoteAgent(["env_old"]);
+      h.environment.mockImplementation(on({ env_old: { status: "destroyed", path: null } }));
+      expect(planned(await preview(h, childConfig))).toContain("child2");
+    });
+    it("stays when the list or an environment cannot be read", async () => {
+      for (const odd of [null, "env_one", [{ id: "env_one" }], [""]])
+        expect(heldAs(await preview(remoteAgent(odd), childConfig))).toEqual(["could not check: environment"]);
+      const h = remoteAgent(["env_one"]);
+      h.environment.mockImplementation(async (args) => {
+        if (args.environmentId === "env_one") throw new Error("gone");
+        return on({})(args);
+      });
+      expect(heldAs(await preview(h, childConfig))).toEqual(["could not check: environment"]);
+      const offline = remoteAgent(["env_one"]);
+      offline.status.mockImplementation((async ({ environmentId }: { environmentId: string }) =>
+        environmentId === "env_one" ? { outcome: "unavailable", failure: { code: "unknown" } } : present(false)) as never);
+      expect(heldAs(await preview(offline, childConfig))).toEqual(["could not check: environment"]);
+      // An older BB does not have the field.
+      expect(planned(await preview(remoteAgent(undefined), childConfig))).toContain("child2");
+    });
+  });
+
   it("applies to prune", async () => {
     const h = host({}, [{ parentThreadId: "root", latestAttentionAt: now, environmentId: "env_child" }]);
     h.work.threads = { root: 1 };
@@ -1069,7 +1144,7 @@ describe("live work on the thread's machine", () => {
     h.work.threads = Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`child${i + 1}`, 1]));
     const s = summarize(await preview(h, childConfig));
     expect(s.held).toHaveLength(100);
-    expect(s.heldReasons).toEqual({ threads: 120, liveProcess: 120, unsentCommits: 0, notChecked: 0 });
+    expect(s.heldReasons).toEqual({ threads: 120, liveProcess: 120, unsentCommits: 0, uncommittedChanges: 0, notChecked: 0 });
     expect(s.truncated).toBe(true);
   });
 });
