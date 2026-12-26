@@ -1,6 +1,7 @@
 // The earlier project_browser_* contract on top of BrowserOS `run`: checks arguments, picks a
 // constant template, and turns the returned value into the reply agents already know.
 import { randomBytes } from 'node:crypto';
+import { ArgumentError } from './address.ts';
 import { script, type TemplateName } from './run-templates.ts';
 
 type Args = Record<string, unknown>;
@@ -17,7 +18,6 @@ const pursueLimit=120_000;
 const readLimit=15_000;
 const pdfLimit=16*1024*1024;
 
-export class ArgumentError extends Error {}
 const refuse=(message:string):never=>{throw new ArgumentError(message);};
 const failure=(message:string):Reply=>({isError:true,content:[{type:'text',text:message}]});
 const reply=(text:string|string[],structuredContent:Args):Reply=>({content:[text].flat().filter(Boolean).map(item=>({type:'text',text:item})),structuredContent});
@@ -47,15 +47,6 @@ function integers(args:Args,name:string,tool:string):number[] {
   return [...new Set(value.map(item=>integer(item,name,tool)))];
 }
 const clamp=(value:number,low:number,high:number)=>Math.min(high,Math.max(low,Math.round(value)));
-
-/** Only websites: browser pages and local files would open the browser itself to page tools. */
-function address(url:string,tool:string):string {
-  // The parsed form is sent, so that the browser cannot read the address differently.
-  let parsed:URL;
-  try{parsed=new URL(url);}catch{return refuse(`${tool}: write the whole address, such as https://example.com/`);}
-  return ['http:','https:'].includes(parsed.protocol) || parsed.href==='about:blank' ? parsed.href
-    : refuse(`${tool} refuses ${parsed.protocol} URLs; only http(s) is allowed`);
-}
 
 /** Page text between markers with a one-time number, so that a page cannot imitate the end. */
 export function untrusted(text:string,origin:unknown):string {
@@ -109,7 +100,7 @@ const refusals:Record<string,string>={
   'foreign-window':'Not every tab in this window is confirmed as a tab of this thread, so the window stays open. Close your own tabs one by one instead.',
 };
 
-/** Chooses the script for one call. Throws ArgumentError when the call cannot be made as given. */
+/** Chooses the script for one call. The transport has checked its addresses. Throws ArgumentError when the call cannot be made as given. */
 export function plan(tool:string,args:Args,context:Context):Plan {
   const base={profile:context.profile,profileId:context.profileId,taskIds:context.owned.taskIds,taskName:context.taskName,fresh:context.fresh===true};
   const make=(name:TemplateName,extra:Args,changes:boolean,render:Plan['render'],entered:string[]=[],sensitive=false):Plan=>{
@@ -126,7 +117,7 @@ export function plan(tool:string,args:Args,context:Context):Plan {
       const id=page(), action=choice(args,'action',tool,['url','back','forward','reload'],'url');
       const url=string(args,'url',tool);
       if(action==='url' && !url)return refuse('navigate: url is required for action url');
-      return make('navigate',{page:id,action,url:action==='url' ? address(url!,tool) : null},true,value=>{
+      return make('navigate',{page:id,action,url:action==='url' ? url : null},true,value=>{
         if(value.navigated===false)return reply(`There is no ${action} history entry; the page did not change.`,{page:id,navigated:false});
         if(value.download)return reply(`${url} is a file, so the browser downloaded it; the page did not change.`,{page:id,url:value.url,download:true});
         const error=value.loadError as Fault|undefined;
@@ -206,7 +197,6 @@ export function plan(tool:string,args:Args,context:Context):Plan {
     case 'pursue': {
       const {page:_page,...request}=args;
       const id=page();
-      if(Array.isArray(request.destinations))request.destinations=request.destinations.map(item=>({...item,url:address(String(item?.url),tool)}));
       return make('pursue',{page:id,request},true,value=>{
         const out=value.out as Args;
         return reply(untrusted(JSON.stringify(out,null,2),value.origin),{page:id,...out});
@@ -240,7 +230,7 @@ function tabs(args:Args,make:Make):Plan {
     const page=integer(args.page,'page','tabs close');
     return make('tabsClose',{page},true,()=>reply(`closed page ${page}`,{page}));
   }
-  const url=address(string(args,'url','tabs new') || 'about:blank','tabs new'), groupId=string(args,'groupId','tabs new');
+  const url=string(args,'url','tabs new') || 'about:blank', groupId=string(args,'groupId','tabs new');
   return make('tabsNew',{url,groupId},true,value=>{
     const error=value.loadError as Fault|undefined, status=value.status as number|undefined;
     const line=`opened page ${value.page}`+(value.download ? `. ${url} is a file, so the browser downloaded it; the page stayed on about:blank.`

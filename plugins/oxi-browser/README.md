@@ -53,6 +53,7 @@ Then configure **Settings -> OXI Browser**:
 
 - `browserHost`: enrolled BB host ID running BrowserOS neo (for example `host_example123`).
 - `projectProfiles`: JSON object mapping exact BB project IDs to exact native Chromium profile names, for example `{"proj_example":"Work"}`. No fuzzy matching and no fallback to the Default profile. Native profiles must already exist and have a normal browser window open. Unbound projects receive no browser tools.
+- `closedLocalPorts`: ports of the browser host that agents cannot open, `38886, 38887` by default (the BB server and its host daemon). Add your ports if BB uses others. The port of BrowserOS is always closed. Other local ports stay open, so agents can check sites that you develop.
 - `threadProfiles` *(optional)*: JSON object mapping exact thread IDs to `{"projectId": "proj_example", "profile": "Research"}`. A thread binding overrides the project default and refuses reuse if the thread moves to another project. To dedicate a profile to a single thread, omit that project from `projectProfiles`.
 
 ## Usage
