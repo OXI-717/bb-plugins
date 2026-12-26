@@ -1,4 +1,4 @@
-import { it, expect, vi } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   exclusionStatus,
@@ -6,8 +6,10 @@ import {
   collect,
   parseKeep,
   parseDays,
+  parseHours,
   parseChildMinDepth,
   parseGraceMinutes,
+  resolveChildThreshold,
   summarize,
 } from "./runtime.js";
 import { INVENTORY_PAGE } from "./inventory.js";
@@ -104,14 +106,24 @@ function host(
     outcome: "available",
     workspace: { workingTree: { hasUncommittedChanges: false } },
   }));
+  const data = new Map<string, unknown>();
+  const overview = vi.fn(async () => ({ automations: [] as unknown[] }) as unknown);
   const bb = {
+    storage: { kv: {
+      get: async (key: string) => data.get(key),
+      set: async (key: string, value: unknown) => { data.set(key, structuredClone(value)); },
+    } },
     sdk: {
       threads: { list, update, archive, events: { list: events },
         experimental_listPluginMetadata: vi.fn(async () => ({ threads: [] })) },
       environments: { status },
+      plugins: { callRpc: async (args: { pluginId: string; method: string; input: unknown; outputSchema: { parse: (v: unknown) => unknown } }) => {
+        expect(args).toMatchObject({ pluginId: "automations", method: "automations_overview", input: null });
+        return args.outputSchema.parse(await overview());
+      } },
     },
   } as unknown as BbPluginApi;
-  return { bb, rows, list, update, archive, events, status };
+  return { bb, overview, data, rows, list, update, archive, events, status };
 }
 it("dry-run never updates or archives even when prune can detach", async () => {
   const h = host({}, [{ parentThreadId: "root", latestAttentionAt: now }]);
@@ -159,6 +171,157 @@ it("child turn events protect root even with old attention timestamp", async () 
     (await runOperation(h.bb, config, { now, dryRun: true })).actions,
   ).toEqual([]);
 });
+const HOUR = 3_600_000;
+const gone = (workspacePath = "/synthetic/worktrees/gone") => ({
+  outcome: "unavailable",
+  failure: { code: "path_not_found", message: "Directory does not exist", workspacePath },
+}) as never;
+const present = (hasUncommittedChanges: boolean) => ({
+  outcome: "available",
+  workspace: { workingTree: { hasUncommittedChanges } },
+}) as never;
+const rootsOf = async (h: ReturnType<typeof host>, at: number, dryRun = true) =>
+  (await runOperation(h.bb, config, { now: at, dryRun })).actions.map((a) => a.rootId);
+
+it("protects a missing directory until real passes have seen it missing for an hour", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  // Previews neither start nor advance the count.
+  expect(await rootsOf(h, now)).toEqual([]);
+  expect(h.data.size).toBe(0);
+  expect(await rootsOf(h, now + HOUR)).toEqual([]);
+  expect(await rootsOf(h, now + HOUR, false)).toEqual([]);
+  const recorded = structuredClone([...h.data]);
+  expect(recorded).toHaveLength(1);
+  expect(await rootsOf(h, now + 2 * HOUR - 1)).toEqual([]);
+  expect(await rootsOf(h, now + 2 * HOUR - 1, false)).toEqual([]);
+  h.data.clear();
+  for (const [key, value] of recorded) h.data.set(key, value);
+  // The preview, the pass and its rechecks reach the same decision.
+  expect(await rootsOf(h, now + 2 * HOUR)).toEqual(["root"]);
+  expect([...h.data]).toEqual(recorded);
+  expect(h.archive).not.toHaveBeenCalled();
+  expect(await rootsOf(h, now + 2 * HOUR, false)).toEqual(["root"]);
+  expect(h.archive).toHaveBeenCalledTimes(1);
+});
+
+it("counts absence across consecutive passes, not from the latest one", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  for (const minutes of [0, 20, 40]) expect(await rootsOf(h, now + minutes * 60_000, false)).toEqual([]);
+  expect(await rootsOf(h, now + HOUR, false)).toEqual(["root"]);
+});
+
+it("does not record absence while the dryRun setting is on", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  await runOperation(h.bb, { ...config, dryRun: true }, { now });
+  expect(h.data.size).toBe(0);
+});
+
+it.each([
+  ["the directory came back", (h: ReturnType<typeof host>) => h.status.mockResolvedValueOnce(present(true)), 1],
+  ["the status is unknown", (h: ReturnType<typeof host>) => h.status.mockResolvedValueOnce({ outcome: "unavailable", failure: { code: "unknown" } } as never), 1],
+  ["the machine is unreachable", (h: ReturnType<typeof host>) => h.status.mockRejectedValueOnce(new Error("offline")), 1],
+  ["another directory is missing", (h: ReturnType<typeof host>) => h.status.mockResolvedValueOnce(gone("/synthetic/worktrees/other")), 1],
+  ["another machine reports it", (h: ReturnType<typeof host>) => { Object.assign(h.rows[0], { environmentHostId: "host_b" }); }, 1, true],
+  ["the last observation is stale", () => {}, 3.01, true],
+  ["the clock went back", () => {}, -5, true],
+] as [string, (h: ReturnType<typeof host>) => unknown, number, boolean?][])("starts the count again when %s", async (_name, change, hours, restarted = false) => {
+  const h = host({ environmentHostId: "host_a" });
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  change(h);
+  const second = now + hours * HOUR;
+  expect(await rootsOf(h, second, false)).toEqual([]);
+  // One more hour is not enough unless the new series itself is an hour old.
+  expect(await rootsOf(h, second + HOUR - 1)).toEqual([]);
+  expect(await rootsOf(h, second + HOUR)).toEqual(restarted ? ["root"] : []);
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["reappears", (h: ReturnType<typeof host>) => h.status.mockResolvedValue(present(true))],
+  ["cannot be checked", (h: ReturnType<typeof host>) => h.status.mockRejectedValue(new Error("offline"))],
+])("stops when a missing directory %s before the archive and forgets its absence", async (_name, change) => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  for (const reads of [1, 2]) {
+    h.status.mockReset();
+    for (let i = 0; i < reads; i++) h.status.mockResolvedValueOnce(gone());
+    change(h);
+    await expect(rootsOf(h, now + HOUR, false)).rejects.toThrow("changed");
+    expect(h.archive).not.toHaveBeenCalled();
+    h.status.mockResolvedValue(gone());
+    expect(await rootsOf(h, now + HOUR + 1)).toEqual([]);
+    // Seed the same confirmed state for the next variant.
+    h.data.clear();
+    await rootsOf(h, now, false);
+  }
+});
+
+it("does not trust earlier absence after the directory was seen during the same pass", async () => {
+  const h = host({ environmentId: "env_a" });
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  h.status.mockReset();
+  h.status.mockResolvedValueOnce(present(false)).mockResolvedValueOnce(present(false)).mockResolvedValue(gone());
+  await expect(rootsOf(h, now + HOUR, false)).rejects.toThrow("changed");
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
+it("forgets environments that left and ignores a damaged record", async () => {
+  const h = host();
+  h.status.mockResolvedValue(gone());
+  await rootsOf(h, now, false);
+  const [[key, value]] = [...h.data];
+  expect(JSON.stringify(value)).toContain("env_example");
+  h.rows[0].environmentId = "env_next";
+  await rootsOf(h, now + HOUR, false);
+  expect(JSON.stringify(h.data.get(key))).not.toContain("env_example");
+  h.rows[0].environmentId = "env_example";
+  for (const bad of [null, "x", 7, [], { env_example: null }, { env_example: { since: 0 } },
+    { env_example: { ...(value as Record<string, object>).env_example, since: "0" } }]) {
+    h.data.set(key, bad);
+    expect(await rootsOf(h, now + HOUR)).toEqual([]);
+  }
+});
+
+it("bounds the absence record", async () => {
+  const h = host({}, Array.from({ length: 1_100 }, (_, i) => ({ environmentId: "env_" + String(i).padStart(4, "0") })));
+  h.status.mockResolvedValue(gone("/synthetic/" + "x".repeat(4_000)));
+  await rootsOf(h, now, false);
+  const [value] = [...h.data.values()];
+  expect(Object.keys(value as object)).toHaveLength(1_000);
+  expect(JSON.stringify(value).length).toBeLessThan(256 * 1024);
+});
+
+it("confirmed absence lifts only the workspace guard; other failures keep protecting", async () => {
+  const pinned = host();
+  pinned.status.mockResolvedValue(gone());
+  await rootsOf(pinned, now, false);
+  pinned.rows[0].pinnedAt = 1;
+  expect(await rootsOf(pinned, now + HOUR, false)).toEqual([]);
+
+  const h = host();
+  for (const code of [
+    "unknown", "permission_denied", "not_git_repo", "unknown_environment", "workspace_type_mismatch",
+  ]) {
+    h.status.mockResolvedValue({
+      outcome: "unavailable",
+      failure: { code, message: "check failed", workspacePath: "/synthetic/worktrees/check" },
+    } as never);
+    for (const at of [now, now + HOUR]) {
+      expect((await collect(h.bb, config, at))[0].workspace).toBe("unknown");
+      expect(await rootsOf(h, at, false)).toEqual([]);
+    }
+  }
+  h.status.mockRejectedValue(new Error("host offline"));
+  for (const at of [now, now + HOUR]) expect(await rootsOf(h, at, false)).toEqual([]);
+  expect(h.archive).not.toHaveBeenCalled();
+});
+
 it("dirty and unavailable environment status protect the whole tree", async () => {
   const h = host();
   h.status.mockResolvedValue({
@@ -213,6 +376,13 @@ it("asks only for the metadata of live threads", async () => {
 it("rejects malformed settings before destructive actions", () => {
   for (const value of ["0", "NaN", "Infinity", "-5"])
     expect(() => parseDays(value)).toThrow();
+  for (const value of ["", " ", "0", "-1", "NaN", "Infinity", "876001", "abc"])
+    expect(() => parseHours(value)).toThrow("childInactivityHours");
+  expect(["1", "6", "12.5", "876000"].map((v) => parseHours(v))).toEqual([1, 6, 12.5, 876000]);
+  expect(resolveChildThreshold("", "")).toEqual({ childInactivityHours: 6 });
+  expect(resolveChildThreshold("", "2")).toEqual({ childInactivityHours: 48, childInactivityDays: 2 });
+  expect(resolveChildThreshold("6", "2")).toEqual({ childInactivityHours: 6, childInactivityDays: 2 });
+  expect(() => resolveChildThreshold("6", "0")).toThrow("childInactivityDays");
   for (const value of ["", "1", "0", "2.5", "Infinity", "invalid"])
     expect(() => parseChildMinDepth(value)).toThrow("childMinDepth");
   expect(parseChildMinDepth("2")).toBe(2);
@@ -295,7 +465,7 @@ it("prune archives a quiet sibling while retaining a recent ancestor", async () 
 
 it("omits unbounded internal prune ancestry from diagnostics", () => {
   const report = {
-    config: { childMinDepth: 3, childInactivityDays: 1 },
+    config: { childMinDepth: 3, childInactivityHours: 6 },
     actions: [],
     detachIds: [],
     blocked: [],
@@ -304,7 +474,7 @@ it("omits unbounded internal prune ancestry from diagnostics", () => {
     scanned: 0,
     archivedRoots: 0,
     archivedChildren: 0,
-    exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0 } },
+    exclusions: { scanned: 0, overlapping: true as const, reasons: { pinned: 0, permanent: 0, pinPrefix: 0, keepThreadIds: 0, automation: 0, automationsUnavailable: 0 } },
     detached: 0,
     candidates: [],
     pruneAncestorIds: Array.from({ length: 105 }, (_, i) => "thread-" + i),
@@ -342,7 +512,7 @@ it("live exclusion status pages, deduplicates and counts reasons using title onl
     await exclusionStatus(h.bb, { keepThreadIds: ["kept", "missing"] }),
   ).toEqual({
     scanned: INVENTORY_PAGE + 3,
-    reasons: { pinned: INVENTORY_PAGE + 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1 },
+    reasons: { pinned: INVENTORY_PAGE + 1, pinPrefix: 1, permanent: 0, keepThreadIds: 1, automation: 0, automationsUnavailable: 0 },
     overlapping: true,
   });
   expect(h.list).toHaveBeenCalledTimes(2);
@@ -366,6 +536,8 @@ it("preserves pin-prefixed fallback titles in selection and live status", async 
     pinPrefix: 1,
     permanent: 0,
     keepThreadIds: 0,
+    automation: 0,
+    automationsUnavailable: 0,
   });
 });
 
@@ -382,11 +554,11 @@ it("permanent metadata protects ancestors and failed metadata reads never archiv
 it("previews and archives a deep quiet branch under a recent root", async () => {
   const h = host({ latestAttentionAt: now }, [
     { parentThreadId: "root", latestAttentionAt: now },
-    { parentThreadId: "child0", latestAttentionAt: now - 2 * DAY },
+    { parentThreadId: "child0", latestAttentionAt: now - 6 * 3_600_000 },
     { id: "independent" },
   ]);
   const preview = summarize(await runOperation(h.bb, config, { now, dryRun: true }));
-  expect(preview.config).toEqual({ childMinDepth: 3, childInactivityDays: 1 });
+  expect(preview.config).toEqual({ childMinDepth: 3, childInactivityHours: 6 });
   expect(preview.plannedBranches).toEqual({ root: 1, child: 1 });
   expect(preview.candidates).toContainEqual({ id: "child1", title: "child1", scope: "child" });
   expect(h.archive).not.toHaveBeenCalled();
@@ -531,4 +703,138 @@ it.each(["created", "archived"])("finishes a sweep while other threads are being
   const report = await runOperation(h.bb, config, { now });
   expect(report.archivedRoots).toBe(1);
   expect(h.archive.mock.calls).toEqual([[{ threadId: "root" }]]);
+});
+
+describe("automation targets", () => {
+  const automation = (targetThreadId: string | undefined, extra: Record<string, unknown> = {}) => ({
+    project: { id: "proj_other", name: "Other" },
+    automation: {
+      id: "auto_example", projectId: "proj_other", name: "Example", enabled: true,
+      trigger: { triggerType: "schedule", cron: "0 9 * * *", timezone: "UTC" },
+      execution: { mode: "agent", prompt: "Check", ...(targetThreadId ? { targetThreadId } : {}) },
+      ...extra,
+    },
+  });
+  /** An active root and branch; the leaf is quiet for a day, "old" for a month. */
+  const tree = () => {
+    const h = host({ latestAttentionAt: now }, [
+      { parentThreadId: "root", latestAttentionAt: now },
+      { id: "leaf", parentThreadId: "child0", latestAttentionAt: now - DAY },
+      { id: "old" },
+    ]);
+    for (const row of h.rows) Object.assign(row, { deletedAt: null });
+    return h;
+  };
+  const plan = async (h: ReturnType<typeof host>, dryRun = true) =>
+    (await runOperation(h.bb, config, { now, dryRun })).actions.map((a) => a.rootId).sort();
+
+  it.each([
+    ["daily", {}],
+    ["one-shot", { trigger: { triggerType: "once", runAt: now + 2 * DAY } }],
+    ["not yet scheduled", { nextRunAt: null }],
+    ["without a prompt", { problem: "missing-agent-prompt" }],
+  ])("protects child and root targets of an enabled automation: %s", async (_name, extra) => {
+    const h = tree();
+    expect(await plan(h)).toEqual(["leaf", "old"]);
+    h.overview.mockResolvedValue({ automations: [automation("leaf", extra), automation("old", extra)] });
+    expect(await plan(h)).toEqual([]);
+    const report = await runOperation(h.bb, config, { now, dryRun: false });
+    expect(report.actions).toEqual([]);
+    expect(report.exclusions.reasons).toMatchObject({ automation: 2, automationsUnavailable: 0 });
+    expect(report.blocked.join()).toContain("automation");
+    expect(h.archive).not.toHaveBeenCalled();
+  });
+
+  it("ignores disabled automations and those without a target thread", async () => {
+    const h = tree();
+    h.overview.mockResolvedValue({ automations: [
+      automation("leaf", { enabled: false }), automation(undefined),
+      automation(undefined, { execution: { mode: "script", scriptFile: "check.py" } }),
+    ] });
+    expect(await plan(h, false)).toEqual(["leaf", "old"]);
+    expect(h.archive).toHaveBeenCalledTimes(2);
+  });
+
+  it("protects every ancestor that would take the target along, but not its quiet children", async () => {
+    const h = host({}, [{ parentThreadId: "root" }, { id: "target", parentThreadId: "child0" }]);
+    h.overview.mockResolvedValue({ automations: [automation("target")] });
+    expect(await plan(h, false)).toEqual([]);
+    const prune = await runOperation(h.bb, config, { now, targetId: "target" });
+    expect(prune.actions).toEqual([]);
+    expect(prune.detachIds).toEqual([]);
+    expect(h.archive).not.toHaveBeenCalled();
+    h.rows.push({ ...h.rows[2], id: "worker", parentThreadId: "target" });
+    expect(await plan(h)).toEqual(["worker"]);
+  });
+
+  it("prune keeps a side branch that an automation wakes", async () => {
+    const h = host({}, [
+      { id: "keep", parentThreadId: "root", latestAttentionAt: now },
+      { id: "woken", parentThreadId: "root" }, { id: "quiet", parentThreadId: "root" },
+    ]);
+    h.rows[0].latestAttentionAt = now;
+    h.overview.mockResolvedValue({ automations: [automation("woken")] });
+    const r = await runOperation(h.bb, config, { now, targetId: "keep", dryRun: true });
+    expect(r.actions.map((a) => a.rootId)).toEqual(["quiet"]);
+  });
+
+  it("notices an automation enabled between the plan and any archive", async () => {
+    for (const reads of [1, 2]) {
+      const h = tree();
+      for (let i = 0; i < reads; i++) h.overview.mockResolvedValueOnce({ automations: [automation("leaf", { enabled: false })] });
+      h.overview.mockResolvedValue({ automations: [automation("leaf"), automation("old")] });
+      await expect(plan(h, false)).rejects.toThrow("changed");
+      expect(h.archive).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["request fails", async () => { throw new Error("HTTP 500"); }, "HTTP 500"],
+    ["plugin is not running", async () => { throw Object.assign(new Error("not running"), { status: 503, code: "plugin_not_running" }); }, "not running"],
+    ["method is unknown", async () => { throw Object.assign(new Error("no rpc method"), { status: 404, code: "unknown_method" }); }, "no rpc method"],
+    ["answer is not a list", async () => ({ automations: null }), "unexpected"],
+    ["entry has no enabled flag", async () => ({ automations: [automation("leaf", { enabled: undefined })] }), "unexpected"],
+    ["entry has an unknown mode", async () => ({ automations: [automation("leaf", { execution: { mode: "future" } })] }), "unexpected"],
+    ["target is malformed", async () => ({ automations: [automation("leaf", { execution: { mode: "agent", targetThreadId: 7 } })] }), "unexpected"],
+    ["stored entry is damaged", async () => ({ automations: [{ project: { id: "p", name: "P" }, automation: { id: "auto_bad", projectId: "p", name: "Bad", problem: "invalid-stored-data" } }] }), "auto_bad"],
+  ])("protects everything with a reason when the %s", async (_name, answer, reason) => {
+    const h = tree();
+    h.overview.mockImplementation(answer);
+    for (const dryRun of [true, false]) {
+      const r = summarize(await runOperation(h.bb, config, { now, dryRun }));
+      expect(r.actions).toEqual([]);
+      expect(r.automationsUnavailable).toContain(reason);
+      expect(r.exclusions.reasons).toMatchObject({ automation: 0, automationsUnavailable: 4 });
+      expect(r.blocked.join()).toContain("automation list");
+    }
+    expect(h.archive).not.toHaveBeenCalled();
+    const status = await exclusionStatus(h.bb, config);
+    expect(status.automationsUnavailable).toContain(reason);
+  });
+
+  it("treats a BB without the automations plugin as having no automations", async () => {
+    const h = tree();
+    h.overview.mockRejectedValue(Object.assign(new Error("unknown plugin"), { status: 404, code: "plugin_not_found" }));
+    const r = await runOperation(h.bb, config, { now, dryRun: true });
+    expect(r.actions).toHaveLength(2);
+    expect(r).not.toHaveProperty("automationsUnavailable");
+  });
+
+  it("reads the list once per inventory and once for status", async () => {
+    const h = tree();
+    h.overview.mockResolvedValue({ automations: [automation("leaf")] });
+    await plan(h);
+    expect(h.overview).toHaveBeenCalledTimes(1);
+    const status = await exclusionStatus(h.bb, config);
+    expect(h.overview).toHaveBeenCalledTimes(2);
+    expect(status.reasons).toMatchObject({ automation: 1, automationsUnavailable: 0 });
+    expect(h.events).toHaveBeenCalledTimes(4);
+  });
+
+  it("passes on a cancelled request instead of calling the list unavailable", async () => {
+    const h = tree();
+    const controller = new AbortController();
+    h.overview.mockImplementation(async () => { controller.abort(); throw new Error("aborted"); });
+    await expect(runOperation(h.bb, config, { now, dryRun: true, signal: controller.signal })).rejects.toThrow();
+  });
 });
