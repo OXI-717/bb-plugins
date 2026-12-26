@@ -90,10 +90,16 @@ import {
   accountStatus,
   blockingResetAt,
   governingWeeklyResetAt,
+  hasUnknownResetRejection,
+  isMonthlyQuotaExhausted,
   isQuotaExhausted,
   thresholdFor,
   isSharedQuotaExhausted,
   retryAfterMilliseconds,
+  UNANSWERED_PROBE_INTERVAL_MS,
+  UNKNOWN_RESET_PROBE_INTERVAL_MS,
+  unknownResetProbeDue,
+  withoutUnknownResetRejections,
 } from "./quota.js";
 import type {
   AccountBinding,
@@ -124,6 +130,8 @@ const ASSIGNED_RATE_LIMIT_MS = 30_000;
 const MAX_REFRESH_BACKOFF_MS = 60_000;
 const MAX_REFRESH_BACKOFFS = 1_024;
 const MAX_FAILURE_DETAIL_BYTES = 1_024;
+const MAX_QUOTA_REJECTION_BODY_BYTES = 16_384;
+const QUOTA_REJECTION_PEEK_TIMEOUT_MS = 1_000;
 const FAILURE_DISPOSAL_TIMEOUT_MS = 250;
 const AFFINITY_IDLE_TTL_MS = 30 * 60 * 1_000;
 const MAX_AFFINITY_BINDINGS = 4_096;
@@ -192,6 +200,8 @@ interface SelectedAccount {
   account: Account;
   quota: AccountQuota;
   keepAffinity: boolean;
+  unknownResetProbe: boolean;
+  releaseProbe: () => void;
   accept: () => void;
   /** The request reached this account's admission lane (or gave up): drop its placement. */
   placed: () => void;
@@ -288,6 +298,120 @@ const MAX_CONFIGURED_PEEK_MS = 12_000;
 const TERMINAL_GRACE_MS = 3_500;
 const peekDuration = (ms:number) => ms===MAX_CONFIGURED_PEEK_MS ? ms+TERMINAL_GRACE_MS : ms;
 
+/** Reads at most `maxBytes` of a response body while returning a replayable response with identical bytes. */
+async function peekResponseBody(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ response: Response; body: Uint8Array | null }> {
+  if (response.body === null) return { response, body: new Uint8Array(0) };
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let done = false;
+  let hasError = false;
+  let streamError: unknown;
+  let pending: ReturnType<typeof reader.read> | null = null;
+  let timedOut = false;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let stopResolve!: () => void;
+  const onStop = () => stopResolve();
+  const abort = new Promise<"stop">((resolve) => {
+    stopResolve = () => resolve("stop");
+    timeout = setTimeout(onStop, QUOTA_REJECTION_PEEK_TIMEOUT_MS);
+    if (signal.aborted) onStop();
+    else signal.addEventListener("abort", onStop, { once: true });
+  });
+  try {
+    while (!done && totalBytes <= maxBytes) {
+      const next = reader.read();
+      pending = next;
+      const raced = await Promise.race([
+        next.then(
+          (part) => ({ kind: "part" as const, part }),
+          (error: unknown) => ({ kind: "error" as const, error }),
+        ),
+        abort.then(() => ({ kind: "stop" as const })),
+      ]);
+      if (raced.kind === "stop") {
+        timedOut = true;
+        void next.catch(() => undefined);
+        break;
+      }
+      pending = null;
+      if (raced.kind === "error") {
+        hasError = true;
+        streamError = raced.error;
+        break;
+      }
+      if (raced.part.done) {
+        done = true;
+        reader.releaseLock();
+        break;
+      }
+      chunks.push(raced.part.value);
+      totalBytes += raced.part.value.byteLength;
+    }
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onStop);
+  }
+  let body: Uint8Array | null = null;
+  if (done && !hasError && !timedOut && totalBytes <= maxBytes) {
+    body = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  }
+  let index = 0;
+  const replayBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(chunks[index++]!);
+        return;
+      }
+      if (hasError) {
+        controller.error(streamError);
+        return;
+      }
+      if (done) {
+        controller.close();
+        return;
+      }
+      try {
+        const next = pending ?? reader.read();
+        pending = null;
+        const part = await next;
+        if (part.done) {
+          done = true;
+          reader.releaseLock();
+          controller.close();
+        } else {
+          controller.enqueue(part.value);
+        }
+      } catch (error) {
+        done = true;
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      if (done || hasError) return;
+      done = true;
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return {
+    response: new Response(replayBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+    body,
+  };
+}
+
 export class AccountPoolHub {
   private accepting = false;
   private stopped = new AbortController();
@@ -306,6 +430,8 @@ export class AccountPoolHub {
   private readonly rateLimitedUntil = new Map<string, number>();
   // Direct 429s also pace inference when their retry delay exceeds the inline window.
   private readonly directCodexPacing = new Map<string, number>();
+  private readonly unknownResetProbes = new Set<string>();
+  private readonly unknownResetProbeCooldownUntil = new Map<string, number>();
   private activeAccounts = new Map<string, ActiveAccount>();
   private stopping: Promise<void> | null = null;
   private readonly usageRefreshes = new Map<string, Promise<void>>();
@@ -351,6 +477,20 @@ export class AccountPoolHub {
             operation: model ? "model" : "auxiliary",
           }));
       },options.maintenance,options.now,provider=>this.vpn.assertWithoutGuard(provider),options.openResponses);
+  }
+
+  private canClaimUnknownResetProbe(
+    accountId: string,
+    quota: AccountQuota,
+    now: number,
+  ): boolean {
+    if (this.unknownResetProbes.has(accountId)) return false;
+    const cooldownUntil = this.unknownResetProbeCooldownUntil.get(accountId);
+    if (cooldownUntil !== undefined) {
+      if (cooldownUntil > now) return false;
+      this.unknownResetProbeCooldownUntil.delete(accountId);
+    }
+    return unknownResetProbeDue(quota, now, UNKNOWN_RESET_PROBE_INTERVAL_MS);
   }
 
   /**
@@ -502,6 +642,8 @@ export class AccountPoolHub {
     this.activeAccounts = new Map([...this.options.affinity.loadActiveAccounts(), ...this.options.affinity.loadProjectActiveAccounts()]);
     this.pacingByAccount.clear();
     this.claudeStarts.clear();
+    this.unknownResetProbes.clear();
+    this.unknownResetProbeCooldownUntil.clear();
     this.stopped = new AbortController();
     this.refreshStop = new AbortController();
     this.networkFlights.start();
@@ -1510,6 +1652,7 @@ export class AccountPoolHub {
           deferredByRule,
           quotaException,
           effectiveManualId !== null, catalog, client?.reserve,
+          !catalog && !isTokenCount(request),
         );
         if (selected === null && replayTarget === null && deferredByRule.length > 0) {
           // The pinned account(s) cannot serve now and the rule allows a fallback: widen once.
@@ -1518,6 +1661,12 @@ export class AccountPoolHub {
         }
         if (selected === null) break;
         if (widenedByRule.has(selected.account.id)) ruleFallbackActive = true;
+        const allowHeldProbe = selected.unknownResetProbe
+          ? (accountId: string) =>
+              accountId === selected.account.id && this.unknownResetProbes.has(accountId)
+          : undefined;
+        let probeUnanswered = false;
+        try {
         let acquired: AccountRoute;
         try {
           // A temporary all-projects admission saves no new home for the conversation: it would stay
@@ -1590,7 +1739,7 @@ export class AccountPoolHub {
             assertDiscovery();
             if (replayTarget !== null || selected.checkQuotaRoute) assertModelRule?.(accounts);
             const current=this.eligibleEntries(adapter.provider,projectId,
-              accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException()).eligible;
+              accounts.filter(a=>inClientScope(a.id,accountScope)),family,this.options.now(),purpose,freeTier,quotaException(),undefined,allowHeldProbe).eligible;
             if (!current.some(entry => entry.account.id === selected.account.id))
               throw new ClientPolicyDenied(accountScope ? accounts.find(a => a.id === selected.account.id && scopedProvider(a.provider)) : undefined);
             if(this.options.now()>=admissionDeadline)throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
@@ -1661,7 +1810,7 @@ export class AccountPoolHub {
           signal.throwIfAborted();
           if (purpose === "autopilot") {
             const current = this.eligibleEntries(adapter.provider, projectId,
-              (await this.options.accounts.list()).filter(a => inClientScope(a.id, accountScope)), family, this.options.now(), purpose, freeTier, quotaException()).eligible;
+              (await this.options.accounts.list()).filter(a => inClientScope(a.id, accountScope)), family, this.options.now(), purpose, freeTier, quotaException(), undefined, allowHeldProbe).eligible;
             if (!current.some(entry => entry.account.id === selected.account.id)) { selected.placed(); break; }
           }
           let upstream: UpstreamResult;
@@ -1698,12 +1847,13 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
                 requireAssignedRoute:(catalog || replayTarget !== null || !!selected.checkQuotaRoute) && route.assigned,
                 deadline:admissionDeadline,onQueued:selected.placed,onDispatch:()=>{
+                probeUnanswered = selected.unknownResetProbe;
                 if (catalog) {
                   selected.commit();
                   // Bookkeeping must not fail a catalog that is already on its way.
@@ -1761,6 +1911,12 @@ export class AccountPoolHub {
             };
             break;
           }
+          // Any refusal is an answer, also when the client has left meanwhile.
+          if (selected.unknownResetProbe && !upstream.response.ok) {
+            probeUnanswered = false;
+            this.unknownResetProbeCooldownUntil.set(
+              selected.account.id, this.options.now() + UNKNOWN_RESET_PROBE_INTERVAL_MS);
+          }
           if (request.signal.aborted) {
             await this.discardUpstream(upstream, false);
             signal.throwIfAborted();
@@ -1771,29 +1927,63 @@ export class AccountPoolHub {
             await this.discardUpstream(upstream, false);
             requestLifetime.throwIfAborted();
           }
-          const { response } = upstream;
+          let { response } = upstream;
           // A catalog carries no inference usage. Never replay quota observations or
           // pace generations on a catalog 429. Keep normal OAuth rejection handling.
           if (catalog && response.status !== 401) {
             return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false, audience, true), catalogTrace));
           }
+          let peekedBody: Uint8Array | null = null;
+          if (response.status === 429 && adapter.quotaRejectionFromBody !== undefined) {
+            const peeked = await peekResponseBody(
+              response,
+              MAX_QUOTA_REJECTION_BODY_BYTES,
+              requestLifetime,
+            );
+            response = upstream.response = peeked.response;
+            peekedBody = peeked.body;
+            if (request.signal.aborted) {
+              await this.discardUpstream(upstream, false);
+              signal.throwIfAborted();
+            }
+          }
           const previousQuota = this.options.quotas.get(selected.account.id);
           const quotaObservedAt = this.options.now();
-          const observed = adapter.quotaFromHeaders(
+          let observed = adapter.quotaFromHeaders(
             selected.account.id,
             response.headers,
             previousQuota,
             family,
             quotaObservedAt,
           );
+          let bodyQuotaRejection = false;
+          if (peekedBody !== null && adapter.quotaRejectionFromBody !== undefined) {
+            const rejected = adapter.quotaRejectionFromBody(
+              selected.account.id,
+              response.status,
+              response.headers,
+              peekedBody,
+              observed,
+              quotaObservedAt,
+            );
+            if (rejected !== null) {
+              observed = rejected;
+              bodyQuotaRejection = true;
+            }
+          }
+          const quotaRejection =
+            adapter.isQuotaRejection(response.headers) || bodyQuotaRejection;
           this.options.quotas.put(observed);
+          if (bodyQuotaRejection) {
+            this.unknownResetProbeCooldownUntil.delete(selected.account.id);
+          }
           // The merged row may replace a complete usage answer, so keep what that one proved.
           this.options.quotas.observeRemaining(selected.account.id, [...savedReadings(adapter.provider, previousQuota),
             ...headerReadings(adapter.provider, response.headers, quotaObservedAt)], quotaObservedAt);
           this.observe(trace,{event:'upstream',attempt,accountId:selected.account.id,status:response.status,durationMs:Math.max(0,this.options.now()-attemptStartedAt),
             retryAfterMs:response.status===429?retryAfterMilliseconds(response.headers.get('retry-after'),this.options.now()):null,
             retryAfterSupplied:response.status===429?response.headers.has('retry-after'):null,
-            quotaEvidence:response.status===429?adapter.isQuotaRejection(response.headers):null,errorClass:response.status===429?'upstream429':null,
+            quotaEvidence:response.status===429?quotaRejection:null,errorClass:response.status===429?'upstream429':null,
             ...(adapter.provider === 'codex' ? {codexQuota:observeCodexQuotaHeaders(response.headers, previousQuota, observed, quotaObservedAt)} : {})});
           if (overload !== null && replayWindow > 0 && replayProfile !== null) {
             const backoffMs = 1_000 + Math.floor(Math.random() * 1_001);
@@ -1824,11 +2014,11 @@ export class AccountPoolHub {
             for (const [id, until] of this.rateLimitedUntil) if (until <= quotaObservedAt) this.rateLimitedUntil.delete(id);
             this.rateLimitedUntil.set(selected.account.id, quotaObservedAt + delay);
             this.observe(trace,{event:'hold',attempt,accountId:selected.account.id,status:429,holdSource:'upstream429',
-              heldUntil,retryAfterMs:delay,retryAfterSupplied:retryAfter!==null,quotaEvidence:adapter.isQuotaRejection(response.headers)});
+              heldUntil,retryAfterMs:delay,retryAfterSupplied:retryAfter!==null,quotaEvidence:quotaRejection});
           }
           if (replayTarget !== null && !response.ok) return result(this.clientResponse(upstream, true, audience));
           if (overload !== null) return result(this.clientResponse(upstream, true, audience));
-          await this.settleDrain(selected.account, response.status === 429 && adapter.isQuotaRejection(response.headers));
+          await this.settleDrain(selected.account, response.status === 429 && quotaRejection);
           if (pacing !== null && !response.ok) {
             this.releasePacing(selected.account.id, pacing);
             pacing = null;
@@ -1843,7 +2033,7 @@ export class AccountPoolHub {
             return result(this.clientResponse(upstream, adapter.provider !== 'cursor', audience));
           }
           if (response.status === 429) {
-            if (adapter.isQuotaRejection(response.headers)) {
+            if (quotaRejection) {
               await this.discardUpstream(upstream, false);
               break;
             }
@@ -1861,7 +2051,7 @@ export class AccountPoolHub {
               for (const [id, until] of this.directCodexPacing) if (until <= quotaObservedAt) this.directCodexPacing.delete(id);
               this.directCodexPacing.set(selected.account.id, heldUntil);
             }
-            if (!freeTier && !paced && waitMs <= MAX_INLINE_HOLD_MS) {
+            if (!freeTier && !paced && !selected.unknownResetProbe && waitMs <= MAX_INLINE_HOLD_MS) {
               paced = true;
               pacing = {
                 heldUntil,
@@ -1955,6 +2145,16 @@ export class AccountPoolHub {
             break;
           }
           if (response.ok) {
+            // Only the hourly check may clear the mark. Another request may have been accepted
+            // before the limit ran out, and a refusal newer than this check still holds.
+            if (selected.unknownResetProbe) {
+              probeUnanswered = false;
+              const latestQuota = this.options.quotas.get(selected.account.id);
+              if (unknownResetProbeDue(latestQuota, attemptStartedAt)) {
+                this.options.quotas.put(withoutUnknownResetRejections(latestQuota));
+              }
+              this.unknownResetProbeCooldownUntil.delete(selected.account.id);
+            }
             if(!detour && threadId!==null)this.options.affinity.recordObservation(JSON.stringify(['thread',adapter.provider,hostId,projectId,threadId]),selected.account.id,this.options.now());
             if (!detour) selected.accept();
             if (switched) this.observe(trace,{event:'account-switch',attempt,accountId:selected.account.id,switchOutcome:'accepted'});
@@ -1964,6 +2164,12 @@ export class AccountPoolHub {
         }
         // OAuth recovery may retry only the selected account on its assigned route.
         if (replayTarget !== null || (route.assigned && authRetried) || deliveryTimer !== undefined) break;
+        } finally {
+          // A client that leaves must neither use up the hour nor let the next request try at once.
+          if (probeUnanswered) this.unknownResetProbeCooldownUntil.set(
+            selected.account.id, this.options.now() + UNANSWERED_PROBE_INTERVAL_MS);
+          selected.releaseProbe();
+        }
       }
       signal.throwIfAborted();
       const candidates = accounts.filter(account => (ruleExcluded === null || candidateIds.has(account.id)) &&
@@ -2127,7 +2333,7 @@ export class AccountPoolHub {
     }
   }
 
-  private eligibleEntries(provider: PoolProvider, projectId: string | null, accounts: Account[], family: ModelFamily, now: number, purpose?: "autopilot", freeTier?: boolean, exempt = false, reserve?: ClientReserve) {
+  private eligibleEntries(provider: PoolProvider, projectId: string | null, accounts: Account[], family: ModelFamily, now: number, purpose?: "autopilot", freeTier?: boolean, exempt = false, reserve?: ClientReserve, allowUnknownResetProbe?: (accountId: string, quota: AccountQuota) => boolean) {
     const settings = this.options.getSettings();
     const workWeek = { restDays: settings.restDays, offsetMinutes: -new Date(now).getTimezoneOffset() };
     const admitted = (
@@ -2136,28 +2342,40 @@ export class AccountPoolHub {
         .filter(account => projectTier(account, projectId) !== null)
         .map(account => ({ ...account, role: projectRole(account, projectId) }))
         .filter((account) => account.provider === provider && account.enabled && !account.draft && (account.drainOnce || scheduleAllows(account.policy, now)))
-        .map((account) => ({
-          account,
-          quota: this.options.quotas.get(account.id),
-        }))
+        .map((account) => {
+          const quota = this.options.quotas.get(account.id);
+          const probe =
+            allowUnknownResetProbe?.(account.id, quota) === true &&
+            hasUnknownResetRejection(quota);
+          return { account, quota, probe };
+        })
         .filter(({ quota }) => quota.error === null)
     );
+    const routingQuota = (entry: { quota: AccountQuota; probe: boolean }) =>
+      entry.probe ? withoutUnknownResetRejections(entry.quota) : entry.quota;
     // Neither an exception from the pool thresholds nor a free model opens an account the client must leave alone.
     const withheld = new Map(admitted.flatMap(({ account, quota }) => {
       const reason = reserve?.(account, quota, family, now);
       return reason ? [[account.id, reason] as const] : [];
     }));
-    const scopedEntries = admitted.filter(({ account, quota }) => !withheld.has(account.id) &&
-      (freeTier || !isSharedQuotaExhausted(quota, exempt ? 1 : policyThresholds(account, settings, quota, now), now)));
+    const scopedEntries = admitted.filter((entry) => {
+      const effective = routingQuota(entry);
+      return !withheld.has(entry.account.id) &&
+        (freeTier || !isSharedQuotaExhausted(effective, exempt ? 1 : policyThresholds(entry.account, settings, effective, now), now));
+    });
     // Schedule and project admission still apply. Only the progressive cap is
     // optional here (each project candidate is assessed individually).
-    const available = scopedEntries.filter(entry => exempt || gateMembership(
-      [{ ...entry, account: budgetAccount(entry.account, settings) }],
-      now, settings.reserveDrainHours * 3600000, workWeek,
-    ).length > 0);
-    const eligible = available.filter(
-      ({ account, quota }) => freeTier || !isQuotaExhausted(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now),
-    );
+    const available = scopedEntries.filter(entry => {
+      const effective = routingQuota(entry);
+      return exempt || gateMembership(
+        [{ account: budgetAccount(entry.account, settings), quota: effective }],
+        now, settings.reserveDrainHours * 3600000, workWeek,
+      ).length > 0;
+    });
+    const eligible = available.filter((entry) => {
+      const effective = routingQuota(entry);
+      return freeTier || !isQuotaExhausted(effective, family, exempt ? 1 : policyThresholds(entry.account, settings, effective, now), now);
+    });
     return { admitted, available, eligible, withheld };
   }
 
@@ -2387,6 +2605,7 @@ export class AccountPoolHub {
     manual = false,
     catalog = false,
     reserve?: ClientReserve,
+    allowUnknownResetProbe = false,
   ): Promise<SelectedAccount | null> {
     const accounts = (await this.routingAccounts()).filter(account =>
       scopeNamespace === undefined || candidateIds.has(account.id) || deferredByRule.includes(account.id)).sort(
@@ -2401,7 +2620,11 @@ export class AccountPoolHub {
       offsetMinutes: -new Date(now).getTimezoneOffset(),
     };
     const exempt = quotaException();
-    const { admitted, available, eligible, withheld } = this.eligibleEntries(provider, projectId, accounts, family, now, purpose, freeTier, exempt, reserve);
+    const probeFilter = allowUnknownResetProbe && !freeTier
+      ? (accountId: string, quota: AccountQuota) =>
+          this.canClaimUnknownResetProbe(accountId, quota, now)
+      : undefined;
+    const { admitted, available, eligible, withheld } = this.eligibleEntries(provider, projectId, accounts, family, now, purpose, freeTier, exempt, reserve, probeFilter);
     let binding =
       affinityKey === null ? undefined : this.affinityBindings.get(affinityKey);
     const boundAccountId =
@@ -2596,8 +2819,19 @@ export class AccountPoolHub {
         active.accountId === selected.account.id ||
         (activeAccount !== undefined && tier(selected) < tier(activeAccount)) ||
         (active === routing.active && attempted.has(active.accountId)));
+    const unknownResetProbe = selected.probe;
+    let probeReleased = !unknownResetProbe;
+    if (unknownResetProbe) this.unknownResetProbes.add(selected.account.id);
+    const releaseProbe = () => {
+      if (probeReleased) return;
+      probeReleased = true;
+      this.unknownResetProbes.delete(selected.account.id);
+    };
     return {
-      ...selected,
+      account: selected.account,
+      quota: selected.quota,
+      unknownResetProbe,
+      releaseProbe,
       checkQuotaRoute: quotaRoute && (route => {
         route.assertCurrent?.();
         if (!quotaRoute(selected.account.id, route)) throw new EgressUnavailable('quota_route_mismatch', { phase: 'quota' });
@@ -2813,7 +3047,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, requestLifetime: AbortSignal,
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -2982,7 +3216,7 @@ export class AccountPoolHub {
                 if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable('scope_denied', { phase: 'admission' });
               }
               const {eligible:current, withheld} = this.eligibleEntries(adapter.provider, admission.projectId,
-                accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier, admission.quotaException(), admission.client?.reserve);
+                accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier, admission.quotaException(), admission.client?.reserve, admission.allowUnknownResetProbe);
               const reserved = withheld.get(account.id);
               if (reserved) throw new ClientReserveDenied(reserved);
               if (!current.some(entry => entry.account.id === account.id))
@@ -3259,7 +3493,7 @@ export class AccountPoolHub {
       const quota = this.options.quotas.get(account.id);
       const reset = quota.error !== null ? null : blockingResetAt(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now);
       const held = quota.heldUntil !== null && quota.heldUntil > now ? quota.heldUntil : null;
-      const reason = !account.enabled ? "отключён / disabled" : quota.error !== null ? "ошибка аккаунта / account error" : held !== null ? "временно удерживается / temporarily held" : "нет квоты / no quota";
+      const reason = !account.enabled ? "отключён / disabled" : quota.error !== null ? "ошибка аккаунта / account error" : held !== null ? "временно удерживается / temporarily held" : isMonthlyQuotaExhausted(quota, now) ? "месячный лимит / monthly limit" : "нет квоты / no quota";
       const until = reset ?? held;
       return { label: account.label, reason, until: until !== null && until > now ? until : null };
     });
@@ -3349,15 +3583,19 @@ export class AccountPoolHub {
       return isQuotaExhausted(quota, family, exempt ? 1 : policyThresholds(account, settings, quota, now), now);
     });
     const providerSpent = quotaBlocked && usable.every(account => isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
+    const monthlySpent = providerSpent && usable.length > 0 && usable.every(account => isMonthlyQuotaExhausted(this.options.quotas.get(account.id), now));
     const upstreamHeld = !quotaBlocked && usable.length>0 && usable.every(account => (this.options.quotas.get(account.id).heldUntil??0)>now);
     const reason = providerSpent ? "POOL_QUOTA_EXHAUSTED" : quotaBlocked ? "POOL_QUOTA_THRESHOLD" : upstreamHeld ? "POOL_ACCOUNT_HELD" : "POOL_ACCOUNT_POLICY";
     const message = upstreamHeld
       ? `${adapter.upstreamName}: пул временно не использует аккаунты / Accounts temporarily held by Pooler.`
+      : monthlySpent
+      ? `${adapter.upstreamName}: месячный лимит провайдера исчерпан / Provider monthly limit exhausted.`
       : providerSpent
       ? `${adapter.upstreamName}: лимит провайдера исчерпан / Provider quota exhausted.`
       : quotaBlocked ? `${adapter.upstreamName}: достигнут порог квоты в настройках пула / Pool quota threshold reached.`
       : `${adapter.upstreamName}: нет доступных аккаунтов по настройкам пула / No eligible account under pool policy.`;
     const pinnedReason = upstreamHeld ? "Временная пауза / Account temporarily held."
+      : monthlySpent ? "Месячный лимит аккаунта исчерпан / Account monthly limit exhausted."
       : providerSpent ? "Квота аккаунта исчерпана / Account quota exhausted."
       : quotaBlocked ? "Достигнут порог квоты / Pool quota threshold reached."
       : "Ограничение настроек пула / Pool policy restriction.";
@@ -3395,6 +3633,8 @@ export class AccountPoolHub {
       details += upstreamHeld
         ? ` Повторная попытка не ранее / Retry no earlier than: ${resetText}.`
         : ` Сброс / reset: ${resetText}.`;
+    } else if (providerSpent) {
+      details += " Дата сброса неизвестна / Reset date unknown.";
     }
     const status = openCodeQuota ? 400 : 403;
     return refusal(status, reason, message + details, pinnedReason + details);

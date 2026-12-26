@@ -385,6 +385,8 @@ it("removes the key with everything that belonged to it", async () => {
   await f.limit({ maxRequestsPer5h: 1 });
   await f.decide(true);
   expect((await f.send(token)).status).toBe(200);
+  // The last use of the key is written behind the answer.
+  await f.clients.tokens.settled();
   expect((await fs.readdir(f.clientFiles)).map(name => name.split("-")[0]).sort()).toEqual(["hub", "limits", "quota"]);
   await f.clients.revoke("team");
   expect(await fs.readdir(f.clientFiles)).toEqual([]);

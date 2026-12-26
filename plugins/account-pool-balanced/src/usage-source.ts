@@ -186,27 +186,40 @@ export function registerUsageSource(bb: BbPluginApi, hub: AccountPoolHub, privat
               add(
                 window.slot,
                 usageWindowLabel(window.windowMinutes, window.slot),
-                window.utilization,
+                window.utilization ??
+                  (window.status?.toLowerCase() === "rejected" ? 1 : null),
                 window.resetAt,
                 null,
               );
             }
           }
-          if(account.limitWindows.length===0 || account.provider==='opencode-go') {
-            if(!account.limitWindows.some(window=>window.windowMinutes===300)) add(
-              "five-hour",
-              "Five-hour limit",
-              account.fiveHourUtilization,
-              account.fiveHourResetAt,
-              null,
-            );
-            if(!account.limitWindows.some(window=>window.windowMinutes===10080)) add(
-              "weekly",
-              "Weekly limit",
-              account.sevenDayUtilization,
-              account.sevenDayResetAt,
-              null,
-            );
+          if (
+            account.limitWindows.length === 0 ||
+            account.provider === "opencode-go" ||
+            account.provider === "kimi"
+          ) {
+            if (
+              !account.limitWindows.some(
+                (window) =>
+                  window.windowMinutes === 300 ||
+                  (account.provider === "kimi" && window.slot === "primary"),
+              )
+            )
+              add(
+                "five-hour",
+                "Five-hour limit",
+                account.fiveHourUtilization,
+                account.fiveHourResetAt,
+                null,
+              );
+            if (!account.limitWindows.some((window) => window.windowMinutes === 10080))
+              add(
+                "weekly",
+                "Weekly limit",
+                account.sevenDayUtilization,
+                account.sevenDayResetAt,
+                null,
+              );
           }
           for (const [family, window] of Object.entries(account.familyWeekly)) {
             if (window !== null)
