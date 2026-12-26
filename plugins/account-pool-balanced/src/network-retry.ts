@@ -115,7 +115,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
   const dispatchReads=new Map<string,Promise<{requestId:string|null;eligible:boolean}>>();
    bb.experimental_hooks.on('message.dispatch',async context=>{
      if (context.attempt === 'start-turn' && !await released(context.thread.id))
-       return { action: 'wait', reason: 'Чат переходит на другой аккаунт', sendAt: now() + 5_000 };
+       return { action: 'wait', reason: 'Чат переходит на другой аккаунт / The chat is moving to another account', sendAt: now() + 5_000 };
      const external = context.requestedExecution.providerId === 'codex' ? remoteCodex() : null;
      if (external) {
        // A thread may have no machine yet. An empty ID never matches a pinned machine.

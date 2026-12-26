@@ -30,6 +30,8 @@ export const quotaFailureText = ({reason, httpStatus}: QuotaFailure, t?: Copy) =
 type Profile = {id: string; version: number; label: string};
 /** Provisioning scripts name an exit with this English phrase and the name of its node. */
 const PREPARED = /^managed exit\b[\s:·–—-]*/iu;
+/** The server names the exit of a proxy that was entered for one account with this word and its host. */
+const OWN_PROXY = /^Прокси (\S+)$/u;
 /** A hexadecimal or BB identifier instead of a name. */
 const IDENTIFIER = /^(?:(?=[a-f-]*\d)[\da-f]{8,}(?:-[\da-f]+)*|(?:host|env|proj|thr)_[\da-z]+)$/iu;
 
@@ -39,6 +41,8 @@ export function exitNames(profiles: readonly Profile[], given: Readonly<Record<s
   const names = new Map<string, string>(), ids = new Map<string, Set<string>>();
   for (const {id, version, label} of profiles) {
     const key = `${id}:${version}`, node = label.replace(PREPARED, '').trim();
+    const proxy = id.startsWith('proxy-') && !given[key] && OWN_PROXY.exec(label);
+    if (proxy) { names.set(key, labels.proxyNamed(proxy[1]!)); continue; }
     if (given[key] || node === label.trim()) { names.set(key, given[key] ?? label); continue; }
     const name = !node || node === id || IDENTIFIER.test(node) ? labels.managedExit : labels.managedExitNode(node);
     const same = ids.get(name) ?? new Set<string>();

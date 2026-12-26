@@ -64,6 +64,19 @@ describe("one entry", () => {
       + "50%, 70% from 48 h before reset, 95% from 24 h before reset → 50%, 80% from 48 h before reset, 95% from 24 h before reset");
   });
 
+  it("shows a moved chat from its old account to the new one, each once", () => {
+    const FROM = "00000000-0000-4000-8000-000000000002";
+    const both = { ...known, accounts: new Map([...known.accounts, [FROM, "two@example.com"]]) };
+    const move = (before: AdminJournalState | null, lang: "ru" | "en" = "ru", more: Partial<AdminJournalEntry> = {}) => describeJournalEntry(
+      { ...SAMPLE_ENTRIES[0]!, provider: "agy", targetId: ID, action: "native.move-thread", before, after: { threadId: "thr_1", selectedAccountId: ID }, ...more }, both, lang);
+    expect(move({ selectedAccountId: FROM })).toBe("Перенос треда Antigravity: two@example.com → one@example.com");
+    expect(move({ selectedAccountId: FROM }, "en")).toBe("Moved Antigravity thread: two@example.com → one@example.com");
+    // An entry of 0.4.175 to 0.4.177 knows only where the chat went.
+    expect(move(null)).toBe("Перенос треда Antigravity: → one@example.com");
+    expect(move({ selectedAccountId: FROM }, "ru", { outcome: "refused", reasonCode: "conflict", after: null })).toMatch(/^Перенос треда Antigravity one@example\.com — /);
+    expect(say("thread.switch-account", null, { selectedAccountId: ID })).toBe("Аккаунт треда: one@example.com");
+  });
+
   it("shows what a model rule does", () => {
     expect(say("account.model-rules", { modelRules: [] }, { modelRules: [{ pattern: "claude-*", mode: "pin", fallback: true }, { pattern: "gpt-5", mode: "deny" }] }))
       .toBe("Правила моделей one@example.com: нет → закрепить claude-* (иначе другой аккаунт), запретить gpt-5");

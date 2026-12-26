@@ -377,6 +377,8 @@ describe('every migrated component in RU and EN', () => {
       weeklyModeLabel(sampleAccount),
       nativeSummary(sampleNative).notice,
       nativeSummary(sampleNative).quotaReason,
+      // Without a name of its own the account comes with the Russian one of the server.
+      nativeSummary({...sampleNative, label: undefined, summary: {...nativeSummary(sampleNative), label: copy.ru.common.googleAccount} as never}).label,
       closedChatsText({open: 2, lasting: 1}),
       admissionText({state: 'reserve-only', opensAt: NOW + 3_600_000}, NOW),
       knownUpdateError(new Error('native-executor-busy')),

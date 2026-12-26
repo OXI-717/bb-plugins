@@ -341,7 +341,9 @@ export class AdminJournal {
         ? (weekly && finalProvider ? { weeklyRule: (res as unknown as AccountPoolConfig | null)?.weeklyRules?.[finalProvider as "codex" | "claude" | "agy"] ?? null } : this.pickCfg(res as unknown as AccountPoolConfig | null, configKeys))
         : action === "account.weekly-budget" && acc ? { weeklyBudget: acc.weeklyBudget ?? null }
         : { ...pickInputFields(action, input), ...(acc && action === "account.add" ? { kind: acc.kind, label: acc.label } : {}), ...(res?.mode ? { releaseMode: res.mode } : {}) };
-      this.record({ action, provider: finalProvider, targetId: finalTarget, outcome: "ok", before, after });
+      // A move succeeds only from the expected account, so that one is where the chat came from.
+      const from = action === "native.move-thread" ? pickInputFields(action, { accountId: input.expectedAccountId }) : before;
+      this.record({ action, provider: finalProvider, targetId: finalTarget, outcome: "ok", before: from, after });
     });
   }
   recordCli<T extends { exitCode: number; stdout?: string; stderr?: string }>(

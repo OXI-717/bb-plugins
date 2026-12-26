@@ -75,6 +75,7 @@ const ru = {
     },
     managedExit: 'Управляемый выход',
     managedExitNode: (node: string) => `Управляемый выход ${node}`,
+    proxyNamed: (host: string) => `Прокси ${host}`,
     unnamedMachines: (count: number) => `${count} без известного имени`,
   },
   listRow: {
@@ -1364,6 +1365,15 @@ const ru = {
     draftExists: (provider: string) => `Этот аккаунт ${provider} уже добавлен.`,
     draftSignInFirst: 'Сначала выполните вход в аккаунт.',
     nativePriority: 'Приоритет аккаунта Antigravity — целое число от -10000 до 10000.',
+    // src/operations.ts, src/rpc.ts & src/server.ts
+    draftProviders: 'Предварительное добавление доступно только для Claude, Codex и Grok.',
+    choiceUnavailable: 'Выбор аккаунта недоступен',
+    claudeNotFound: 'Аккаунт Claude не найден.',
+    threadNoMachine: 'Окружение треда недоступно',
+    threadNotNative: 'Тред не использует аккаунты Antigravity пула',
+    threadNotPooled: 'Тред не использует пул аккаунтов',
+    threadAccountDenied: 'Аккаунт недоступен для этого треда',
+    threadRouteChanged: 'Маршрут треда изменился',
   },
   /** Texts that the server gives in English. The Russian page shows its own. */
   serverEnglish: {
@@ -1499,6 +1509,7 @@ const en: Copy = {
     },
     managedExit: 'Managed exit',
     managedExitNode: node => `Managed exit ${node}`,
+    proxyNamed: host => `Proxy ${host}`,
     unnamedMachines: count => `${count} unnamed`,
   },
   listRow: {
@@ -2781,6 +2792,14 @@ const en: Copy = {
     draftExists: provider => `This ${provider} account is already added.`,
     draftSignInFirst: 'Sign in to the account first.',
     nativePriority: 'The priority of an Antigravity account is a whole number from -10000 to 10000.',
+    draftProviders: 'Only Claude, Codex and Grok accounts can be added before sign-in.',
+    choiceUnavailable: 'The account choice is unavailable',
+    claudeNotFound: 'Claude account not found.',
+    threadNoMachine: 'The environment of the thread is unavailable',
+    threadNotNative: 'The thread does not use the Antigravity accounts of the pool',
+    threadNotPooled: 'The thread does not use the account pool',
+    threadAccountDenied: 'The account is unavailable for this thread',
+    threadRouteChanged: 'The route of the thread has changed',
   },
   serverEnglish: {
     sessionLost: 'Login session was not found. Start again.',
