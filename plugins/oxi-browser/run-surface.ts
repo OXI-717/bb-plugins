@@ -442,7 +442,7 @@ type Visit={id:string;url:string;title:string;lastVisitTime:number;visitCount:nu
 function history(entries:Visit[],truncated:boolean):Reply {
   const when=(time:number)=>Math.abs(time)<=8.64e15 ? new Date(time).toISOString() : 'at an unknown time';
   const lines=entries.map(item=>`- ${item.title ? `${item.title} (${item.url})` : item.url} — last visited ${when(item.lastVisitTime)}; ${item.visitCount} ${item.visitCount===1 ? 'visit' : 'visits'}; ${item.typedCount} typed`);
-  return reply([entries.length ? `Recent history (${entries.length}):\n${untrusted(lines.join('\n'),'browser history')}` : '(no history)',truncated ? 'Older entries were left out. Ask for fewer with maxResults.' : ''],
+  return reply([entries.length ? `Recent history (${entries.length}):\n${untrusted(lines.join('\n'),'browser history')}` : '(no history)',truncated ? 'Older entries were left out: the list is longer than one reply can hold.' : ''],
     {entries,count:entries.length,...(truncated ? {truncated} : {})});
 }
 
