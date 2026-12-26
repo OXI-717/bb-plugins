@@ -324,6 +324,8 @@ MODEL_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,127}')
 USAGE_RPC = 'aiserver.v1.DashboardService/GetCurrentPeriodUsage'
 USAGE_AUTH_DENIED = '[CURSOR_USAGE_AUTH_DENIED] Cursor subscription check authorization denied.'
 USAGE_UNAVAILABLE = '[CURSOR_USAGE_UNAVAILABLE] Cursor subscription check unavailable.'
+# Pooler repeats a turn that says this, if BB started it while the plugin was being updated.
+WITHOUT_POOL = USAGE_UNAVAILABLE + ' This BB thread was started without its Account Pooler context.'
 MODEL_NOT_INCLUDED = '[CURSOR_MODEL_NOT_INCLUDED] Model not included in the Cursor pool.'
 
 
@@ -916,7 +918,7 @@ def run_gateway(executable, argv, env):
     if acp or listing or selected:
         allowed = IncludedModels(included_ids(target, env))
         if (listing or selected) and not allowed.ids:
-            raise SystemExit(MODEL_NOT_INCLUDED if env.get('CURSOR_API_KEY') else USAGE_UNAVAILABLE)
+            raise SystemExit(MODEL_NOT_INCLUDED if env.get('CURSOR_API_KEY') else WITHOUT_POOL)
         if selected:
             model = selected[0]
             included = allowed.permits(model) if '[' in model else allowed.cli(model)
