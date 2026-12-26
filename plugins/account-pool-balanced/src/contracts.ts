@@ -668,6 +668,8 @@ export const statusSchema = z
     route: z.string(),
     routeTracking:z.object({decisions:z.number(),maxDecisions:z.number(),bytes:z.number(),maxBytes:z.number(),retentionMs:z.number(),trackedKeys:z.number().optional(),cachedRoutes:z.number().optional(),archived:z.number().optional(),maxArchived:z.number().optional()}).optional(),
     historyCapacity:z.object({rows:z.number(),maxRows:z.number(),maxBytes:z.number()}).optional(),
+    /** Providers whose saved address is not their own. `allowed`: requests go there. */
+    customUpstreams: z.array(z.object({ provider: providerSchema, name: z.string(), host: z.string(), allowed: z.boolean() }).strict()).optional(),
     vpn: z.object({ state: z.enum(["connected", "disconnected", "unknown"]), blockedProviders: z.array(providerSchema), guardEnabled:z.boolean().default(false), assurance:z.enum(["verified_ipv4","unverified","invalid"]).optional(),reason:z.string().optional() }).strict().optional(),
     uncertainNativeLeases: z.array(uncertainNativeLeaseSchema).max(128).optional(),
     enabledAccountCount: z.number().int().nonnegative(),

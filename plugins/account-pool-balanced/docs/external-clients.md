@@ -203,7 +203,7 @@ For provider keys or explicitly transferred OAuth accounts, `import-account` acc
 
 Use `npm run pool -- --data-dir /secure/pool import-account < /secure/account.json`. Account metadata also accepts `"role":"reserve"` and `"cap":{"early":0.5,"late":0.95}`; default is primary with no cap. `accounts` lists metadata only. `client-revoke --client orca` removes a client's token. `--config /secure/config.json` accepts the existing pool settings, for example `{"routingStrategy":"balanced","switchThreshold":0.98,"reserveDrainHours":24,"restDays":[0,6]}`. Balance and reserve behavior match BB; quota visibility still depends on the provider.
 
-The listener defaults to `127.0.0.1`. For remote access, place it behind a TLS reverse proxy or a private tunnel. Do not expose plain HTTP on a public interface. Requests have a 16 MiB body cap; streaming responses propagate without buffering. The standalone process has no administration HTTP endpoints.
+The listener defaults to `127.0.0.1`. For remote access, place it behind a TLS reverse proxy or a private tunnel. Do not expose plain HTTP on a public interface. Requests have a 128 MiB body cap, the same as through BB; streaming responses propagate without buffering. The standalone process has no administration HTTP endpoints.
 
 Standalone model paths:
 
@@ -425,3 +425,15 @@ The stream-end journal records safe media types and charsets, failure
 events, allowlisted overload codes, output and failure timings and
 `retry_skip_reason`. Other content types are grouped as `other`. The journal
 does not store provider messages, frame data or request content.
+
+## What an issued key does not see
+
+The holder of an issued key works on an account of the pool, so Pooler does not tell them whose it is.
+This applies to clients of a BB-hosted pool. Machines of BB get every answer as it came.
+
+- **Profile.** Cursor, Devin and Grok clients ask the provider who is signed in. They get an answer of the
+  same shape without a name, an email address, a team or an organization. Plan, quotas and settings
+  stay. The feature switches of the Cursor client come without the person they were computed for.
+- **Methods about the account only** answer 404 `POOL_ACCOUNT_METHOD`. The dashboard methods that the Cursor client itself uses
+  are listed in [`src/profile-answers.ts`](../src/profile-answers.ts); a new one has to be added there.
+- **Refusals.** `POOL_MODEL_PINNED_UNAVAILABLE` gives the reason and the time, without the name of the account.

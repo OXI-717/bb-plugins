@@ -2,6 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimeline } from './catalog-diagnostics.js';
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
+import { anonymousAnswer, profileRule } from './profile-answers.js';
+import { MAX_REQUEST_BYTES, readRequestBody, RequestTooLarge } from './request-limit.js';
+import { createUpstreamHosts, keptOrigins, type UpstreamHosts } from './upstream-hosts.js';
 import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
 import { accountDay, dayFigures } from './codex-usage-history.js';
 import { codexVersion, requestKind, type CodexTokens } from './codex-usage.js';
@@ -179,6 +182,8 @@ interface HubOptions {
   catalogMemory?: CatalogMemory;
   onClientLimit?: (event: ClientLimitEvent) => void;
   getSettings: () => AccountPoolConfig;
+  /** Where requests with the access of an account may go. */
+  upstreamHosts: UpstreamHosts;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   guardCheck?: (provider:PoolProvider,waiter?:undefined,link?:(value:GuardLink)=>void)=>Promise<void|'direct'>;
   adapters: ReadonlyMap<PoolProvider, ProviderAdapter>;
@@ -276,6 +281,8 @@ function affinityHostOf(hostId: string, projectId: string | null, purpose?: "aut
   return accountScope ? JSON.stringify([purposeHost, "account-scope", accountScope]) : purposeHost;
 }
 interface ClientAdmission { hostId: string; lease?: ClientLease; reserve?: ClientReserve }
+
+class UpstreamAddressDenied extends ClientPolicyDenied {}
 
 class ClientReserveDenied extends ClientPolicyDenied {
   constructor(readonly reason: ClientLimitReason) { super(); }
@@ -792,13 +799,24 @@ export class AccountPoolHub {
     const client = this.admitClient(adapter, request, token);
     if (client instanceof Response) return client;
     this.admittedModelRequests++;
-    const forward = (body: Uint8Array, entry?: Promise<void>) =>
-      this.forward(request, body, adapter, context.hostId!, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
+    const rule = isExternalClient(context.hostId) ? profileRule(provider, request) : null;
+    const forward = async (body: Uint8Array, entry?: Promise<void>) => {
+      if (rule === "refuse") return this.errorResponse(adapter, request, 404,
+        "Этот метод относится к аккаунту провайдера и с ключом пула не работает / This method belongs to the account at the provider and does not work with a pool key.",
+        {"x-bb-pool-error":"POOL_ACCOUNT_METHOD"});
+      const response = await this.forward(request, body, adapter, context.hostId!, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
+      if (rule === null || response.headers.has("x-bb-pool-error")) return response;
+      const retryAfter = response.headers.get("retry-after");
+      return await anonymousAnswer(rule, response) ?? this.errorResponse(adapter, request, response.ok ? 502 : response.status,
+        "Провайдер не дал сведений об аккаунте / The provider gave no account details.", {"x-bb-pool-error":"POOL_ACCOUNT_DETAILS",
+          ...(retryAfter === null ? {} : {"retry-after":retryAfter})});
+    };
+    const readBody = () => readRequestBody(request.body as AsyncIterable<Uint8Array> | null, request.headers.get("content-length"));
     try {
       try {
         if (catalogTrace) return await this.rememberedCatalog(request, adapter, context as ClientContext, token, catalogTrace) ??
           await this.serveCatalog(request, provider, catalogTrace, async entry => {
-            const body = new Uint8Array(await request.arrayBuffer());
+            const body = await readBody();
             const refusal = adapter.guardRequest?.(request, body);
             return refusal ?? await forward(body, entry);
           });
@@ -808,10 +826,16 @@ export class AccountPoolHub {
         if (error instanceof VpnRequiredError) return this.errorResponse(adapter, request, 503, error.message, { 'x-bb-pool-error': error.code, 'retry-after': '10' });
         throw error;
       }
-      const body = new Uint8Array(await request.arrayBuffer());
+      const body = await readBody();
       const refusal = adapter.guardRequest?.(request, body);
       if (refusal !== null && refusal !== undefined) return refusal;
       return await forward(body);
+    } catch (error) {
+      if (!(error instanceof RequestTooLarge)) throw error;
+      const limit = MAX_REQUEST_BYTES / 1024 / 1024;
+      return this.errorResponse(adapter, request, 413,
+        `Запрос больше ${limit} МиБ, Pooler его не принимает / The request is larger than ${limit} MiB, the most that Pooler takes.`,
+        {"x-bb-pool-error":"POOL_REQUEST_TOO_LARGE"});
     } finally {
       this.admittedModelRequests--;
       // An answer that is still being delivered keeps its own hold on the slot.
@@ -834,7 +858,7 @@ export class AccountPoolHub {
       const { family, affinityId } = adapter.parseRequest(new Uint8Array(), request.headers, request);
       // A conversation has its own account and exit. Only the ordinary way may look them up.
       if (affinityId !== null) return null;
-      const kindFor = (account: Account) => catalogKind(adapter.upstreamUrl(request, this.options.getSettings()), request.headers,
+      const kindFor = (account: Account) => catalogKind(this.upstreamUrl(adapter, request), request.headers,
         sharedReadHeaders(adapter.requestHeaders(request.headers, account, KIND_SECRET)));
       const tokens = this.options.hubTokens;
       const issuance = tokens.catalogRevision?.(credential);
@@ -1317,8 +1341,10 @@ export class AccountPoolHub {
       [...this.activeAccounts].filter(([key]) => key.startsWith(`${provider}:`)).at(-1)?.[1].accountId ?? null;
     const hosts = await this.options.hubTokens.list();
     const day = this.options.journal?.codexUsageDay();
+    const customUpstreams = this.options.upstreamHosts.custom(settings);
     return {
       route: this.options.route,
+      ...(customUpstreams.length ? { customUpstreams } : {}),
       vpn: { state: vpnState, blockedProviders,guardEnabled:settings.vpnGuardEnabled,assurance:vpnEvidence.assurance,reason:vpnEvidence.reason },
       enabledAccountCount: accounts.filter((account) => account.enabled).length,
       inFlight: this.inFlightCount(),
@@ -1894,7 +1920,7 @@ export class AccountPoolHub {
               break;
             }
             if (error instanceof ClientPolicyDenied) {
-              if (error.quotaAccount) throw error;
+              if (error.quotaAccount || error instanceof UpstreamAddressDenied) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
               break;
             }
@@ -2189,7 +2215,7 @@ export class AccountPoolHub {
         if (reason !== undefined) return result(this.clientLimitResponse(adapter, request, client.hostId, { reason }));
       }
       if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
-        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException(), { threadId, projectId, purpose }));
+        return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException(), { threadId, projectId, purpose }, audience));
       }
       return result(failure === null
         ? noEligible(candidates)
@@ -2219,6 +2245,9 @@ export class AccountPoolHub {
           (purpose !== "autopilot" || error.quotaAccount.autopilotAllowed)) {
         return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException()));
       }
+      if (error instanceof UpstreamAddressDenied) return result(this.errorResponse(adapter, request, 403,
+        `Адрес ${adapter.upstreamName} в настройках пула не принят, запрос не отправлен / The address of ${adapter.upstreamName} in the pool settings is not accepted, the request was not sent.`,
+        {"x-bb-pool-error":"POOL_UPSTREAM_ADDRESS"}));
       if (error instanceof ClientPolicyDenied)return result(this.errorResponse(adapter,request,403,"No enabled account is allowed for this client purpose.",{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}));
       if (error instanceof AdmissionUnavailable) {
         if (catalogTrace && error.code === 'POOL_QUEUE_TIMEOUT') catalogTrace.failure = 'timeout';
@@ -3155,13 +3184,7 @@ export class AccountPoolHub {
       // Every attempt sends the same bytes: nothing on the way changes them, so none needs its own copy.
       const upstreamBody = body.buffer instanceof ArrayBuffer && body.byteLength === body.buffer.byteLength
         ? body.buffer : new Uint8Array(body).buffer;
-      const url = adapter.upstreamUrl(
-        request,
-        this.options.getSettings(),
-        body,
-        account,
-        secret,
-      );
+      const url = this.upstreamUrl(adapter, request, body, account, secret);
       const allHeaders = adapter.requestHeaders(request.headers, account, secret);
       const headers = catalog ? sharedReadHeaders(allHeaders) : allHeaders;
       const method=adapter.upstreamMethod?.(request)??request.method;
@@ -3196,7 +3219,7 @@ export class AccountPoolHub {
         if (!latest || !clientRevision || latest.codexAccountId !== account.codexAccountId ||
             revision !== this.options.accounts.catalogRevision(account.id) ||
             secret.kind !== 'oauth' || (secret.expiresAt !== null && secret.expiresAt <= this.options.now()) ||
-            String(adapter.upstreamUrl(request, this.options.getSettings(), body, account, secret)) !== String(url))
+            String(this.upstreamUrl(adapter, request, body, account, secret)) !== String(url))
           throw new ClientPolicyDenied();
         return catalogKey([account.id, revision, catalogSecret, token, clientRevision, admission.projectId,
           admission.accountScope, admission.purpose, admission.quotaException(), route.profile,
@@ -3330,8 +3353,6 @@ export class AccountPoolHub {
       const opening = this.networkFlights.fetch(account.provider,url, {
           method,
           headers,
-          // Keep credentials and catalog identity on the configured origin.
-          ...(account.provider === "claude" || catalog ? { redirect: "error" as const } : {}),
           ...(catalog ? { keepEncoding: true } : {}),
           ...(method === "GET" || method === "HEAD"
             ? {}
@@ -3411,6 +3432,13 @@ export class AccountPoolHub {
       release();
       throw error;
     }
+  }
+
+  /** The one place where the address for the access of an account is made. */
+  private upstreamUrl(adapter: ProviderAdapter, request: Request, body?: Uint8Array, account?: Account, secret?: AccountSecret): URL {
+    const url = adapter.upstreamUrl(request, this.options.getSettings(), body, account, secret);
+    if (!this.options.upstreamHosts.allows(adapter.provider, url)) throw new UpstreamAddressDenied();
+    return url;
   }
 
   private clientResponse(upstream: UpstreamResult, allowSseError: boolean, audience: Audience, own = false): Response {
@@ -3494,7 +3522,7 @@ export class AccountPoolHub {
    * clears, so the caller knows it was the pinned account's quota and can start something else. It describes
    * the caller's own pinned accounts only, and names the model only when it has the shape of a model id. */
   private pinnedUnavailableResponse(adapter: ProviderAdapter, request: Request, model: string | null, pinned: readonly Account[], family: ModelFamily, exempt: boolean,
-    caller: { threadId: string | null; projectId: string | null; purpose?: "autopilot" }): Response {
+    caller: { threadId: string | null; projectId: string | null; purpose?: "autopilot" }, audience: Audience): Response {
     const now = this.options.now();
     this.rememberQuotaRefusal(caller.threadId, { provider: adapter.provider, projectId: caller.projectId, family,
       purpose: caller.purpose, exempt, accountIds: pinned.map(account => account.id) });
@@ -3508,10 +3536,13 @@ export class AccountPoolHub {
       return { label: account.label, reason, until: until !== null && until > now ? until : null };
     });
     const soonest = Math.min(...details.map(item => item.until ?? Number.POSITIVE_INFINITY));
-    const text = details.map(item => `${item.label} (${item.reason}${item.until === null ? "" : " до / until " + new Date(item.until).toISOString()})`).join(", ");
+    // The holder of an issued key learns why and until when, not whose account it is.
+    const unnamed = audience === "bb" ? [] : ["другим аккаунтом", "another account"];
+    const [textRu, textEn] = [0, 1].map(language => details.map(item =>
+      `${unnamed[language] ?? item.label} (${item.reason}${item.until === null ? "" : " до / until " + new Date(item.until).toISOString()})`).join(", "));
     const [ru, en] = typeof model === "string" && MODEL_ID.test(model) ? [`Модель ${model}`, `Model ${model}`] : ["Эта модель", "This model"];
     return this.errorResponse(adapter, request, 429,
-      `${ru} закреплена правилом моделей за ${text}; другие аккаунты её не обслуживают. Дождитесь этого аккаунта или выберите другую модель / ${en} is pinned by a model rule to ${text}; no other account may serve it. Wait for that account or choose another model.`,
+      `${ru} закреплена правилом моделей за ${textRu}; другие аккаунты её не обслуживают. Дождитесь этого аккаунта или выберите другую модель / ${en} is pinned by a model rule to ${textEn}; no other account may serve it. Wait for that account or choose another model.`,
       { "x-bb-pool-error": "POOL_MODEL_PINNED_UNAVAILABLE",
         ...(Number.isFinite(soonest) ? { "retry-after": String(Math.max(1, Math.ceil((soonest - now) / 1000))) } : {}) });
   }
@@ -3753,6 +3784,8 @@ export function createHub(options: {
   catalogMemory?: HubOptions["catalogMemory"];
   onClientLimit?: HubOptions["onClientLimit"];
   getSettings: () => AccountPoolConfig;
+  /** By default the providers' own servers and what the settings name at the start. */
+  upstreamHosts?: UpstreamHosts;
   vpnPayload?: (nowMs:number) => Promise<unknown>;
   guardCheck?: (provider:PoolProvider,waiter?:undefined,link?:(value:GuardLink)=>void)=>Promise<void|'direct'>;
   fetch?: typeof fetch;
@@ -3782,6 +3815,7 @@ export function createHub(options: {
   onCursorQuota?: HubOptions["onCursorQuota"];
   journal?: RequestJournal;
 }): AccountPoolHub {
+  const upstreamHosts = options.upstreamHosts ?? createUpstreamHosts("", keptOrigins(options.getSettings()));
   const adapters: ReadonlyMap<PoolProvider, ProviderAdapter> = new Map([
     ["agy",createAgyAdapter(options.agyModels)],
     [
@@ -3859,7 +3893,11 @@ export function createHub(options: {
         usageUrl: options.cursorUsageUrl ?? DEFAULT_CURSOR_USAGE_URL,
       }),
     ],
-    ["devin", createDevinAdapter(() => options.getSettings().devinUpstreamBaseUrl)],
+    ["devin", createDevinAdapter(() => {
+      const base = options.getSettings().devinUpstreamBaseUrl;
+      if (!upstreamHosts.allows("devin", new URL(base))) throw new Error("The address of Devin is not accepted.");
+      return base;
+    })],
     ["grok", createGrokAdapter()],
   ]);
   return new AccountPoolHub({
@@ -3884,6 +3922,7 @@ export function createHub(options: {
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,
     getSettings: options.getSettings,
+    upstreamHosts,
     vpnPayload: options.vpnPayload,
     guardCheck: options.guardCheck,
     adapters,

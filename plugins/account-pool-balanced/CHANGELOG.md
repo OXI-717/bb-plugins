@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+**Requests go to the provider's own servers.** Pooler accepts an https address on a server of the provider, with any path, and checks it again before each request. A refusal names the accepted servers. It follows no redirects.
+
+- An address saved earlier goes on working. The page and `bb pool status` say that it is not the provider's own.
+- The owner of the BB server can allow a server of their own. See [addresses of the providers](README.md#addresses-of-the-providers).
+
+**An issued key gets answers without the owner of the account.** Cursor, Devin and Grok clients still get the profile they ask for, without a name, an email address or a team. The refusal for a pinned model gives the reason and the time without the name of the account. The owner sees everything as before. See [issued clients](docs/external-clients.md#what-an-issued-key-does-not-see).
+
+**One limit for the size of a request.** Through BB and in the standalone server it is 128 MiB, as much as Anthropic accepts. Before, the standalone server took 16 MiB.
+
+`x-original-url`, `x-rewrite-url` and `x-http-method-override` no longer go to the provider.
+
 ## 0.4.177
 
 Two small corrections on the Pooler page:

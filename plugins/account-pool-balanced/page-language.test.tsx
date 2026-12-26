@@ -135,6 +135,19 @@ it("translates an empty pool", async () => {
   expect(russian()).toEqual([]);
 });
 
+it("names every address that is not the provider's own, and whether requests go there", async () => {
+  const status = { route: "/preview", enabledAccountCount: 0, inFlight: 0, accepting: true, accounts: [], hosts: [], activeAccounts: every(null), routing: every(true),
+    customUpstreams: [{ provider: "claude", name: "Claude", host: "gateway.example:8080", allowed: true }, { provider: "grok", name: "Grok", host: "other.example", allowed: false }] };
+  const ui = open({ "status.get": () => status }, []);
+  await ui.findByText("Запросы Claude идут на gateway.example:8080, а не на сервер самого провайдера.");
+  ui.getByText("Для Grok сохранён адрес other.example. Он не принят, поэтому запросы Grok не отправляются.");
+  cleanup();
+  localStorage.setItem(UI_LANGUAGE_KEY, "en");
+  const other = open({ "status.get": () => status }, []);
+  await other.findByText("Claude requests go to gateway.example:8080, not to the provider’s own server.");
+  other.getByText("The saved address for Grok is other.example. It is not accepted, so Grok requests are not sent.");
+});
+
 it("changes the words of a shown error together with the page", async () => {
   const ui = open({ "account.refreshUsage": () => { throw new Error("Аккаунт занят запросом. Повторите обновление квот после его завершения."); } });
   fireEvent.click(await ui.findByRole("button", { name: "Открыть claude@example.com" }));
