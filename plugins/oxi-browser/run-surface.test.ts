@@ -293,6 +293,13 @@ test('after a pause new tabs work fully, and earlier ones say what they still ca
   assert.match(all(await call('pursue',{page:late,goal:'Open results'})),/"outcome": "completed"/);
   assert.match(all(await call('read',{page:late})),/# Title/);
   assert.equal(all(await call('tab_groups',{action:'close',groupId:await group([late])})).startsWith('closed'),true);
+  // Mixed calls: nothing is half done, or the reply says so.
+  const lateGroup=await group([later]);
+  const mixed=await call('tab_groups',{action:'create',groupId:earlyGroup,pages:[later],title:'x'});
+  assert.match(all(mixed),/refused it/); assert.doesNotMatch(all(mixed),/earlier step/);
+  assert.deepEqual([browser.groups.get(earlyGroup)!.title,browser.groups.get(earlyGroup)!.tabIds],['Mine',[early,second]]);
+  assert.match(all(await call('tab_groups',{action:'create',groupId:lateGroup,pages:[early],title:'x'})),/refused it.*An earlier step of this call was already performed\. List tab groups/);
+  assert.deepEqual([browser.groups.get(lateGroup)!.title,browser.groups.get(lateGroup)!.tabIds],['x',[later]]);
   assert.deepEqual((await call('tabs',{})).structuredContent.pages.map((tab:any)=>[tab.page,tab.ownership]),[[early,'mine'],[second,'mine'],[later,'mine']]);
   const kept=async()=>JSON.parse(await readFile(join(dir,'tasks',(await files('tasks'))[0]!),'utf8')).taskIds;
   assert.deepEqual(await kept(),[...browser.tasks]);

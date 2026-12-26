@@ -341,9 +341,10 @@ if (id) {
   const group = (await listGroups()).find(g => g.groupId === id);
   if (!group) return { refused: 'group' };
   if (!allMine(group.tabIds ?? [])) return { refused: 'foreign-group' };
-  await neo.addToTabGroup(id, chosen);
 } else id = (await neo.createTabGroup({ pages: chosen, title: A.title })).group.groupId;
+// A group with earlier tabs refuses changes, so they come before the new tabs.
 if (Object.keys(A.changes).length) await neo.updateTabGroup(id, A.changes);
+if (A.groupId) await neo.addToTabGroup(id, chosen);
 return { group: (await listGroups()).find(g => g.groupId === id) ?? { groupId: id } };
 `,
   groupsUpdate: guard + own + groups + `

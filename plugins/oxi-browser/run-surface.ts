@@ -83,12 +83,12 @@ export function describeFault(tool:string,fault:Fault,plan:Pick<Plan,'entered'|'
   if(mayRepeat(fault.message,plan))message=withheld;
   return `${tool} failed: ${fault.code}: ${message}.${uncertain ? maybeDone : ''}`;
 }
-/** BrowserOS checked this before doing anything; see `own` in run-templates.ts. */
-function earlierTab(tool:string):string {
+/** BrowserOS checks this before the refused step; see `own` in run-templates.ts. */
+function earlierTab(tool:string,partly:string):string {
   const instead=tool==='tab_groups' ? 'List tab groups to see what is there. Close earlier tabs one by one with tabs close; group new ones as before.'
     : tool==='windows' ? 'Close the tabs of the window one by one with tabs close.'
     : 'Open the address in a new tab with tabs new and repeat the call there. The old tab still works with snapshot, act, navigate, grep, read format text and an ordinary screenshot.';
-  return `${tool} failed: BrowserOS refused it. It began a new work session after a pause of about five minutes, and allows this only for tabs opened since then. ${instead}`;
+  return `${tool} failed: BrowserOS refused it. It began a new work session after a pause of about five minutes, and allows this only for tabs opened since then.${partly} ${instead}`;
 }
 function repeats(message:string,value:string):boolean {
   // In an address the value is encoded.
@@ -479,9 +479,11 @@ export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   const created=meta.tasks?.filter(task=>task.kind==='created').at(-1)?.id ?? null;
   const done=(shown:Reply,refused:string|null=null,taskIds:string[]|null=null):Outcome=>({refused,reply:shown,taskIds,created:tool==='pursue' ? null : created});
   if(error) {
-    if(error.code==='page_not_in_task')return done(failure(earlierTab(tool)));
+    // The step that failed was not sent, but an earlier step of the same call was.
+    const partly=current.changes && error.delivery==='not_sent' && (meta.effects==='done' || meta.effects==='unknown') ? ' An earlier step of this call was already performed.' : '';
+    if(error.code==='page_not_in_task')return done(failure(earlierTab(tool,partly)));
     const uncertain=current.changes && (error.delivery==='unknown' || (error.delivery!=='not_sent' && meta.effects!=='none'));
-    return done(failure(describeFault(tool,{code:error.code ?? 'run_failed',message:error.message ?? ''},current,uncertain)));
+    return done(failure(describeFault(tool,{code:error.code ?? 'run_failed',message:error.message ?? ''},current,uncertain)+partly));
   }
   if(!value || typeof value!=='object')return done(failure(`${tool} failed: BrowserOS returned an unexpected reply.${current.changes ? maybeDone : ''}`));
   const body=value as Args;

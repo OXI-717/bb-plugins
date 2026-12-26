@@ -155,7 +155,7 @@ export class FakeBrowser {
   }
 
   async execute(session:string,code:string):Promise<{content:{type:string;text?:string}[];isError:boolean;_meta:object}> {
-    const made:{id:string;kind:string}[]=[];
+    const made:{id:string;kind:string}[]=[], before=this.touched.length;
     const forbidden=new Proxy({},{get:()=>{throw new Error('the built-in page was touched');}});
     const context={pages:()=>{this.touched.push('context.pages');const profile=this.sessions.get(session) ?? 'Default';return this.tabs.filter(tab=>!tab.closed && tab.profile===profile).map(tab=>this.page(tab));}};
     const Script=Object.getPrototypeOf(async()=>{}).constructor;
@@ -174,7 +174,7 @@ export class FakeBrowser {
       return {content:[{type:'text',text:shown},...images,{type:'text',text:'Tip: a vendor hint'}],isError:false,_meta:meta({})};
     } catch(e) {
       const error=e as NeoError, shape={owner:'script',code:error.code ?? 'script_error',message:error.message,delivery:error.delivery ?? null};
-      return {content:[{type:'text',text:`${shape.owner} / ${shape.code}: ${shape.message}`}],isError:true,_meta:meta({status:'error',effects:'none',error:shape})};
+      return {content:[{type:'text',text:`${shape.owner} / ${shape.code}: ${shape.message}`}],isError:true,_meta:meta({status:'error',effects:this.touched.slice(before).some(item=>/^(update|addTo|close)/.test(item)) ? 'done' : 'none',error:shape})};
     } finally {
       for(const {id,kind} of made)if(kind!=='closed')this.current.set(session,id);else if(this.current.get(session)===id)this.current.delete(session);
     }
