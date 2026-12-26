@@ -25,9 +25,13 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
   BrowserOS tasks. Other tabs appear in the tab list by address and are not
   touched. A group or window closes only if each of its tabs is confirmed as the
   thread's own, checked again on every call.
-- **Websites only:** With `run`, new tabs, navigation and `pursue` destinations
-  accept `http:`, `https:` and `about:blank`. Browser pages, extensions,
+- **Websites only:** New tabs, navigation and `pursue` destinations accept `http:`, `https:` and `about:blank`. Browser pages, extensions,
   `view-source:`, local files and script addresses are refused before a call.
+- **Closed addresses:** The same check, for both kinds of BrowserOS servers,
+  refuses link-local addresses (`169.254.0.0/16`, `fe80::/10`) and known cloud
+  metadata names and addresses. On the browser host itself it refuses the
+  BrowserOS port and the ports in `closedLocalPorts`. Other local ports are
+  open. The address is compared in its parsed form, whatever way it is written.
 - **History and PDF:** `history` returns visits of the assigned profile, including
   those of the user, as untrusted page text. `pdf` prints only tabs of the thread.
   Its files are readable only by the account that runs the plugin on the browser
@@ -59,3 +63,6 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
 `evaluate_in_page` executes page-context JavaScript inside the assigned browser
 tab. Web pages and downloaded files remain untrusted; this plugin is not an OS
 sandbox.
+
+The address check covers the address given in a call. It is not a network
+filter; use a firewall or network policy where one is needed.

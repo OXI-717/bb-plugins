@@ -317,7 +317,7 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-browser",
-          "range": "^0.1.8",
+          "range": "^0.1.9",
           "tagPrefix": "oxi-browser/"
         }
       },
