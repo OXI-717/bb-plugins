@@ -1,4 +1,5 @@
 import {expect, it} from 'vitest';
+import {copy} from './copy';
 import {accountErrorText, exitNames, knownAccountError, machineNames} from './account-labels';
 import {EgressUnavailable} from './src/account-egress.js';
 import {ApiKeyRejectedError} from './src/api-key-errors.js';
@@ -37,6 +38,12 @@ it('names exits in Russian, keeps the operator\'s names and tells equal ones apa
     'three:1': 'Управляемый выход', 'four:1': 'Управляемый выход · 2', 'five:1': 'Управляемый выход · 3', 'six:1': 'Управляемый выход · 4',
     'seven:1': 'Южный выход', 'eight:1': 'Team exit', 'nine:1': 'Прокси proxy.example', 'ten:1': 'Managed exits of the team',
   });
+});
+
+it('names the proxy of one account in the language of the page, but keeps a name given by hand', () => {
+  const profiles = [{id: 'proxy-1', version: 1, label: 'Прокси proxy.example'}, {id: 'proxy-2', version: 1, label: 'Прокси proxy.example'}, {id: 'office', version: 1, label: 'Прокси офис'}];
+  expect([...exitNames(profiles, {'proxy-2:1': 'Прокси дома'}, copy.en).values()]).toEqual(['Proxy proxy.example', 'Прокси дома', 'Прокси офис']);
+  expect([...exitNames(profiles, {}, copy.ru).values()]).toEqual(['Прокси proxy.example', 'Прокси proxy.example', 'Прокси офис']);
 });
 
 it('names machines and counts those without a known name', () => {
