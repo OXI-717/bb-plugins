@@ -78,6 +78,8 @@ it('finds an allowed interval that is shorter than the step of the search', asyn
     schedule: { timeZone: 'UTC', intervals: [{ days: [1], start: '10:01', end: '10:10' }] } });
   const need: QuotaNeed = { provider: 'claude', projectId: 'project', family: 'other', exempt: false, accountIds: [account.id] };
   expect(await f.hub.quotaAvailableAt(need, NOW + 6 * HOUR)).toBe(NOW + MINUTE);
+  expect(await f.hub.quotaAvailableAt(need, NOW + 5 * MINUTE, NOW + 5 * MINUTE)).toBe(NOW + 5 * MINUTE);
+  expect(await f.hub.quotaAvailableAt(need, NOW + 6 * HOUR, NOW + 10 * MINUTE)).toBeNull();
 });
 
 it.each([
@@ -144,11 +146,14 @@ async function chat(options: { need?: QuotaNeed | null; at?: number | null; rand
   const state = {
     now: NOW, at: options.at === undefined ? NOW + HOUR : options.at, need: options.need === undefined ? NEED : options.need,
     status: 'error', request: 'request-one', error: REFUSAL, providerId: options.providerId ?? 'claude-code',
-    rows: [] as Row[], origin: null as string | null, routed: true,
+    rows: [] as Row[], origin: null as string | null, routed: true, closes: Infinity,
   };
   const quota: QuotaWake = {
     refusal: () => state.need,
-    availableAt: async (_need, until) => state.at !== null && state.at <= until ? Math.max(state.at, state.now) : null,
+    availableAt: async (_need, until, from = state.now) => {
+      const at = state.at === null ? Infinity : Math.max(state.at, from);
+      return at <= until && at < state.closes ? at : null;
+    },
   };
   const retry = vi.fn(async (input: { turnRequestId: string; sendAt: number; reason: string }): Promise<unknown> => {
     if (state.rows.some(row => row.payload.retryOfTurnRequestId === input.turnRequestId)) throw Error('retry_already_queued');
@@ -220,6 +225,21 @@ it('spreads chats that wait for the same reset', async () => {
   const f = await chat({ random: 1 });
   await f.fail();
   expect(f.state.rows[0]!.sendAt).toBe(NOW + HOUR + 135_000);
+});
+
+it.each([[60_000, 15_000], [10_000, 0]])('starts within an allowed interval of %i ms', async (length, after) => {
+  const f = await chat({ random: 0.5 });
+  f.state.closes = NOW + HOUR + length;
+  await f.fail();
+  expect(f.state.rows[0]!.sendAt).toBe(NOW + HOUR + after);
+  expect(await f.dispatch()).toMatchObject({ action: 'wait', sendAt: NOW + HOUR + after });
+  // Nobody retries this turn, so the messages must not miss the interval either.
+  const automation = await chat();
+  automation.state.closes = NOW + HOUR + length;
+  await automation.fail('claude', { originPluginId: 'automations' });
+  const { sendAt } = await automation.message({ initiator: 'agent' }) as { sendAt: number };
+  automation.state.now = sendAt;
+  expect(await automation.message({ initiator: 'agent', createdAt: NOW })).toEqual({ action: 'proceed' });
 });
 
 it.each([[4, 1], [5, 0]])('retries a turn four times at most (failed attempt %i)', async (attemptNumber, count) => {

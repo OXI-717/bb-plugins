@@ -3529,10 +3529,10 @@ export class AccountPoolHub {
     return last && last.need.provider === provider && this.options.now() - last.at < QUOTA_REFUSAL_FRESH_MS ? last.need : null;
   }
 
-  /** The first moment from now up to `until` when the ordinary selection rules leave one of the accounts
+  /** The first moment from `from` (now) up to `until` when the ordinary selection rules leave one of the accounts
    * that the need names. Null: none is known. Nothing is read from a provider. */
-  async quotaAvailableAt(need: QuotaNeed, until: number): Promise<number | null> {
-    const now = this.options.now(), settings = this.options.getSettings();
+  async quotaAvailableAt(need: QuotaNeed, until: number, from?: number): Promise<number | null> {
+    const now = from ?? this.options.now(), settings = this.options.getSettings();
     const accounts = (await this.options.accounts.list()).filter(account =>
       account.provider === need.provider && need.accountIds.includes(account.id));
     const moments = new Set([now]);

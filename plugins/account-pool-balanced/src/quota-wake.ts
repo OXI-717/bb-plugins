@@ -17,8 +17,8 @@ export type QuotaNeed = z.infer<typeof quotaNeedSchema>;
 export interface QuotaWake {
   /** The last refusal for quota in this chat, if it is recent. */
   refusal(threadId: string, providerId: string): QuotaNeed | null;
-  /** The first moment up to `until` when an account may serve the need. Null: no such moment is known. */
-  availableAt(need: QuotaNeed, until: number): Promise<number | null>;
+  /** The first moment from `from` (now) up to `until` when an account may serve the need. Null: no such moment is known. */
+  availableAt(need: QuotaNeed, until: number, from?: number): Promise<number | null>;
 }
 
 export const quotaClaimSchema = z.object({
@@ -38,17 +38,24 @@ export const QUOTA_ATTEMPTS = 4;
 export const QUOTA_RECHECK_MS = 5 * 60_000;
 const SETTLE_MS = 15_000, SPREAD_MS = 120_000;
 
+/** An account may be allowed for a few minutes only. Takes the first of the times at which the pool still serves. */
+async function admitted(quota: QuotaWake, need: QuotaNeed, times: readonly number[]): Promise<number> {
+  for (const at of times) if (await quota.availableAt(need, at, at) === at) return at;
+  return times.at(-1)!;
+}
+
 /** Chats that wait for the same reset must not start together. */
-export function quotaWakeAt(availableAt: number, random: () => number): number {
-  return availableAt + SETTLE_MS + Math.floor(Math.max(0, Math.min(1, random())) * SPREAD_MS);
+export function quotaWakeAt(quota: QuotaWake, need: QuotaNeed, availableAt: number, random: () => number): Promise<number> {
+  const settled = availableAt + SETTLE_MS;
+  return admitted(quota, need, [settled + Math.floor(Math.max(0, Math.min(1, random())) * SPREAD_MS), settled, availableAt]);
 }
 
 /** Held messages come after the retry of their chat, which starts within SETTLE_MS + SPREAD_MS. */
 const HOLD_AFTER_MS = 180_000;
 /** When a held message is looked at again. BB takes due rows by time, so their order comes from their age. */
-export function heldUntil(availableAt: number, claim: { until: number }, createdAt: number): number {
-  const since = claim.until - QUOTA_WAIT_LIMIT_MS;
-  return availableAt + HOLD_AFTER_MS + since % SPREAD_MS + Math.floor(Math.max(0, createdAt - since) / 100);
+export function heldUntil(quota: QuotaWake, availableAt: number, claim: { until: number; need: QuotaNeed }, createdAt: number): Promise<number> {
+  const since = claim.until - QUOTA_WAIT_LIMIT_MS, age = Math.max(0, createdAt - since);
+  return admitted(quota, claim.need, [availableAt + HOLD_AFTER_MS + since % SPREAD_MS + Math.floor(age / 100), availableAt + Math.floor(age / 1_000)]);
 }
 
 /** What agents, child threads, automations and workflows send. A message of a person is never held.

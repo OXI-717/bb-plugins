@@ -795,7 +795,7 @@ export function createAccountPoolPlugin(
         const provider = retryProviders[providerId];
         return provider ? hub.quotaRefusal(threadId, provider) : null;
       },
-      availableAt: (need, until) => hub.quotaAvailableAt(need, until),
+      availableAt: (need, until, from) => hub.quotaAvailableAt(need, until, from),
     });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),

@@ -106,8 +106,9 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       if(!queue)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
       if(!queue.some(isLiveRetry))return null;
     }
-    const at=found.at??now()+QUOTA_RECHECK_MS;
-    return {action:'wait',reason:quotaReason(at),sendAt:heldUntil(at,claim,createdAt)};
+    if(found.at===null)return {action:'wait',reason:quotaReason(now()+QUOTA_RECHECK_MS),sendAt:now()+QUOTA_RECHECK_MS};
+    const sendAt=await inTime(heldUntil(quota,found.at,claim,createdAt));
+    return {action:'wait',reason:quotaReason(found.at),sendAt:sendAt===null?now()+10_000:Math.max(sendAt,now()+5_000)};
   }
   // Native retries are checked again at queue drain: an RPC can lose its reply
   // before a late row appears, after event/startup cancellation already ran.
@@ -174,7 +175,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       const at=await Promise.race([quota.availableAt(need,until),new Promise<undefined>(resolve=>{clearTimeout(timer);timer=setTimeout(()=>resolve(undefined),1_500);})]);
       if(at===undefined)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
       if(at!==null&&at<=now())return {action:'proceed'};
-      const next=at===null?now()+QUOTA_RECHECK_MS:quotaWakeAt(at,random);
+      const next=at===null?now()+QUOTA_RECHECK_MS:await inTime(quotaWakeAt(quota,need,at,random))??at;
       return {action:'wait',reason:quotaReason(at??next),sendAt:next};
     }catch{return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};}
     finally{if(timer)clearTimeout(timer);}
@@ -283,7 +284,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,eligible:(threadId:str
       // original retry chain and preserves inputAccepted/attemptNumber semantics.
       observe('schedule');
       const result=await bb.sdk.threads.retry({threadId:thread.id,turnRequestId:failure.requestId,
-        ...(availableAt!==null?{sendAt:quotaWakeAt(availableAt,random),reason:quotaReason(availableAt)}:{
+        ...(availableAt!==null&&refused&&quota?{sendAt:await quotaWakeAt(quota,refused,availableAt,random),reason:quotaReason(availableAt)}:{
           sendAt:now()+delay+Math.floor(Math.max(0,Math.min(1,random()))*delay*0.1),
           reason:`Temporary connection failure. Retry ${failure.attemptNumber}/3.`})});
       outcome=result.delivery==='queued'?'queued':'not-queued';
