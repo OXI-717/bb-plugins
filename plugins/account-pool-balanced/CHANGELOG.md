@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.179
 
 **Requests go to the provider's own servers.** Pooler accepts an https address on a server of the provider, with any path, and checks it again before each request. A refusal names the accepted servers. It follows no redirects.
 
