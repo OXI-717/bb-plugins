@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.175
+
+**The Pooler page keeps a journal of account changes.** The new block shows what was changed by hand, when, from where, and what the value was before: a switched on or off account, its role, limits, projects and proxy, the sign-ins, the routing and the common settings. Refused actions stand there too, with the reason. You can filter it by provider and account.
+
+- `bb pool journal` prints the same entries, with `--provider`, `--account`, `--limit`, `--offset` and `--json`.
+- Keys, tokens, sign-in codes and passwords of a proxy never get into the journal. It keeps the last 2,000 entries, at most 2 MB. A failure of the journal does not stop the action. See [management access](docs/management-access.md).
+- The journal starts with this version. Of the earlier changes it shows only those of Antigravity that Pooler already kept.
+
+**The whole page is in Russian or English.** Before, parts of it mixed the two, for example the Codex cache block and the note about team keys. The page follows the language chosen in any OXI plugin, then the language of the browser. The new switch in the first line changes it at once, without a reload. Dates, numbers and the texts for screen readers follow too.
+
+- Error codes and the answers of `bb pool` have not changed. A rare technical refusal of the server may still be shown in English.
+
 ## 0.4.174
 
 **Requests use less memory on their way to the provider.** Pooler copied every request body several times: a 2 MB prompt took 8 to 10 MB. Now it takes 4 MB, and sending the request to a second account adds nothing. Such copies can make the BB server stop for a second or more to clean its memory. The provider receives the same bytes with the same Content-Length.
