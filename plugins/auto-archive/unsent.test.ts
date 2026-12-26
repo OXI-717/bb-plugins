@@ -1,0 +1,152 @@
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { checkLiveWork } from "./live-work-host.js";
+import { unsentCommits } from "./unsent.js";
+
+// Each git command is a process of its own; a busy machine needs time for them.
+vi.setConfig({ testTimeout: 30_000 });
+const signal = new AbortController().signal;
+let root: string;
+beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), "unsent-"))); });
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe("unsent commits", () => {
+  // Plumbing only: no hook, signature or identity of this machine is involved.
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+    "-c", "user.name=Example", "-c", "user.email=example@example.com", ...args,
+  ], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commit = (cwd: string, name: string, parents = [git(cwd, "rev-parse", "HEAD")]) => {
+    writeFileSync(path.join(cwd, name), name);
+    git(cwd, "add", name);
+    const hash = git(cwd, "commit-tree", "-m", name, ...parents.flatMap((p) => ["-p", p]), git(cwd, "write-tree"));
+    git(cwd, "update-ref", "HEAD", hash);
+  };
+  /** The effect of a push that leaves no trace in the local repository. */
+  const publish = (remote: string, from: string, branch: string) =>
+    git(remote, "fetch", "-q", from, `refs/heads/${branch}:refs/heads/${branch}`);
+  let template: string;
+  beforeAll(() => {
+    template = path.join(root, "template");
+    const remote = path.join(template, "remote.git");
+    const main = path.join(template, "main");
+    mkdirSync(template);
+    git(template, "init", "-q", "--bare", "-b", "main", remote);
+    git(template, "init", "-q", "-b", "main", main);
+    commit(main, "base", []);
+    git(main, "branch", "work");
+    git(main, "symbolic-ref", "HEAD", "refs/heads/work");
+    git(main, "remote", "add", "origin", "REMOTE");
+    git(main, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main");
+    git(main, "update-ref", "refs/remotes/origin/main", "refs/heads/main");
+    publish(remote, main, "main");
+  }, 60_000);
+  let serial = 0;
+  /** A clone that only tracks `main`, on its own branch `work`. */
+  const setup = () => {
+    const base = path.join(root, `repo${serial++}`);
+    cpSync(template, base, { recursive: true });
+    const remote = path.join(base, "remote.git");
+    const tree = path.join(base, "main");
+    const config = path.join(tree, ".git", "config");
+    writeFileSync(config, readFileSync(config, "utf8").replace("REMOTE", remote));
+    return { remote, tree };
+  };
+  const ask = async (tree: string, budgetMs = 20_000) => (await checkLiveWork(
+    { threads: [], worktrees: [{ id: "env", paths: [tree] }], budgetMs },
+    { signal, daemonPid: 2, processes: async () => ({ parents: new Map(), own: [] }) },
+  )).worktrees.env;
+  const sent = { processes: 0, commits: 0 };
+
+  it("counts commits until the branch is on the remote, even in a single-branch clone", async () => {
+    const { remote, tree } = setup();
+    expect(await ask(tree)).toEqual(sent);
+    commit(tree, "one");
+    commit(tree, "two");
+    expect(await ask(tree)).toEqual({ processes: 0, commits: 2 });
+    publish(remote, tree, "work");
+    expect(git(tree, "rev-list", "--count", "HEAD", "--not", "--remotes")).toBe("2");
+    expect(await ask(tree)).toEqual(sent);
+    commit(tree, "three");
+    expect(await ask(tree)).toEqual({ processes: 0, commits: 1 });
+  });
+
+  it("releases a squash-merged pull request whose branch is gone", async () => {
+    const { remote, tree } = setup();
+    commit(tree, "one");
+    publish(remote, tree, "work");
+    git(remote, "update-ref", "refs/pull/1/head", "refs/heads/work");
+    git(remote, "update-ref", "-d", "refs/heads/work");
+    expect(git(tree, "rev-list", "--count", "HEAD", "--not", "--remotes")).toBe("1");
+    expect(await ask(tree)).toEqual(sent);
+  });
+
+  it("works in a linked worktree", async () => {
+    const { tree } = setup();
+    const linked = path.join(root, "linked");
+    git(tree, "worktree", "add", "-q", "-b", "linked", linked);
+    commit(linked, "one");
+    expect(await ask(linked)).toEqual({ processes: 0, commits: 1 });
+    expect(await ask(tree)).toEqual(sent);
+  });
+
+  it("checks a detached HEAD like a branch", async () => {
+    const { tree } = setup();
+    git(tree, "checkout", "-q", "--detach");
+    expect(await ask(tree)).toEqual(sent);
+    commit(tree, "one");
+    expect(await ask(tree)).toEqual({ processes: 0, commits: 1 });
+  });
+
+  it("asks a remote once for all checkouts of a repository", async () => {
+    const tips = new Map();
+    const { tree } = setup();
+    commit(tree, "one");
+    await unsentCommits([tree, tree, tree], tips, signal);
+    expect(tips.size).toBe(1);
+  });
+
+  it("without a remote counts commits that no other branch has", async () => {
+    const { tree } = setup();
+    git(tree, "remote", "remove", "origin");
+    expect(await ask(tree)).toEqual(sent);
+    commit(tree, "one");
+    expect(await ask(tree)).toEqual({ processes: 0, commits: 1 });
+    git(tree, "update-ref", "refs/heads/main", "refs/heads/work");
+    expect(await ask(tree)).toEqual(sent);
+  });
+
+  it("does not guess when a remote cannot be asked", async () => {
+    const { tree } = setup();
+    git(tree, "remote", "set-url", "origin", path.join(root, "absent.git"));
+    // Everything is known to be on the remote, so it need not be asked.
+    expect(await ask(tree)).toEqual(sent);
+    commit(tree, "one");
+    expect(await ask(tree)).toEqual({ processes: 0, commits: null, reason: "remote" });
+    git(tree, "remote", "set-url", "origin", "git@example.invalid:example/example.git");
+    expect(await ask(tree)).toEqual({ processes: 0, commits: null, reason: "remote" });
+  });
+
+  it("accepts a commit that a second remote has", async () => {
+    const { tree } = setup();
+    const fork = path.join(root, `fork${serial++}.git`);
+    git(root, "init", "-q", "--bare", fork);
+    git(tree, "remote", "add", "fork", fork);
+    commit(tree, "one");
+    publish(fork, tree, "work");
+    expect(await ask(tree)).toEqual(sent);
+  });
+
+  it("reports a broken checkout, an empty repository and a spent budget", async () => {
+    expect(await ask(path.join(root, "nowhere"))).toEqual({ processes: 0, commits: null, reason: "git" });
+    const empty = path.join(root, "empty");
+    git(root, "init", "-q", empty);
+    expect(await ask(empty)).toEqual(sent);
+    const { tree } = setup();
+    const expired = await checkLiveWork({ threads: [], worktrees: [{ id: "env", paths: [tree] }], budgetMs: 1 },
+      { signal, daemonPid: 2, processes: () => new Promise((resolve) => setTimeout(() => resolve({ parents: new Map(), own: [] }), 30)) });
+    expect(expired.worktrees.env).toMatchObject({ commits: null, reason: "timeout" });
+  });
+});

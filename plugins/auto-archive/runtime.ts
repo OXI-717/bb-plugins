@@ -1,5 +1,6 @@
 import { readAutomationTargets, type AutomationTargets } from "./automation-targets.js";
 import { readInventory } from "./inventory.js";
+import { findHolds, holdReasons } from "./live-work.js";
 import { MissingWorkspaces } from "./missing-workspaces.js";
 import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -13,6 +14,7 @@ import {
   planPrune,
   planSweep,
   resolveChildInactivityHours,
+  type Action,
   type Config,
   type Plan,
   type Snapshot,
@@ -37,7 +39,12 @@ export interface Report extends Plan {
   };
   detached: number;
   candidates: { id: string; title: string; scope: "root" | "child" }[];
+  /** Quiet threads that stay because of live or unsent work on their machine. */
+  held: { id: string; title: string; reasons: string[] }[];
+  heldReasons: { threads: number; liveProcess: number; unsentCommits: number; notChecked: number };
 }
+/** Where a live thread works. It is not part of a plan's fingerprint. */
+type Places = Map<string, { hostId: string | null; environmentId: string | null }>;
 async function mapBatches<T>(items: T[], fn: (item: T) => Promise<void>) {
   for (let i = 0; i < items.length; i += 8)
     await Promise.all(items.slice(i, i + 8).map(fn));
@@ -85,10 +92,14 @@ export async function collect(
   signal?: AbortSignal,
   childRootId?: string,
   absences?: MissingWorkspaces,
+  places?: Places,
 ): Promise<Snapshot[]> {
   // Archived intermediaries still carry cascade edges to live descendants.
   const { rows, changed } = await readInventory(bb, {}, signal);
   const automations = await readAutomationTargets(bb, signal);
+  for (const t of rows.values())
+    if (t.archivedAt === null)
+      places?.set(t.id, { hostId: t.environmentHostId ?? null, environmentId: t.environmentId ?? null });
   const snapshots: Snapshot[] = [...rows.values()].map((t) => ({
     id: t.id,
     title: t.title,
@@ -188,6 +199,45 @@ export async function collect(
   // Completion order must not affect plans or revalidation fingerprints.
   return snapshots.sort((a, b) => a.id.localeCompare(b.id));
 }
+/**
+ * Plans, looks for live and unsent work of every thread in the plan and plans
+ * again without the threads that have some. Holding a root can turn its deeper
+ * branches into candidates, so this repeats until every candidate was checked.
+ */
+async function planChecked<P extends { actions: Action[] }>(
+  bb: BbPluginApi,
+  snapshots: readonly Snapshot[],
+  places: Places,
+  build: () => P,
+  signal?: AbortSignal,
+  /** Threads that the same operation archives as well. */
+  doomed = new Set<string>(),
+): Promise<P> {
+  const byId = new Map(snapshots.map((t) => [t.id, t]));
+  const checked = new Set<string>();
+  for (;;) {
+    const plan = build();
+    const planned = plan.actions.flatMap((a) => a.archiveIds);
+    const unchecked = planned.filter((id) => !checked.has(id));
+    if (!unchecked.length) return plan;
+    const leaving = new Set([...doomed, ...planned]);
+    const inUse = new Set<string>();
+    for (const [id, place] of places)
+      if (place.environmentId !== null && !leaving.has(id)) inUse.add(place.environmentId);
+    const holds = await findHolds(bb, unchecked.map((id) => {
+      const { hostId, environmentId } = places.get(id)!;
+      const abandoned = environmentId !== null && !inUse.has(environmentId) && byId.get(id)!.workspace !== "missing";
+      return { id, hostId, abandonedEnvironmentId: abandoned ? environmentId : null };
+    }), signal);
+    for (const id of unchecked) {
+      checked.add(id);
+      const hold = holds.get(id);
+      if (hold) byId.get(id)!.hold = hold;
+    }
+  }
+}
+const describeHolds = (snapshots: readonly Snapshot[]) =>
+  snapshots.flatMap((t) => t.hold ? [`${t.id}: ${holdReasons(t.hold).join(", ")}`] : []);
 interface OperationOptions {
   dryRun?: boolean;
   targetId?: string;
@@ -221,9 +271,12 @@ async function operate(
     options.targetId
       ? planPrune(rows, config, now, options.targetId)
       : planSweep(rows, config, now, options.includeChildren);
-  const snapshots = await collect(bb, config, now, options.signal, undefined, absences);
+  const places: Places = new Map();
+  const snapshots = await collect(bb, config, now, options.signal, undefined, absences, places);
   absences.forgetUnobserved();
-  const plan = build(snapshots);
+  const plan = await planChecked(bb, snapshots, places, () => build(snapshots), options.signal);
+  const titleOf = (t?: Snapshot) => t?.title ?? t?.titleFallback ?? "untitled";
+  const held = snapshots.filter((t) => t.hold);
   const scanned = snapshots.filter(t => !t.archived).length;
   const byId = new Map(snapshots.map(t => [t.id, t]));
   const automationsUnavailable = snapshots.find(t => t.automationsUnavailable)?.automationsUnavailable;
@@ -248,8 +301,15 @@ async function operate(
     candidates: plan.actions.map((a) => ({
       id: a.rootId,
       scope: a.scope ?? "root",
-      title: byId.get(a.rootId)?.title ?? byId.get(a.rootId)?.titleFallback ?? "untitled",
+      title: titleOf(byId.get(a.rootId)),
     })),
+    held: held.map((t) => ({ id: t.id, title: titleOf(t), reasons: holdReasons(t.hold!) })),
+    heldReasons: {
+      threads: held.length,
+      liveProcess: held.filter((t) => t.hold!.processes).length,
+      unsentCommits: held.filter((t) => t.hold!.commits).length,
+      notChecked: held.filter((t) => t.hold!.unchecked !== undefined).length,
+    },
   };
   if (dryRun || (!plan.actions.length && !plan.detachIds.length)) return report;
   // Public APIs offer no atomic conditional archive. Re-read before changing
@@ -265,19 +325,25 @@ async function operate(
     await bb.sdk.threads.update({ threadId: id, parentThreadId: null });
     report.detached++;
   }
+  const doomed = new Set(plan.actions.flatMap((a) => a.archiveIds));
   for (const action of plan.actions) {
     options.signal?.throwIfAborted();
     // Compare to a fresh plan before each action. Any pin, activity, dirty
-    // checkout or newly attached descendant aborts the remaining operation.
-    const revalidate = async () => planRoot(
-      await collect(bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined, absences),
-      config,
-      now,
-      action.rootId,
-      options.targetId,
-      plan.pruneAncestorIds,
-      action.scope,
-    );
+    // checkout, started process, new commit or newly attached descendant aborts
+    // the remaining operation.
+    const revalidate = async () => {
+      const latest: Places = new Map();
+      const rows = await collect(
+        bb, config, now, options.signal, action.scope === "child" ? action.rootId : undefined, absences, latest,
+      );
+      const { result } = await planChecked(bb, rows, latest, () => {
+        const result = planRoot(rows, config, now, action.rootId, options.targetId, plan.pruneAncestorIds, action.scope);
+        return { result, actions: typeof result === "string" ? [] : [result] };
+      }, options.signal, doomed);
+      const found = describeHolds(rows);
+      if (found.length) throw new Error(`Archive plan changed (${found.join("; ")}); retry preview`);
+      return result;
+    };
     const valid = await revalidate();
     if (
       typeof valid === "string" ||
@@ -439,6 +505,7 @@ export function summarize(report: Report) {
       report.actions.length > limit ||
       report.blocked.length > limit ||
       report.detachIds.length > limit ||
+      report.held.length > limit ||
       report.actions.some(
         (a) => a.archiveIds.length > limit || a.detachIds.length > limit,
       ),
@@ -452,6 +519,7 @@ export function summarize(report: Report) {
     candidates: report.candidates
       .slice(0, limit)
       .map((t) => ({ ...t, title: t.title.slice(0, 200) })),
+    held: report.held.slice(0, limit).map((t) => ({ ...t, title: t.title.slice(0, 200) })),
   };
 }
 

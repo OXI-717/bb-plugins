@@ -256,6 +256,56 @@ unexpected form, nothing is archived: `automationsUnavailable` in the report
 and in `status` gives the reason, and `exclusions.reasons` counts the threads.
 Only a BB without that plugin counts as having no automations.
 
+## Live and unsent work
+
+BB does not count a process that left its agent session (`nohup`, `setsid`, a
+detached job), and it removes a managed worktree soon after the last live thread
+using it was archived. Before a quiet thread is archived, the plugin therefore
+asks the thread's own machine two questions. Any finding protects the thread and
+its ancestors, in sweeps and in `prune`, while quiet branches below still can be
+archived. Only threads that would otherwise be archived are checked, with one
+request per machine, and again right before each archive.
+
+**Is a process of the thread still running?** A process counts if its
+`BB_THREAD_ID` names the thread, or if it works inside a worktree that the
+archive would remove. Everything below the BB daemon is left out: that is the
+agent itself, its MCP servers and its commands, which end with the session.
+OpenCode's own servers (`opencode serve`, `opencode-pty daemon`) are left out
+too, because they can outlive a session for days; what they started counts.
+A forgotten server or watcher keeps its thread until it is stopped.
+
+**Would commits be lost?** Only worktrees that BB manages and that no other live
+thread uses are checked. A commit is sent if a fetched remote branch contains it.
+Otherwise the remote is asked once per repository (`git ls-remote`), because a
+single-branch clone does not record its pushes. Code hosts keep the commits of a
+pull request, so a squash-merged branch does not hold its thread.
+
+| Case | Result |
+|---|---|
+| No remote | Commits that no other local branch contains protect the thread. |
+| Detached `HEAD` | Checked like a branch. |
+| Shared project checkout, or a worktree BB did not create | Not checked: BB does not remove it. |
+| Remote over SSH | Never asked, because a key agent could open a prompt. Commits that no fetched branch contains are reported as not checked. |
+| Rebased or amended copy of a sent commit | Counts as unsent. |
+| Other local branches and stashes | Not checked: they stay in the repository. |
+| Files ignored by Git | **Not protected.** They are removed with the worktree. |
+
+If a question has no answer, the thread stays: the machine is offline, does not
+have this version yet or exceeds the time limit (60 seconds per machine), or the
+remote cannot be reached. The next pass asks again.
+
+`run --dry-run`, `prune --dry-run` and `status` list these threads in `held`
+with their reasons: `live process (2)`, `unsent commits (3)` or `could not
+check: …`. `heldReasons` counts them. `status` shows the result of the last full
+sweep. The background log has one line with the counts.
+
+The machine returns numbers only. It reads no variable except `BB_THREAD_ID`
+from the environment of a process, and logs neither commands nor paths.
+Processes of other users, in containers with their own process list, or started
+with a cleared environment outside the worktree are not seen. macOS hides the
+environment of Apple's own programs such as `/bin/bash`; there they are found
+only by their directory.
+
 ## Workspaces, races and partial operations
 
 The plugin uses `sdk.environments.status` on the environment's owning host.
@@ -290,7 +340,7 @@ a removable disk as permanent, or commit their work before disconnecting it.
 
 Operations are serialized within the plugin. Before writes, before each
 archive entry point and after branch detachment, the plugin rechecks activity,
-relationships, exceptions and workspace state. A change in an affected tree aborts further work. Unrelated trees may continue working.
+relationships, exceptions, workspace state and live or unsent work. A change in an affected tree aborts further work. Unrelated trees may continue working.
 **BB has no atomic conditional archive API:** a thread can still change between
 the last check and archive. Detach and archive are separate API calls; failure
 can leave links already detached or earlier roots already archived. Nothing
@@ -334,7 +384,7 @@ bb plugin install automation-catalog@oxi-public
 ```sh
 npm ci
 npm run typecheck
-npm test -- policy.test.ts runtime.test.ts server.test.ts
+npm test -- policy.test.ts runtime.test.ts server.test.ts live-work-host.test.ts unsent.test.ts
 bb plugin build .
 ```
 
