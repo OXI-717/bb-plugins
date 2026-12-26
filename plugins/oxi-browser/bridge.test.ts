@@ -10,6 +10,9 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/** The earlier server names every tool; `browser_target` tells it apart. */
+const earlierTools={tools:[...allowedTools,'browser_target','run'].map(name=>({name}))};
+
 test('bindings are explicit and fail closed', () => {
   assert.equal(projectBinding('{"p":"Example"}', 'p'), 'Example');
   assert.equal(projectBinding('{"p":"Example"}', 'other'), null);
@@ -45,6 +48,7 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
     let body=''; for await(const chunk of req)body+=chunk;
     const msg=JSON.parse(body); calls.push({...msg,session:req.headers['mcp-session-id']});
     if(msg.method==='notifications/initialized'){res.writeHead(202).end();return;}
+    if(msg.method==='tools/list'){res.end(JSON.stringify({id:msg.id,result:earlierTools}));return;}
     if(expire && msg.params?.name==='act'){res.writeHead(404).end();return;}
     if(pinError && msg.params?.name==='browser_target') {
       res.end(JSON.stringify({id:msg.id,result:{isError:true,content:[{type:'text',text:pinError}],structuredContent:{private:'synthetic-private'}}}));
@@ -88,9 +92,9 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
       pinError=raw!;
       const since=calls.length;
       await assert.rejects(new BrowserTransport(endpoint).call({...input,threadId:threadId!},dir,AbortSignal.timeout(5000)),
-        {message:'Project profile could not be selected ('+reason+')'});
+        {message:'Project profile could not be selected ('+reason+'): BrowserOS: '+raw});
       assert.equal(calls.slice(since).filter(c=>c.method==='tools/call').length,1);
-      assert.equal(calls.at(-1)?.params?.name,'browser_target');
+      assert.equal(calls.filter(c=>c.method==='tools/call').at(-1)?.params?.name,'browser_target');
     }
     pinError=null;
     expire=true;
@@ -106,6 +110,7 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
     await transport.call(pursue,dir,AbortSignal.timeout(5000));
     assert.deepEqual(calls.slice(from).map(c=>[c.params?.name,c.session,c.params?.arguments]),[
       [undefined,undefined,undefined],
+      [undefined,'s4',undefined],
       [undefined,'s4',undefined],
       ['browser_target','s4',{action:'set',name:'Example'}],
       ['browser_target','s4',{action:'set',name:'Example'}],
@@ -132,11 +137,11 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
       ];
       const sessionDir=join(dir,'sessions');
       const beforeFiles=(await readdir(sessionDir)).sort();
-      for(const reply of invalidReplies) {
+      for(const reply of invalidReplies as {isError?:boolean}[]) {
         pinReplies.push(reply);
         const since=calls.length;
         await assert.rejects(transport.call({...pursue,threadId:'unconfirmed'},dir,AbortSignal.timeout(5000)),
-          {message:'Project profile could not be selected (profile_selection_failed)'});
+          {message:'Project profile could not be selected (profile_selection_failed)'+(reply.isError ? ': BrowserOS: set: selected profile '+currentProfileId : '')});
         assert.deepEqual(calls.slice(since).filter(c=>c.method==='tools/call').map(c=>c.params?.name),['browser_target']);
         assert.deepEqual((await readdir(sessionDir)).sort(),beforeFiles);
       }
@@ -148,7 +153,7 @@ test('persistent per-thread sessions, pinning before actions, and no ambiguous r
       const since=calls.length;
       await assert.rejects(transport.call(pursue,dir,AbortSignal.timeout(5000)),
         {message:'Project profile could not be selected (profile_selection_failed)'});
-      assert.deepEqual(calls.slice(since).map(c=>c.params?.name),['browser_target']);
+      assert.deepEqual(calls.slice(since).map(c=>c.params?.name ?? c.method),['browser_target','tools/list']);
     });
 
     await t.test('pursue uses only an owned tab matching the latest confirmed profile',async(ctx)=>{
@@ -177,6 +182,7 @@ async function browserOs(t:TestContext) {
     if(!session || !known.has(session)){res.writeHead(404).end();return;}
     if(id===undefined){res.writeHead(202).end();return;}
     const result=method==='initialize'?{protocolVersion:'2025-03-26',serverInfo:{name:'browseros-neo'}}
+      :name==='tools/list'?earlierTools
       :name==='browser_target'?{structuredContent:{action:'set',binding:{browserProfileId:'example-profile',name:upstream.pinned}}}
       :{content:[{type:'text',text:'reply in '+session}],structuredContent:{pages:[]}};
     res.end(JSON.stringify({id,result}));
@@ -192,7 +198,7 @@ async function browserOs(t:TestContext) {
 }
 const expired={message:'Browser session expired. No action retried. List tabs next and reclaim only your groupId.'};
 const opened=(session:string)=>['- initialize',session+' notifications/initialized',
-  session+' browser_target Example',session+' browser_target Example'];
+  session+' tools/list',session+' browser_target Example',session+' browser_target Example'];
 
 test('listing tabs continues in a new session with the same profile', async (t) => {
   const {upstream,call,sessionFiles}=await browserOs(t);

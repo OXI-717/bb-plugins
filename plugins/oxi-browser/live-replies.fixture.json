@@ -1,0 +1,572 @@
+{
+ "unbound-refused": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"refused\":\"profile\"}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: this session is \"bb-oxi-browser/mighty-narwhal\". To name your work, start a run with const task = await neo.createT"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "none",
+    "unknown": [],
+    "tasks": []
+   }
+  }
+ },
+ "select-unknown": {
+  "content": [
+   {
+    "type": "text",
+    "text": "script / invalid_input: profile_not_found: bb-no-such-profile (op 1, delivery not_sent)"
+   }
+  ],
+  "isError": true,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "error",
+    "effects": "none",
+    "error": {
+     "code": "invalid_input",
+     "delivery": "not_sent",
+     "message": "profile_not_found: bb-no-such-profile",
+     "operationId": "id-1.1",
+     "owner": "script",
+     "retryable": true
+    },
+    "unknown": [],
+    "tasks": []
+   }
+  }
+ },
+ "select": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"binding\":{\"browserProfileId\":\"ID-2\",\"name\":\"Example\",\"revision\":1},\"bound\":true}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: this session is \"bb-oxi-browser/mighty-narwhal\". To name your work, start a run with const task = await neo.createT"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": []
+   }
+  }
+ },
+ "tabs-new": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"page\":570847286,\"status\":200,\"task\":\"bb-probe-1665\",\"view\":{\"origin\":\"https://example.com/\",\"text\":\"- text: Данный домен предназначен для использования в примерах документации без необходимости получения предварительного\\n- link \\\"Learn more\\\" [ref=e13]\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "created"
+     }
+    ]
+   }
+  }
+ },
+ "read-bad-selector": {
+  "content": [
+   {
+    "type": "text",
+    "text": "host / host_error: The browser could not confirm neo.readMarkdown. (op 44, delivery not_sent)"
+   }
+  ],
+  "isError": true,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "error",
+    "effects": "none",
+    "error": {
+     "code": "host_error",
+     "delivery": "not_sent",
+     "message": "The browser could not confirm neo.readMarkdown.",
+     "operationId": "id-3.44",
+     "owner": "host",
+     "retryable": true
+    },
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "shot-annotated": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"image\":\"[image at content[1] (image/png)]\",\"labels\":[{\"height\":19,\"n\":1,\"name\":\"Learn more\",\"role\":\"link\",\"width\":82,\"x\":1119,\"y\":886.296875}]}"
+   },
+   {
+    "type": "image",
+    "mimeType": "image/png",
+    "data": "iVBORw0KGgoAAAANSUhEUgAAEiAAAAqeCAIAAACO"
+   },
+   {
+    "type": "text",
+    "text": "Read saved bytes in this task with neo.readOutput({ outputId, part }). {\"expiresAt\":1798329955163,\"outputId\":\"id-4\",\"par"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "none",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "eval-title": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"json\":\"\\\"Example Domain\\\"\",\"length\":16,\"origin\":\"https://example.com/\"}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "eval-throw": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"failed\":{\"code\":\"page_error\",\"delivery\":\"done\",\"message\":\"page.evaluate: Error: page says no\\n    at eval (eval at evaluate (:346:30), <anonymous>:2:7)\\n    at eval (eval at evaluate (:346:30), <anonymous>:3:3)\\n    at eval (<anonymous>)\\n    at UtilityScript.evaluate (<anonymous>:346:30)\\n    at HTMLDocument.neoMainWorld (<anonymous>:659:25)\\n    at HTMLDocument.main (<anonymous>:694:21)\\n    at Object.run (<anonymous>:695:46)\"},\"origin\":\"https://example.com/\"}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "eval-timeout": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"timedOut\":true}\n[unknown outcome] page.evaluate at run:29:49 (op 45) was sent but not confirmed. Take a snapshot before repeating it.\n[not awaited] page.evaluate at run:29:49 (op 45) was still running when the script returned; it was cancelled."
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "unknown",
+    "unknown": [
+     {
+      "name": "page.evaluate",
+      "operationId": "id-5.45"
+     }
+    ],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "act-press": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"closed\":false,\"dialogs\":[],\"kind\":\"press\",\"opened\":[],\"origin\":\"https://example.com/\",\"view\":{\"origin\":\"https://example.com/\",\"text\":\"# changes since your last snapshot of this tab: 1 added, 1 removed\\n@@\\n - link \\\"Get file\\\" [ref=e33]\\n - button \\\"Drag me\\\" [ref=e34]: drag\\n - button \\\"Drop here\\\" [ref=e35]: drop\\n-- text: \\\"log: click1 click1 click2 focus focus focus key:x key:y\\\"\\n+- text: \\\"log: click1 click1 click2 focus focus focus key:x key:y key:Enter\\\"\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "act-fill-password": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"closed\":false,\"dialogs\":[],\"kind\":\"fill\",\"opened\":[],\"origin\":\"https://example.com/\",\"view\":{\"origin\":\"https://example.com/\",\"text\":\"# changes since your last snapshot of this tab: 2 added, 2 removed\\n@@\\n - heading \\\"Probe form\\\" [level=1]\\n - text: Name\\n-- textbox \\\"Name\\\" [active] [ref=e16]: Ada L\\n+- textbox \\\"Name\\\" [ref=e16]: Ada L\\n - text: Secret\\n-- textbox \\\"Secret\\\" [ref=e18]\\n+- textbox \\\"Secret\\\" [active] [ref=e18]: •••••••••••••\\n - text: Notes\\n - textbox \\\"Notes\\\" [ref=e20]: line1 line2\\n - text: Colour\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "act-fill-partial": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"dialogs\":[],\"done\":1,\"failed\":{\"code\":\"element_detached\",\"delivery\":\"not_sent\",\"message\":\"locator.fill: e99999 is not on the page any more; take a new snapshot\\nCall log:\\n  - waiting for locator('aria-ref=e99999')\\n\"},\"kind\":\"fill\",\"origin\":\"https://example.com/\"}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "act-select-bad": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"dialogs\":[],\"done\":0,\"failed\":{\"code\":\"not_actionable\",\"delivery\":\"unknown\",\"message\":\"locator.selectOption: Timeout 15000ms exceeded.\\nCall log:\\n  - waiting for locator('aria-ref=e22')\\n    - locator resolved to <select id=\\\"colour\\\">…</select>\\n  - attempting select option action\\n    2 × waiting for element to be visible and enabled\\n      - did not find some options\\n    - retrying select option action\"},\"kind\":\"select\",\"origin\":\"https://example.com/\"}\n[unknown outcome] locator.selectOption at run:64:40 (op 45) was sent but not confirmed. Take a snapshot before repeating it."
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "unknown",
+    "unknown": [
+     {
+      "name": "locator.selectOption",
+      "operationId": "id-6.45"
+     }
+    ],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "act-alert": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"closed\":false,\"dialogs\":[{\"accepted\":true,\"message\":\"hello\",\"type\":\"alert\"}],\"kind\":\"click\",\"opened\":[],\"origin\":\"https://example.com/\",\"view\":{\"origin\":\"https://example.com/\",\"text\":\"# whole page: too much differs from your last snapshot to list as changes\\n- heading \\\"Probe form\\\" [level=1]\\n- text: Name\\n- textbox \\\"Name\\\" [ref=e16]: typed\\n- text: Secret\\n- textbox \\\"Secret\\\" [ref=e18]: •••••••••••••\\n- text: Notes\\n- textbox \\\"Notes\\\" [ref=e20]: line1 line2\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "upload-missing": {
+  "content": [
+   {
+    "type": "text",
+    "text": "script / invalid_input: locator.setInputFiles: file path is outside files.readDirs; use an allowed folder or a { name, mimeType, buffer } payload (op 44, delivery not_sent)"
+   }
+  ],
+  "isError": true,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "error",
+    "effects": "none",
+    "error": {
+     "code": "invalid_input",
+     "delivery": "not_sent",
+     "message": "locator.setInputFiles: file path is outside files.readDirs; use an allowed folder or a { name, mimeType, buffer } payload",
+     "operationId": "id-7.44",
+     "owner": "script",
+     "retryable": true
+    },
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "nav-404": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"status\":404,\"url\":\"https://example.com/none\",\"view\":{\"origin\":\"https://example.com/none\",\"text\":\"- text: Данный домен предназначен для использования в примерах документации без необходимости получения предварительного\\n- link \\\"Learn more\\\" [ref=f11e13]\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "nav-forward-none": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"navigated\":false,\"url\":\"https://example.com/?second\"}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "none",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "nav-dead": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"loadError\":{\"code\":\"navigation_failed\",\"delivery\":\"done\",\"message\":\"page.goto: net::ERR_CONNECTION_CLOSED at https://probe.invalid/\\nCall log:\\n  - navigating to \\\"https://probe.invalid/\\\", waiting until \\\"load\\\"\\n\"},\"url\":\"chrome-error://chromewebdata/\",\"view\":{\"origin\":\"https://probe.invalid/\",\"text\":\"- heading \\\"Не удается получить доступ к сайту\\\" [level=1]\\n- text: \\\"Сайт probe.invalid неожиданно разорвал соединение. Попробуйте сделать следующее: Проверьте подключение к интернету.\\\"\\n- link \\\"Проверьте настройки прокси-сервера и брандмауэра\\\" [ref=f14e15]\\n- text: . ERR_CONNECTION_CLOSED\\n- button \\\"Перезагрузить\\\" [ref=f14e19]\\n- button \\\"Сведения\\\" [ref=f14e20]\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "group-create": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"group\":{\"collapsed\":false,\"color\":\"blue\",\"groupId\":\"ID-8\",\"tabIds\":[570847286,570847288],\"title\":\"BB probe\",\"windowId\":570844706}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "window-create": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"task\":\"bb-probe-1665\",\"window\":{\"activeTabId\":570847293,\"browserProfileId\":\"ID-2\",\"isActive\":false,\"isVisible\":true,\"tabCount\":1,\"windowId\":570847292,\"windowType\":\"normal\"}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ },
+ "pursue": {
+  "content": [
+   {
+    "type": "text",
+    "text": "{\"origin\":\"https://www.iana.org/help\",\"out\":{\"actions\":2,\"confirmed\":false,\"continueWith\":\"run\",\"decisions\":8,\"jevTokens\":22450,\"outcome\":\"handed_back\",\"pageTokens\":9366,\"pagesRead\":4,\"remaining\":\"Raise maxSteps, or split the goal in two.\",\"said\":\"It took 2 actions, and ran out of steps before the goal was met. It ended on https://www.iana.org/help. Raise maxSteps, or split the goal in two.\",\"status\":\"budget_spent\",\"story\":[\"clicked Learn more, and \\\"Learn more\\\" became \\\"Homepage\\\"\",\"clicked ← Instructions and Guides, and \\\"← Instructions and Guides\\\" became \\\"Root Zone Change Request Process\\\", and \\\"IANA-managed Reserved Domains\\\" became \\\"Technical Requirements for Requests to Change TLD Nameservers in the Root Zone\\\", and \\\"Special-Use Domain Names\\\" became \\\"Requirements for RDAP Servers providing Domain Name Data\\\"\",\"act was too close to call on which move to make, leading by 0.26 where it needed 0.30\",\"chose to click Root Zone Change Request Process, but did not because the control was chosen twice and set aside\"],\"url\":\"https://www.iana.org/help\",\"writerCalls\":0}}"
+   },
+   {
+    "type": "text",
+    "text": "Tip: When you finish this task, close your task’s tab group."
+   }
+  ],
+  "isError": false,
+  "_meta": {
+   "com.browseros.neo/run": {
+    "status": "ok",
+    "effects": "done",
+    "unknown": [],
+    "tasks": [
+     {
+      "id": "bb-probe-1665",
+      "kind": "fetched"
+     }
+    ]
+   }
+  }
+ }
+}
