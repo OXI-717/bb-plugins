@@ -649,7 +649,10 @@ export class HubTokenStore {
   private readonly tokens = new Map<string, StoredHubToken>();
   private readonly persistedLastUsedAt = new Map<string, number | null>();
   private readonly tokenIndex = new Map<string, string>();
-  private readonly shardLocks = new Map<string, Promise<void>>();
+  /** Taken last, right before a file changes: a thread file by its shard, any other record by its key. */
+  private readonly fileLocks = new Map<string, Promise<void>>();
+  /** Files whose last use is being written behind the answers. */
+  private readonly lastUseWrites = new Map<string, Promise<void>>();
   private readonly legacyThreadKeys = new Set<string>();
   private initialization: Promise<void> | null = null;
 
@@ -732,7 +735,7 @@ export class HubTokenStore {
       const kept = [...this.tokens].filter(([key]) => key.startsWith(THREAD_KEY_PREFIX) && threadShard(key) === shard && !changes.has(key));
       // The replaced file goes first: left behind, it would bring a removed key back.
       for (const [key, token] of mine) if (token === null) await this.removeLegacyThreadFile(key);
-      await this.replaceFile(path.join(this.secretsDir, `thread-tokens-${shard}.json`),
+      await this.replaceFile(this.threadsPath(shard),
         [...kept.map(([, token]) => token), ...mine.flatMap(([, token]) => token ?? [])]);
       for (const [key, token] of mine) {
         if (token === null) this.forget(key);
@@ -741,7 +744,7 @@ export class HubTokenStore {
           this.persistedLastUsedAt.set(key, token.lastUsedAt);
         }
       }
-    }, this.shardLocks)));
+    }, this.fileLocks)));
   }
 
   /** Runs while nobody else can use or change these records. The caller holds the group lock. */
@@ -1122,16 +1125,41 @@ export class HubTokenStore {
         previous: matched.previous.filter((token) => token.expiresAt > usedAt),
       });
       const persistedAt = this.persistedLastUsedAt.get(matched.hostId) ?? null;
+      this.cacheToken(next);
       if (
         persistedAt === null ||
         usedAt - persistedAt >= HUB_TOKEN_LAST_USED_PERSIST_MS
-      ) {
-        await this.write(matched.hostId, next);
-      } else {
-        this.cacheToken(next);
-      }
+      )
+        this.storeLastUse(matched.hostId);
       return { hostId: matched.machineHostId ?? matched.hostId, projectId: matched.projectId ?? null,...(matched.threadId?{threadId:matched.threadId}:{}),...(matched.purpose?{purpose:matched.purpose}:{}),...(matched.accountScope?{accountScope:structuredClone(matched.accountScope)}:{}) };
     });
+  }
+
+  /**
+   * Stores when a key was last used, without making its request wait for the disk. The file lock
+   * orders it with rotation and removal, and it writes only what is held at that moment, so a
+   * removed key does not return. A failed write changes no answer; the next use tries again.
+   */
+  private storeLastUse(hostId: string): void {
+    const file = this.fileOf(hostId);
+    if (this.lastUseWrites.has(file)) return;
+    const write = this.serialized(file, async () => {
+      if (!this.tokens.has(hostId)) return;
+      // One file holds many thread keys: this write counts for all of them.
+      const held = hostId.startsWith(THREAD_KEY_PREFIX)
+        ? [...this.tokens.values()].filter(token => token.hostId.startsWith(THREAD_KEY_PREFIX) && threadShard(token.hostId) === file)
+        : [this.tokens.get(hostId)!];
+      await (hostId.startsWith(THREAD_KEY_PREFIX)
+        ? this.replaceFile(this.threadsPath(file), held)
+        : this.replaceFile(this.tokenPath(hostId), storedHubTokenSchema.parse(held[0])));
+      for (const token of held) this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
+    }, this.fileLocks).catch(() => undefined).finally(() => { this.lastUseWrites.delete(file); });
+    this.lastUseWrites.set(file, write);
+  }
+
+  /** Resolves once no last use is being written. BB copies the directory right after disposal. */
+  async settled(): Promise<void> {
+    while (this.lastUseWrites.size) await Promise.all(this.lastUseWrites.values());
   }
 
   async list(): Promise<HubTokenSummary[]> {
@@ -1163,9 +1191,10 @@ export class HubTokenStore {
 
   private async removeRecord(hostId: string): Promise<void> {
     await this.serialized(hostId, async () => {
-      await fs.rm(this.tokenPath(hostId), { force: true });
-      const refused = this.refusesQuotaException(hostId);
-      const old = this.forget(hostId);
+      const { refused, old } = await this.serialized(this.fileOf(hostId), async () => {
+        await fs.rm(this.tokenPath(hostId), { force: true });
+        return { refused: this.refusesQuotaException(hostId), old: this.forget(hostId) };
+      }, this.fileLocks);
       if (isExternalClient(hostId)) await this.removeLimits(hostId);
       // A refusal stays on disk for a key issued later under the same name. It holds no secret.
       if (old?.accountScope && !refused) await fs.rm(this.quotaPath(hostId), { force: true });
@@ -1240,9 +1269,20 @@ export class HubTokenStore {
   private async write(hostId: string, token: StoredHubToken): Promise<void> {
     await this.initialize();
     if (hostId.startsWith(THREAD_KEY_PREFIX)) return this.saveThreads(new Map([[hostId, token]]));
-    await this.replaceFile(this.tokenPath(hostId), storedHubTokenSchema.parse(token));
-    this.cacheToken(token);
-    this.persistedLastUsedAt.set(hostId, token.lastUsedAt);
+    await this.serialized(this.fileOf(hostId), async () => {
+      await this.replaceFile(this.tokenPath(hostId), storedHubTokenSchema.parse(token));
+      this.cacheToken(token);
+      this.persistedLastUsedAt.set(hostId, token.lastUsedAt);
+    }, this.fileLocks);
+  }
+
+  /** Names the lock of the file that holds this record. A shard is one hex digit, so the names never meet. */
+  private fileOf(hostId: string): string {
+    return hostId.startsWith(THREAD_KEY_PREFIX) ? threadShard(hostId) : `record:${hostId}`;
+  }
+
+  private threadsPath(shard: string): string {
+    return path.join(this.secretsDir, `thread-tokens-${shard}.json`);
   }
 
   private async replaceFile(destination: string, value: unknown): Promise<void> {

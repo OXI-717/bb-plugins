@@ -180,7 +180,10 @@ transaction. Once dispatched, an acquire or release runs to completion.
   acquires keep their own limits. If cancellation interrupts a storage write,
   Pooler restores the previous lease before processing another update.
   A validated Guard prohibition returns HTTP 403 `native-guard-blocked` without a
-  failure header. Temporary Guard failures return HTTP 503
+  failure header. `x-bb-native-guard-reason` then names the reason of Guard, for
+  example `probe_failed` for a VPN that dropped or `manual_block`. An account that
+  is off gets `native-executor-denied` or `native-chat-account-unavailable` and no
+  such header. Temporary Guard failures return HTTP 503
   `native-guard-unavailable` with `x-bb-native-guard-failure` set to `timeout`,
   `rpc_failed`, or `invalid_decision`. Lease revocation cancels the outstanding
   check and does not renew the lease. The request correlation ID and the shared

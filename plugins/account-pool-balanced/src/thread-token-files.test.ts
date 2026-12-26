@@ -28,6 +28,7 @@ it('keeps at most 16 files for any number of threads and loses no key written at
   const store = new HubTokenStore(dir, () => 1000);
   const tokens = await Promise.all(Array.from({length: 300}, (_, i) => store.forThread(i % 2 ? 'host-one' : 'host-two', 'project-a', `thread-${i}`)));
   await Promise.all(tokens.map(token => store.authenticate(token)));
+  await store.settled();
   const names = await readdir(dir);
   expect(names).toHaveLength(18);
   for (const name of names) expect((await stat(path.join(dir, name))).mode & 0o777).toBe(0o600);

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {accountPolicySchema, accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type Account, type AccountPolicy, type AccountProjects, type WeeklyBudgetChange} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
-import type {NativeGuardDenial} from './native-guard.js';
+import {hardReasons,type NativeGuardDenial} from './native-guard.js';
 import {drainsAllProjects,projectRole,projectTier} from './project-policy.js';
 import {nativeAccountRoutingSchema, nativeAccountUpdateSchema, type NativeAccountUpdate, type NativeWaitReason, nativeProjectsSchema, summarizeNativeAccounts, type NativeThreadAccount, type NativeMoveBlock, type NativeThreadChoices, type NativeAccounts, type NativeAccountSummary} from './native-accounts.js';
 import {diffCallers,nativeCallersUpdateInputSchema,nativeManagementAuditSchema,nativePriorityPolicySchema,nativePriorityReserveUpdateInputSchema,
@@ -2436,7 +2436,10 @@ export async function nativeHttp(
     // Error bodies stay exactly {"error":code} for installed clients; the
     // bounded Guard classification travels in a separate response header.
     const guardFailure:Record<string,string>=code==='native-guard-unavailable'&&detail?.guard!==undefined?{'x-bb-native-guard-failure':detail.guard}:{};
+    // Why Guard refused, so that a VPN that dropped does not read like an account that was switched off.
+    const hard=code==='native-guard-blocked'?hardReasons.safeParse(detail?.guardDecision?.reason).data:undefined;
+    const guardReason:Record<string,string>=hard?{'x-bb-native-guard-reason':hard}:{};
     const opens:Record<string,string>=detail?.opensAt?{'x-bb-native-opens-at':new Date(detail.opensAt).toISOString()}:{};
-    return Response.json({error:code},{status,headers:{...headers,...guardFailure,...opens}});
+    return Response.json({error:code},{status,headers:{...headers,...guardFailure,...guardReason,...opens}});
   }
 }
