@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.174
+
+**Requests use less memory on their way to the provider.** Pooler copied every request body several times: a 2 MB prompt took 8 to 10 MB. Now it takes 4 MB, and sending the request to a second account adds nothing. Such copies can make the BB server stop for a second or more to clean its memory. The provider receives the same bytes with the same Content-Length.
+
+BB itself makes the two copies that remain, before the request reaches Pooler.
+
 ## 0.4.173
 
 **A Kimi account whose monthly limit is used up leaves routing.** Before, Pooler did not recognise this refusal: Kimi names the monthly limit only in the text of the answer. The client got the refusal although another Kimi account had room. Now the request goes on to the next account, and the used up one waits.
