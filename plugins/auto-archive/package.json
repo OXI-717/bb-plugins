@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-auto-archive",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -24,6 +24,7 @@
       "icon": "Archive"
     },
     "server": "./server.ts",
+    "host": "./host.ts",
     "skills": [
       "skills"
     ],
