@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { forwardRequestHeaders, returnedHeaders, sharedReadHeaders } from "./forward-headers.js";
 import { POOL_TOKEN_HEADER } from "./contracts.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
 import { VpnRequiredError } from "./network-errors.js";
@@ -42,8 +43,12 @@ export type ReadyOptions = {
 export type Readiness = "ready" | "tolerated" | "refused";
 type Lease = { scope: string; ctx: Readonly<RelayContext>; expires: number };
 
-const unavailable = (status = 503) => Response.json(
-  { error: { message: "Remote Codex unavailable." } }, { status, headers: { "cache-control": "no-store" } });
+const ERROR_BODY = { error: { message: "Remote Codex unavailable." } };
+const unavailable = (status = 503, headers = new Headers()) => {
+  headers.delete("content-type");
+  headers.set("cache-control", "no-store");
+  return Response.json(ERROR_BODY, { status, headers });
+};
 
 /** The whole body as text, or null once it exceeds the limit. */
 export async function readBounded(response: Response, maxBytes: number): Promise<string | null> {
@@ -175,7 +180,7 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
   // owns the response stream once the headers arrive.
   let admitting = 0;
   async function remote(route: RelayRoute, req?: Request, deadline?: AbortSignal, admitted?: () => void) {
-    const failed = (status = 503, failure: Probe = "refused") => ({ response: unavailable(status), failure });
+    const failed = (status = 503, failure: Probe = "refused", headers?: Headers) => ({ response: unavailable(status, headers), failure });
     const pool = target();
     if (!pool || maintenance.nativeAdmission !== "open") return failed();
     const current = generation;
@@ -184,19 +189,14 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
     try {
       const method = route === "/models" ? "GET" : "POST";
       const url = new URL(pool.url + route);
-      const headers = new Headers({ authorization: "Bearer " + pool.token });
+      const kept = req ? forwardRequestHeaders(req.headers) : new Headers();
+      const headers = method === "GET" ? sharedReadHeaders(kept) : kept;
+      headers.set("authorization", "Bearer " + pool.token);
       if (method === "GET") {
         const reported = req ? new URL(req.url).searchParams.get("client_version") : null;
         const known = reported && CLIENT_VERSION.test(reported) ? reported : null;
         if (known && version) version = known;
         if (known ?? version) url.searchParams.set("client_version", (known ?? version)!);
-      }
-      if (req) {
-        for (const name of ["accept", "content-type", "content-encoding", "originator", "openai-beta",
-          "session-id", "session_id", "thread-id", "x-codex-turn-state", "x-codex-turn-metadata"]) {
-          const value = req.headers.get(name);
-          if (value) headers.set(name, value);
-        }
       }
       const upload = method === "POST" ? { body: req!.body, duplex: "half" } : {};
       signal.throwIfAborted();
@@ -215,13 +215,14 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
           // A foreign page or a ban. Other replies are about one request or a passing state.
           else if (req && (response.ok || response.status === 403)) distrust();
         }
-        return failed(response.status >= 400 && response.status <= 599 ? response.status : 502, response.ok ? "refused" : probeFailure(response.status));
+        return failed(response.status >= 400 && response.status <= 599 ? response.status : 502, response.ok ? "refused" : probeFailure(response.status),
+          // The text of a refusal may name the account. Its headers say when to come back.
+          response.ok ? undefined : returnedHeaders(response.headers, "relay"));
       }
       // A probe also reads the catalog before it counts as a success.
       if (req) confirm(pool);
-      const outgoing = new Headers({ "content-type": type, "cache-control": "no-store" });
-      const state = response.headers.get("x-codex-turn-state");
-      if (state) outgoing.set("x-codex-turn-state", state);
+      const outgoing = returnedHeaders(response.headers, "relay");
+      outgoing.set("cache-control", "no-store");
       return { response: new Response(response.body, { status: response.status, headers: outgoing }), failure: null };
     } catch (error) {
       if (current === generation && networkRefusal(error)) distrust();

@@ -1,3 +1,4 @@
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { CursorExchangeRejected, cursorQuotaRetry } from "./cursor-quota-retry.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -6,7 +7,7 @@ import { poolErrorResponse } from "./pool-errors.js";
 import { z } from "zod";
 import { PROVIDER_BUDGET_MAX_AGE_MS, type Account, type AccountQuota, type AccountSecret } from "./contracts.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
-import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
+import { mountedUpstreamUrl } from "./provider-adapter.js";
 import { isQuotaRejection, modelFamily, parseReset, quotaFromHeaders } from "./quota.js";
 import { CURSOR_RPC_PATH_HEADER, isCursorRpcPath } from "./cursor-rpc.js";
 
@@ -50,20 +51,6 @@ export const CURSOR_PROXIED_PATHS: readonly string[] = [
 
 const EXCHANGE_TIMEOUT_MS = 15_000;
 const TOKEN_EXPIRY_SAFETY_MS = 60_000;
-// `accept-encoding` is deliberately absent: the hub strips `content-encoding` from the
-// response it relays, so asking upstream to compress leaves the client decoding gzip it
-// was never told about — which surfaces as "[internal] Protocol error" mid-stream.
-const ALLOWED_REQUEST_HEADERS = new Set([
-  "accept",
-  "content-type",
-  // The body is relayed byte for byte, so whatever describes its encoding has to travel
-  // with it: dropping this header left Cursor parsing a gzipped Connect message as raw
-  // protobuf and answering "parse binary: illegal tag".
-  "content-encoding",
-  "user-agent",
-]);
-const ALLOWED_REQUEST_HEADER_PREFIXES = ["connect-", "x-cursor-", "x-request-id"];
-
 const exchangeResponseSchema = z
   .object({
     accessToken: z.string().min(1),
@@ -201,11 +188,7 @@ export function createCursorAdapter(options: {
       );
     },
     requestHeaders(inbound, _account, secret) {
-      const headers = filterRequestHeaders(
-        inbound,
-        ALLOWED_REQUEST_HEADERS,
-        ALLOWED_REQUEST_HEADER_PREFIXES,
-      );
+      const headers = forwardRequestHeaders(inbound);
       if (secret.kind !== "oauth") {
         throw new Error(
           "Cursor requests require an access token minted from the pooled API key.",

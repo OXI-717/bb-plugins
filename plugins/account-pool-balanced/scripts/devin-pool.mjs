@@ -27,6 +27,14 @@ if (!token) {
 }
 if (!/^[A-Za-z0-9_-]{32,256}$/u.test(token)) throw new Error('Invalid pool token file.');
 const localKey = randomBytes(32).toString('base64url');
+// Only what belongs to one connection, or to the key of this launcher, stops here. Everything else
+// goes on as it came: Pooler applies the list that all providers share (src/forward-headers.ts).
+const CONNECTION = ['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'content-length'];
+const passing = (headers, dropped) => {
+  const named = String(headers.connection ?? '').toLowerCase().split(',').map(name => name.trim());
+  const stopped = new Set([...CONNECTION, ...named, ...dropped]);
+  return Object.entries(headers).filter(([name, value]) => !stopped.has(name) && !name.startsWith('x-bb-') && !String(value).includes(localKey));
+};
 const sessionId = randomBytes(16).toString('base64url');
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'devin-pool-'));
 await fs.chmod(profile, 0o700);
@@ -46,16 +54,15 @@ const server = createServer(async (req, res) => {
     const chunks = []; let size = 0;
     for await (const chunk of req) { size += chunk.length; if (size > MAX_BODY) { fail(413); return; } chunks.push(chunk); }
     const target = new URL(`${poolUrl.pathname.replace(/\/$/u, '')}/devin${url.pathname}${url.search}`, poolUrl);
-    const headers = new Headers();
-    for (const name of ['content-type', 'content-encoding', 'connect-content-encoding', 'connect-accept-encoding', 'user-agent']) {
-      if (req.headers[name]) headers.set(name, String(req.headers[name]));
-    }
+    // fetch unpacks the answer, so it also offers the codings.
+    const headers = new Headers(passing(req.headers, ['host', 'expect', 'authorization', 'cookie', 'accept-encoding'])
+      .map(([name, value]) => [name, String(value)]));
     headers.set('x-bb-account-pool-token', token);
     headers.set('x-bb-devin-session', sessionId);
     const upstream = await fetch(target, { method: 'POST', headers, body: Buffer.concat(chunks), redirect: 'error' });
     const responseHeaders = {};
     for (const [name, value] of upstream.headers) {
-      if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(name)) responseHeaders[name] = value;
+      if (![...CONNECTION, 'content-encoding', 'set-cookie'].includes(name)) responseHeaders[name] = value;
     }
     res.writeHead(upstream.status, responseHeaders);
     if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), res);

@@ -1,3 +1,4 @@
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import { z } from "zod";
 import type { AccountSecret } from "./contracts.js";
@@ -9,7 +10,6 @@ import type { ProviderAdapter } from "./provider-adapter.js";
 import {
   fetchOAuthRefresh,
   AccountAuthorizationRequiredError,
-  filterRequestHeaders,
   mountedUpstreamUrl,
   oauthSecretDueForRefresh,
 } from "./provider-adapter.js";
@@ -28,13 +28,6 @@ const OAUTH_BETA = "oauth-2025-04-20";
 const USAGE_REQUEST_TIMEOUT_MS = 10_000;
 // The OAuth usage endpoint uses the CLI surface to determine reset eligibility.
 const USAGE_USER_AGENT = "claude-cli/2.1.282 (external, cli) bb-account-pool";
-const ALLOWED_REQUEST_HEADERS = new Set([
-  "accept",
-  "content-type",
-  "user-agent",
-  "x-app",
-]);
-const ALLOWED_REQUEST_HEADER_PREFIXES = ["anthropic-", "x-stainless-"];
 
 const refreshResponseSchema = z
   .object({
@@ -97,11 +90,7 @@ export function createClaudeAdapter(options: {
     upstreamUrl: (request, settings) =>
       mountedUpstreamUrl(request, settings.anthropicUpstreamBaseUrl, "claude/"),
     requestHeaders(inbound, _account, secret) {
-      const headers = filterRequestHeaders(
-        inbound,
-        ALLOWED_REQUEST_HEADERS,
-        ALLOWED_REQUEST_HEADER_PREFIXES,
-      );
+      const headers = forwardRequestHeaders(inbound, { rewritten: true });
       if (secret.kind === "oauth") {
         headers.set("authorization", `Bearer ${secret.accessToken}`);
       } else {

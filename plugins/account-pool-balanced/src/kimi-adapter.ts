@@ -1,6 +1,7 @@
+import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
-import { filterRequestHeaders, mountedUpstreamUrl } from "./provider-adapter.js";
+import { mountedUpstreamUrl } from "./provider-adapter.js";
 import { kimiQuotaFromUsages } from "./kimi-usage.js";
 import { isQuotaRejection, quotaFromHeaders } from "./quota.js";
 import { parseRequestBody } from "./request-body.js";
@@ -8,13 +9,6 @@ import { parseRequestBody } from "./request-body.js";
 export const KIMI_MOUNT_PREFIX = "kimi/";
 
 const USAGE_REQUEST_TIMEOUT_MS = 10_000;
-
-const ALLOWED_REQUEST_HEADERS = new Set([
-  "accept",
-  "content-type",
-  "user-agent",
-]);
-const ALLOWED_REQUEST_HEADER_PREFIXES = ["anthropic-", "x-stainless-"];
 
 export function createKimiAdapter(options: { usagesUrl: string }): ProviderAdapter {
   return {
@@ -42,11 +36,7 @@ export function createKimiAdapter(options: { usagesUrl: string }): ProviderAdapt
         `${KIMI_MOUNT_PREFIX}v1/`,
       ),
     requestHeaders(inbound, _account, secret) {
-      const headers = filterRequestHeaders(
-        inbound,
-        ALLOWED_REQUEST_HEADERS,
-        ALLOWED_REQUEST_HEADER_PREFIXES,
-      );
+      const headers = forwardRequestHeaders(inbound, { rewritten: true });
       if (secret.kind !== "api-key") {
         throw new Error("Kimi For Coding accounts require an API key secret.");
       }

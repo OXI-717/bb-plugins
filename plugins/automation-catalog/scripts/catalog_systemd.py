@@ -1,9 +1,7 @@
 """Read explicitly selected systemd timers; never starts or changes a unit."""
 import datetime
-import json
 import os
 import re
-import subprocess
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -83,32 +81,6 @@ def collect(host, selection, command, task_base):
                 elif live.get('Result') not in (None, '', 'success'):
                     status = 'failed'
             summary = 'Latest retained service execution; earlier invocations may be unavailable.'
-            try:
-                journal = command(['journalctl'] + (['--user'] if scope == 'user' else []) +
-                                  ['--unit=' + service, '--no-pager', '--quiet', '-o', 'json', '-n', '500', '--since=7 days ago'])
-                counters = None
-                for line in journal.splitlines():
-                    try:
-                        event = json.loads(line)
-                        if not isinstance(event, dict):
-                            continue
-                        if event.get('_SYSTEMD_INVOCATION_ID') != invocation:
-                            continue
-                        data = json.loads(event.get('MESSAGE', ''))
-                        fields = ('eligible', 'kept', 'removed', 'errors')
-                        if isinstance(data, dict) and all(isinstance(data.get(k), list) for k in fields):
-                            counters = {k: len(data[k]) for k in fields}
-                            value = data.get('removed_allocated_bytes')
-                            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                                counters['removed_allocated_bytes'] = value
-                    except (ValueError, TypeError):
-                        continue
-                if counters is not None:
-                    summary += ' Cleanup counters: ' + json.dumps(counters, sort_keys=True)
-                else:
-                    summary += ' Journal counters unavailable or empty.'
-            except (OSError, RuntimeError, subprocess.TimeoutExpired):
-                summary += ' Journal unavailable; outcome is from systemctl.'
             runs.append(dict(taskId=identifier, host=host, id='systemd:' + invocation,
                              observedAt=int(time.time()*1000), evidence='execution',
                              startedAt=started, finishedAt=finished, status=status,

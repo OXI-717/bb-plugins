@@ -62,7 +62,8 @@ it("reads and changes the limits of one key and applies them to its next request
   const command = ["client", "limits", "team"];
   const expected = await f.read(...command);
   expect(expected).toEqual({ hostId: "external_team", projectId: "project", purpose: null, limits: NO_CLIENT_LIMITS,
-    usage: { activeRequests: 0, requestsLast5h: 0, requestsLast24h: 0 }, revision: expect.any(String) });
+    usage: { activeRequests: 0, requestsLast5h: 0, requestsLast24h: 0,
+      codexLast24h: { responses: 0, withUsage: 0, cachedShare: null, averageInputTokens: null } }, revision: expect.any(String) });
   for (const limits of [{ maxRequestsPer5h: 0 }, { maxConcurrentRequests: 17 }, { minAccountRemaining5hPercent: 100 }, { unknown: 1 }, {}])
     expect((await f.change(command, { expected, limits })).exitCode).toBe(1);
   for (const argv of [["client", "limits"], ["client", "limits", "missing"], [...command, "extra"], [...command, "--change-json"],
