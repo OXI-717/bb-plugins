@@ -12,6 +12,10 @@
 
 - Error codes and the answers of `bb pool` have not changed. A rare technical refusal of the server may still be shown in English.
 
+Also fixed:
+
+- **A busy server no longer takes an open connection for a late one.** Pooler gave one address of a provider 0.25 seconds to connect. When the server was busy for longer, it dropped a connection that was already open, and requests to Z.ai and Kimi failed with a false `ETIMEDOUT`. Now an address has 2.5 seconds, for all providers. The limit of 10 seconds for the whole connection stays.
+
 ## 0.4.174
 
 **Requests use less memory on their way to the provider.** Pooler copied every request body several times: a 2 MB prompt took 8 to 10 MB. Now it takes 4 MB, and sending the request to a second account adds nothing. Such copies can make the BB server stop for a second or more to clean its memory. The provider receives the same bytes with the same Content-Length.
