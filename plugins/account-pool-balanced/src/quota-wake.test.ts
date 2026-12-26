@@ -393,6 +393,17 @@ it('keeps the order of held messages, also when the quota comes later than expec
   expect(after[0]).toBeGreaterThan(NOW + 2 * HOUR);
 });
 
+it.each([20_000, 190_000, 400_000, 600_000])('keeps the order of held messages in an allowed interval of %i ms', async length => {
+  const f = await chat();
+  f.state.closes = NOW + HOUR + length;
+  await f.fail('claude', { originPluginId: 'automations' });
+  const times: number[] = [];
+  for (const createdAt of [NOW, NOW + 33 * MINUTE + 20_000, NOW + 59 * MINUTE])
+    times.push((await f.message({ initiator: 'agent', createdAt }) as { sendAt: number }).sendAt);
+  expect([...times].sort((left, right) => left - right)).toEqual(times);
+  expect(times.at(-1)).toBeLessThan(f.state.closes);
+});
+
 it('lets the messages go when the quota is back and nobody retries the failed turn', async () => {
   const f = await chat();
   await f.fail('claude', { originPluginId: 'automations' });

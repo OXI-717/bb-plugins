@@ -52,10 +52,12 @@ export function quotaWakeAt(quota: QuotaWake, need: QuotaNeed, availableAt: numb
 
 /** Held messages come after the retry of their chat, which starts within SETTLE_MS + SPREAD_MS. */
 const HOLD_AFTER_MS = 180_000;
-/** When a held message is looked at again. BB takes due rows by time, so their order comes from their age. */
-export function heldUntil(quota: QuotaWake, availableAt: number, claim: { until: number; need: QuotaNeed }, createdAt: number): Promise<number> {
+/** When a held message is looked at again. BB takes due rows by time, so their order comes from their age.
+ * The delay is chosen once for the whole chat: a newer message must not fit into an interval that an older one misses. */
+export async function heldUntil(quota: QuotaWake, availableAt: number, claim: { until: number; need: QuotaNeed }, createdAt: number): Promise<number> {
   const since = claim.until - QUOTA_WAIT_LIMIT_MS, age = Math.max(0, createdAt - since);
-  return admitted(quota, claim.need, [availableAt + HOLD_AFTER_MS + since % SPREAD_MS + Math.floor(age / 100), availableAt + Math.floor(age / 1_000)]);
+  const behindRetry = availableAt + HOLD_AFTER_MS + since % SPREAD_MS, last = behindRetry + QUOTA_WAIT_LIMIT_MS / 100;
+  return await quota.availableAt(claim.need, last, last) === last ? behindRetry + Math.floor(age / 100) : availableAt + Math.floor(age / 1_000);
 }
 
 /** What agents, child threads, automations and workflows send. A message of a person is never held.
