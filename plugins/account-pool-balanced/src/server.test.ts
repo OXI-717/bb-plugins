@@ -9046,8 +9046,8 @@ describe('trusted automation account admission', () => {
     outbound.mockClear();
     for(const route of routes[provider]) {
       const response=await request(token,route);
-      // This one is for no issued key, whatever the account allows.
-      const closed=route.endsWith('/GetUserJwt');
+      // These are for no issued key, whatever the account allows.
+      const closed=/\/(?:GetUserJwt|RegisterMarketplaceAndPlugins)$/.test(route);
       expect(response.status,route).toBe(closed?404:403);
       expect(response.headers.get('x-bb-pool-error')).toBe(closed?'POOL_ACCOUNT_METHOD':'POOL_ACCOUNT_POLICY');
       await response.text();
