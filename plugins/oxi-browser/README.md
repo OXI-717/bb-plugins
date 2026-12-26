@@ -24,7 +24,7 @@ bb plugin install oxi-browser@oxi-public
 Or pin an immutable release tag directly from Git:
 
 ```sh
-bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.4 --subdirectory plugins/oxi-browser --tag-prefix oxi-browser/
+bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.6 --subdirectory plugins/oxi-browser --tag-prefix oxi-browser/
 ```
 
 No frontend bundle is required; the plugin runs a BB server entry and a host entry on your chosen enrolled machine.
@@ -67,6 +67,20 @@ bb project-browser call tabs '{"action":"list"}' --json
 
 The CLI follows the invoking thread/project binding and cannot switch to an unbound profile.
 
+### BrowserOS versions
+
+The plugin asks BrowserOS which tools it offers and supports two kinds of servers:
+
+- **Separate tools** (earlier BrowserOS versions): calls are forwarded to the tool of the same name.
+- **One script tool, `run`** (BrowserOS neo server 0.0.116 and later): the plugin does the same work with its own fixed scripts. Agents see the same `project_browser_*` tools and cannot send scripts themselves.
+
+With the script tool, a few things work differently:
+
+- A thread can use only the tabs it opened, including popups from them. The tab list still shows the other tabs of the profile, marked `user` or `other-agent`.
+- BrowserOS closes a dialog before the next call could answer it. A confirmation is dismissed and reported. To accept it, call `act` with `dialog_accept`, then repeat the action that opens the dialog.
+- Numbers on an annotated screenshot are labels. The reply lists the centre of each one for `click_at`.
+- `history` and `pdf` are not available yet. `upload` needs the reference of the file input.
+
 ### Session isolation and tabs
 
 Every thread owns a separate MCP transport session persisted privately on the host across idle worker restarts. Requests within a thread are serialized, and the bound profile target is reasserted before every operation. BrowserOS can end a session while its thread is idle, and answers the next request with HTTP 404. The stale session is then retired:
@@ -74,7 +88,7 @@ Every thread owns a separate MCP transport session persisted privately on the ho
 - **Listing tabs** (`tabs` with action `list` and no `groupId`) continues once in a new session, with the same bound profile confirmed again. The reply starts with a note that the session was renewed.
 - **Every other call** fails and is **not** automatically retried, because it may refer to a page or group of the old session. List tabs on the next call.
 
-In both cases tabs opened earlier no longer belong to the thread. Pass your recorded `groupId` to reclaim only your own tab group.
+With the separate tools, tabs opened earlier then no longer belong to the thread. Pass your recorded `groupId` to reclaim only your own tab group. With the script tool, the plugin remembers the thread's own set of tabs on the browser host, so open tabs are listed as `mine` again. A browser restart ends that set.
 
 ### Multi-step navigation (`project_browser_pursue`)
 
@@ -82,7 +96,7 @@ Use `project_browser_pursue` with an owned tab ID and a target `goal` for multi-
 
 ## Security boundary
 
-The plugin exposes granular browser tools and `pursue`. Privileged `run`, raw CDP, profile/target management, saved credential/payment tools, and skill management are omitted from discovery and rejected locally in both server and host policy before any network traffic. See [SECURITY.md](SECURITY.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The plugin exposes granular browser tools and `pursue`. The script tool `run`, raw CDP, profile/target management, saved credential/payment tools, and skill management are omitted from discovery and rejected locally in both server and host policy before any network traffic. See [SECURITY.md](SECURITY.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 HTTP calls enforce a 90-second host deadline (100s RPC budget), or 130s/140s for `pursue`. Arguments are capped at 256 KiB and upstream output at 6 MiB, with no automatic retry on ambiguous mutations, redirects, or connection errors.
 
@@ -127,7 +141,7 @@ python3 -B -m unittest discover -s . -p test_copy_profile.py
 bb plugin build .
 ```
 
-The test suite exercises session isolation and persistence, explicit project/thread bindings, local denial of protected tools, `pursue` schema and tab ownership checks, timeout selection, sanitized error reporting, SSE parsing, and session renewal after HTTP 404 against a local synthetic MCP server.
+The test suite exercises session isolation and persistence, explicit project/thread bindings, local denial of protected tools, `pursue` schema and tab ownership checks, timeout selection, sanitized error reporting, SSE parsing, and session renewal after HTTP 404 against a local synthetic MCP server. The scripts for `run` are executed against a fake browser, including attempts to inject code through every text argument, to reach the script from page code, and to use another profile or another tab.
 
 ## License
 
