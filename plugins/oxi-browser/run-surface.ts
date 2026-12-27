@@ -2,6 +2,7 @@
 // constant template, and turns the returned value into the reply agents already know.
 import { randomBytes } from 'node:crypto';
 import { ArgumentError } from './address.ts';
+import type { NamedFile } from './files.ts';
 import { script, type TemplateName } from './run-templates.ts';
 
 type Args = Record<string, unknown>;
@@ -10,7 +11,9 @@ export type Reply = {content:Content[]; isError?:boolean; structuredContent?:Rec
 /** What the thread keeps between calls and across expired sessions. */
 export type Owned = {taskIds:string[]};
 export type Dialog = {page:number; accept:boolean; text:string|null; sensitive:boolean};
-export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null; fresh?:boolean};
+export type Context = {profile:string; profileId:string; taskName:string; owned:Owned; dialog:Dialog|null; fresh?:boolean;
+  /** Where BrowserOS puts its copy of a download, and the files of an upload. */
+  saveTo?:string; files?:NamedFile[]};
 export type Plan = {code:string; timeout:number; changes:boolean; entered:string[]; sensitive:boolean; render:(value:Args, images:Content[])=>Reply};
 
 const callLimit=75_000;
@@ -186,13 +189,13 @@ export function plan(tool:string,args:Args,context:Context):Plan {
     case 'download': {
       const id=page(), ref=string(args,'ref',tool);
       if(!ref)return refuse('download: ref is required');
-      return make('download',{page:id,ref},true,value=>reply(`Downloaded "${value.filename}" on the browser host, to: ${value.path}`,{page:id,ref,path:value.path,filename:value.filename}));
+      // The transport names the copy and answers with its path. The script carries a path, so it stays out of the journal.
+      return make('download',{page:id,ref,saveTo:context.saveTo},true,value=>({content:[],structuredContent:{path:String(value.path),filename:String(value.filename ?? ''),saved:value.saved===true} satisfies Downloaded}),[context.saveTo ?? '']);
     }
     case 'upload': {
-      const id=page(), ref=string(args,'ref',tool), file=string(args,'file',tool), files=args.files ?? (file===null ? null : [file]);
-      if(!Array.isArray(files) || files.some(item=>typeof item!=='string'))return refuse('upload: provide file or files, as text paths on the browser host');
+      const id=page(), ref=string(args,'ref',tool), files=context.files ?? [], names=files.map(file=>file.name);
       if(!ref)return refuse('upload: this BrowserOS version keeps no open file chooser between calls; pass the ref of the file input');
-      return make('upload',{page:id,ref,files},true,()=>reply(`Selected ${files.length} file(s) on page ${id}`,{page:id,ref,files,uploaded:files.length}));
+      return make('upload',{page:id,ref,files},true,()=>selected(id,ref,names),names);
     }
     case 'pursue': {
       const {page:_page,...request}=args;
@@ -205,6 +208,8 @@ export function plan(tool:string,args:Args,context:Context):Plan {
     default: return refuse('Tool is not exposed by BB');
   }
 }
+export type Downloaded={path:string;filename:string;saved:boolean};
+export const selected=(page:unknown,ref:string|null,names:string[]):Reply=>reply(`Selected ${names.length} file(s) on page ${page}`,{page,ref,files:names,uploaded:names.length});
 export type Printed={page:number;bytes:number;outputId:string;part:string};
 /** The script that reads the next part of a printed page. */
 export const outputPart=(context:Context,file:Printed,offset:number):string=>script('output',
@@ -462,7 +467,9 @@ export function runReply(result:unknown):{value:unknown;error:RunError|null;text
 /** The script that lets the next run start in the current work session; see `own` in run-templates.ts. */
 export const resetTo=(context:Context,task:string):string=>script('reset',{profile:context.profile,profileId:context.profileId,task});
 /** `taskIds` replaces the kept tasks; `created` is added to them. With `restart` nothing was done yet. */
-export type Outcome={restart?:string; refused:string|null; reply:Reply; taskIds:string[]|null; created:string|null};
+export type Outcome={restart?:string; refused:string|null; reply:Reply; taskIds:string[]|null; created:string|null;
+  /** About a step that BrowserOS could not confirm. It is already in `reply`. */
+  note?:string|null};
 export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   const {value,error,meta,images}=runReply(result);
   // A task created by a run that failed later still holds its tab.
@@ -481,6 +488,7 @@ export function outcome(tool:string,current:Plan,result:unknown):Outcome {
   if(typeof body.refused==='string')return done(failure(refusals[body.refused] ?? 'The run was not in the assigned profile.'),body.refused);
   const shown=current.render(body,images);
   // An unconfirmed step is not an error for the script, but the agent has to know about it.
-  if(current.changes && meta.unknown?.length && !shown.content.some(item=>item.type==='text' && item.text.includes(maybeDone.trim())))shown.content.push({type:'text',text:`note: BrowserOS could not confirm one of the steps.${maybeDone}`});
-  return done(shown,null,Array.isArray(body.taskIds) ? body.taskIds.map(String) : null);
+  const note=current.changes && meta.unknown?.length && !shown.content.some(item=>item.type==='text' && item.text.includes(maybeDone.trim())) ? `note: BrowserOS could not confirm one of the steps.${maybeDone}` : null;
+  if(note)shown.content.push({type:'text',text:note});
+  return {...done(shown,null,Array.isArray(body.taskIds) ? body.taskIds.map(String) : null),note};
 }

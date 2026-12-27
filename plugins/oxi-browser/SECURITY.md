@@ -35,7 +35,23 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
 - **History and PDF:** `history` returns visits of the assigned profile, including
   those of the user, as untrusted page text. `pdf` prints only tabs of the thread.
   Its files are readable only by the account that runs the plugin on the browser
-  host. The plugin deletes its own PDF files after seven days, when it saves the next one.
+  host.
+- **Files for websites:** `upload` takes files only from the folder
+  `browser-files` in the storage of the thread, and copies that `download` or
+  `pdf` returned in the same thread. The file is read once, on the machine of
+  the thread, without following links. On Linux the system confirms the place of
+  the opened file; on other systems a weaker check compares the folder and the
+  file before and after the reading. With `run`, the browser gets the content,
+  not a path.
+  Hidden, linked and special files, files in folders below `browser-files` and
+  other paths are refused; the reply does not repeat the path. A path of another
+  thread gets the same answer whether the file exists or not.
+- **Copies:** Downloads and PDF files are kept in a private folder per thread,
+  within a fixed space. Copies older than seven days are removed at the first
+  browser call after the plugin starts and whenever it keeps another file;
+  without such calls they stay longer. Cleaning touches only files that the
+  plugin created. Scripts that carry file contents or paths are marked
+  so that BrowserOS keeps them out of its journal.
 - **Page code stays in the page:** The code of `evaluate_in_page` is passed to
   the page as text. It cannot reach the surrounding script or its browser access.
 - **Per-thread session isolation:** Each thread owns an independent MCP session
@@ -63,6 +79,13 @@ neo instance (`http://127.0.0.1:9010/mcp` on the configured enrolled host).
 `evaluate_in_page` executes page-context JavaScript inside the assigned browser
 tab. Web pages and downloaded files remain untrusted; this plugin is not an OS
 sandbox.
+
+The upload folder limits which files a call can name. An agent that can read a
+file elsewhere can also copy it into the folder; use file permissions and the
+approval settings of your agent to control that.
+
+BrowserOS versions with separate tools take uploads as paths. They get the path of
+a private copy, which includes the file name, and may record it in their journal.
 
 The address check covers the address given in a call. It is not a network
 filter; use a firewall or network policy where one is needed.

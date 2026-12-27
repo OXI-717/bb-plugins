@@ -299,11 +299,15 @@ pending.catch(() => {});
 await tab.getByRef(A.ref).click({ timeout: 15000 });
 const file = await pending;
 const path = await file.path();
-return { path, filename: file.suggestedFilename() };
+// The browser's own file may be moved away at any time, so a copy is made at once.
+let saved = true;
+try { await file.saveAs(A.saveTo); } catch { saved = false; }
+return { path, filename: file.suggestedFilename(), saved };
 `,
   upload: guard + own + tab + `
-await tab.getByRef(A.ref).setInputFiles(A.files, { timeout: 15000 });
-return { uploaded: A.files.length };
+const files = A.files.map(file => ({ name: file.name, buffer: Buffer.from(file.data, 'base64') }));
+await tab.getByRef(A.ref).setInputFiles(files, { timeout: 15000 });
+return { uploaded: files.length };
 `,
   pursue: guard + own + tab + `
 const ask = () => neo.pursue({ page: tab, ...A.request });

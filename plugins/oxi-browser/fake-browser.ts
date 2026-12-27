@@ -1,5 +1,6 @@
 // A stand-in for a BrowserOS server that offers only `run`. It really executes the scripts of
 // the plugin, against fake tabs, and records every operation that reaches a tab.
+import { access, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { runInNewContext } from 'node:vm';
 import type { AddressInfo } from 'node:net';
@@ -33,6 +34,12 @@ export class FakeBrowser {
   readonly sessions=new Map<string,string|null>();
   tools=['run']; version='0.0.116';
   pdf=Buffer.from('%PDF-1.4 small');
+  /** The next download. `saves: false` is a browser that cannot write the copy. */
+  download={name:'file.txt',data:Buffer.from('downloaded'),saves:true};
+  /** The largest request, as in BrowserOS, and the size of the last one. */
+  requestLimit=4*1024*1024; requestSize=0;
+  /** What the last file input holds. */
+  selected:{name:string;data:string}[]=[];
   readonly outputs=new Map<string,{session:string;data:Buffer}>();
   history:Record<string,object[]>={};
   /** Confirms a selection without applying it. */
@@ -75,7 +82,12 @@ export class FakeBrowser {
         hover:act('hover'),focus:act('focus'),check:act('check'),uncheck:act('uncheck'),
         selectOption:async(value:string)=>{known();touch(`select ${ref}`);tab.values[ref]=value;},
         dragTo:async(target:{ref:string})=>{known();touch(`drag ${ref} to ${target.ref}`);},
-        setInputFiles:async(files:string[])=>{known();touch(`files ${ref} ${files.length}`);},
+        setInputFiles:async(files:({name:string;buffer:Buffer}|string)[])=>{
+          known();
+          // Paths are limited to a folder of the browser; contents are not.
+          if(files.some(file=>typeof file==='string'))throw new NeoError('invalid_input','locator.setInputFiles: file path is outside files.readDirs');
+          touch(`files ${ref} ${files.length}`);this.selected=(files as {name:string;buffer:Buffer}[]).map(file=>({name:file.name,data:file.buffer.toString()}));
+        },
       };
     };
     const move=(step:number)=>async()=>{touch('history');const at=tab.at+step;if(at<0||at>=tab.history.length)return null;tab.at=at;return go(tab.history[at]!);};
@@ -93,7 +105,8 @@ export class FakeBrowser {
       keyboard:{type:async(text:string)=>{touch('type');if(text.includes('reject'))throw new NeoError('type_failed',`Cannot type "${text}"`,'unknown');},press:async(key:string)=>touch('press '+key)},
       waitForLoadState:async()=>{},screenshot:async()=>{touch('screenshot');return png;},
       pdf:async(options:object)=>{touch('pdf '+JSON.stringify(options));return this.pdf;},
-      waitForEvent:async()=>({path:async()=>'/downloads/file.txt',suggestedFilename:()=>'file.txt'}),
+      waitForEvent:async()=>({path:async()=>'/downloads/'+this.download.name,suggestedFilename:()=>this.download.name,
+        saveAs:async(path:string)=>{if(!this.download.saves)throw new NeoError('invalid_input','cannot save the download');await access(path.slice(0,path.lastIndexOf('/')));await writeFile(path,this.download.data);}}),
       // The page has its own world: only what a page has, and no `neo`.
       evaluate:async(source:string)=>{touch('evaluate');return await runInNewContext(source,{document:{title:tab.name},setTimeout});},
       close:async()=>{touch('close');this.close(tab);},
@@ -182,7 +195,9 @@ export class FakeBrowser {
 
   async start():Promise<string> {
     this.server=createServer(async(request,response)=>{
-      let text='';for await(const part of request)text+=part;
+      const parts:Buffer[]=[];for await(const part of request)parts.push(part);
+      const text=Buffer.concat(parts).toString(); this.requestSize=Buffer.byteLength(text);
+      if(this.requestSize>this.requestLimit){response.writeHead(413);return response.end();}
       const body=JSON.parse(text) as {id?:number;method:string;params?:{name?:string;arguments?:{code:string;timeout:number}}};
       const session=request.headers['mcp-session-id'] as string|undefined;
       this.methods.push(body.method);

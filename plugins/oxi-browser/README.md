@@ -80,9 +80,30 @@ With the script tool, a few things work differently:
 - A thread can use only the tabs it opened, including popups from them. The tab list still shows the other tabs of the profile, marked `user` or `other-agent`.
 - BrowserOS closes a dialog before the next call could answer it. A confirmation is dismissed and reported. To accept it, call `act` with `dialog_accept`, then repeat the action that opens the dialog.
 - Numbers on an annotated screenshot are labels. The reply lists the centre of each one for `click_at`.
-- `pdf` prints only the thread's own tabs. The file, up to 16 MiB, is saved in the plugin's data folder on the browser host and removed after seven days.
+- `pdf` prints only the thread's own tabs, up to 16 MiB.
 - `history` lists visits of the assigned profile, up to 1000. A long list is cut, and the reply says so.
 - `upload` needs the reference of the file input.
+
+### Files for websites
+
+`project_browser_upload` selects files from two places:
+
+- **The folder `browser-files` in the storage of the thread.** The agent copies a file directly there, not into a folder below it, and passes its name:
+
+  ```sh
+  mkdir -p "$BB_THREAD_STORAGE/browser-files"
+  cp report.pdf "$BB_THREAD_STORAGE/browser-files/"
+  bb project-browser call upload '{"page":1,"ref":"e5","file":"report.pdf"}'
+  ```
+
+  The steps are the same on the browser host and on any other machine. The plugin reads the file on the machine of the thread and passes its content on.
+- **Files that `download` and `pdf` returned in the same thread.** Pass the returned path. If the plugin could not keep a copy of a download, the reply says so.
+
+Any other path is refused, and so are hidden files, links, folders and special files. The files of one call may have up to 3 MB (3,000,000 bytes) together, and up to 20 files are accepted. If one file is refused, none is selected. The website gets the original file name without a path.
+
+The plugin keeps downloads and PDF files in its data folder on the browser host, up to 64 MiB per thread and 512 MiB in total. Copies older than seven days are removed at the first browser call after the plugin starts and whenever it keeps another file; without such calls they stay longer. When space is needed, the oldest copies go first. With the separate tools, the browser gets the path of a copy and reads the file only when the website sends it, so copies for uploads are kept there too. They are the last to go, and not within the first hour. If there is no space for a new one, `upload` is refused before anything is selected. The browser also keeps its own file of a download, which the plugin does not remove. With the separate tools on macOS, the system may ask whether BB may access the Downloads folder.
+
+A thread without a storage folder, or on a machine that does not answer, can upload only its own downloads and PDF files. The other browser tools are not affected.
 
 ### Session isolation and tabs
 

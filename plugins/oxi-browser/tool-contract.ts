@@ -1,5 +1,6 @@
 // OXI-authored declarations of protocol inputs. No vendor prose/output schemas.
 import { z } from 'zod';
+import { keepDays, uploadFolder, uploadSize } from './files.ts';
 
 export const pursueArguments = z.strictObject({
   page: z.number().int().nonnegative().describe('Owned page ID from tabs.'),
@@ -52,9 +53,9 @@ export const browserTools = [
     x:number('Viewport x.'),y:number('Viewport y.'),startX:number('Drag start x.'),startY:number('Drag start y.'),endX:number('Drag end x.'),endY:number('Drag end y.'),
     diff:{anyOf:[choice(['none','summary','full'],'Diff detail.'),{type:'number'},{type:'null'}],description:'Diff mode or character limit.'}
   },['page','kind']),
-  tool('download','Download through an element reference.',{page,ref:field('string','Download element reference.',false)},['page','ref']),
-  tool('upload','Select browser-host files; omit ref to finish an open chooser.',{
-    page,ref,file:text('One file path.'),files:{type:['array','null'],items:{type:'string'},description:'File paths; empty array clears selection.'}
+  tool('download',`Download through an element reference. Returns the path of a copy on the browser host, kept for about ${keepDays} days; upload accepts it in the same thread.`,{page,ref:field('string','Download element reference.',false)},['page','ref']),
+  tool('upload',`Select files for a file input. Copy each file directly into $BB_THREAD_STORAGE/${uploadFolder} on the machine of this thread and pass its name, or pass a path that download or pdf returned in this thread. Other paths are refused. Up to ${uploadSize} per call; all files are selected or none.`,{
+    page,ref,file:text(`Name of one file in ${uploadFolder}, or a path from download or pdf.`),files:{type:['array','null'],items:{type:'string'},description:'Several files, named in the same way; an empty array clears the selection.'}
   }),
   tool('read','Extract page content in a selected format.',{
     page,format:choice(['markdown','text','links','console'],'Content representation.'),selector:text('Restrict to a CSS subtree.'),
@@ -67,7 +68,7 @@ export const browserTools = [
     page,format:choice(['jpeg','png','webp'],'Image encoding.'),quality:field('integer','Compression quality.'),annotate:flag('Overlay element references.'),fullPage:flag('Capture the whole page.'),
     scale:choice(['css','device'],'Image pixel scale.'),size:{type:['object','null'],description:'Viewport size cap.',properties:{width:{...field('integer','Maximum width.'),minimum:1,maximum:4096},height:{...field('integer','Maximum height.'),minimum:1,maximum:4096}}}
   }),
-  tool('pdf','Save a page PDF on the browser host.',{
+  tool('pdf',`Save a page PDF on the browser host. upload accepts the returned path in the same thread; the file is kept for about ${keepDays} days.`,{
     page,background:flag('Compatibility alias for printBackground.'),printBackground:flag('Print page backgrounds.'),landscape:flag('Use landscape orientation.'),preferCSSPageSize:field('boolean','Use the page CSS size.',false)
   }),
   tool('wait','Wait for text or a selector; time is a fixed pause.',{
