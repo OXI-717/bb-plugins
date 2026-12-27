@@ -1,8 +1,8 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { FakeBrowser } from './fake-browser.ts';
 import live from './live-replies.fixture.json' with { type: 'json' };
 import { allowedTools } from './policy.ts';
@@ -22,6 +22,7 @@ async function setup(t:TestContext) {
     open:async(url='https://example.com/')=>(await call('tabs',{action:'new',url})).structuredContent.page as number,
     expire:()=>browser.sessions.clear()};
 }
+const copies=async(dir:string)=>(await readdir(join(dir,'files'),{recursive:true,withFileTypes:true}).catch(()=>[])).filter(item=>item.isFile());
 const all=(answer:Answer)=>answer.content.map(item=>item.text ?? '').join('\n');
 const act=(page:number,kind:string,more:object={})=>['act',{page,kind,...more}] as const;
 
@@ -108,7 +109,7 @@ test('arguments stay data in every script', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open(), group=browser.addGroup([page]);
   const attacks=['"); neo.closeWindow(1); ("','\\"); neo.closeWindow(1); //','`${neo.closeWindow(1)}`',"'); neo.closeWindow(1); ('",'\n;neo.closeWindow(1);\n','\u2028neo.closeWindow(1)\u2029','*/ neo.closeWindow(1); /*','</script>','__proto__','$&$1'];
-  const calls:((text:string)=>readonly [string,Record<string,unknown>])[]=[
+  const calls:((text:string)=>readonly [string,Record<string,unknown>,object?])[]=[
     text=>['tabs',{action:'new',url:'https://example.com/?'+text}],text=>['tabs',{action:'new',groupId:text}],text=>['navigate',{page,url:'https://example.com/#'+text}],
     text=>['tab_groups',{action:'create',pages:[page],title:text}],text=>['tab_groups',{action:'update',groupId:group,title:text}],
     text=>['tab_groups',{action:'update',groupId:text,title:'x'}],text=>['tab_groups',{action:'close',groupId:text}],text=>['tab_groups',{action:'create',pages:[page],groupId:text}],
@@ -116,12 +117,12 @@ test('arguments stay data in every script', async (t) => {
     text=>act(page,'press',{key:text}),text=>act(page,'select',{ref:'e1',value:text}),text=>act(page,'drag',{ref:'e1',targetRef:text}),text=>act(page,'type_at',{x:1,y:1,text}),
     text=>['read',{page,format:'text',selector:text}],text=>['read',{page,selector:text}],text=>['grep',{page,pattern:text}],
     text=>['wait',{page,for:'text',value:text,timeout:0}],text=>['wait',{page,for:'selector',value:text,timeout:0}],
-    text=>['download',{page,ref:text}],text=>['upload',{page,ref:'e1',files:[text]}],text=>['pursue',{page,goal:text,values:{name:text},destinations:[{label:text,url:'https://example.com/?'+text}]}],
+    text=>['download',{page,ref:text}],text=>['upload',{page,ref:text}],text=>['upload',{page,ref:'e1'},{files:[{name:text,data:''}]}],text=>['pursue',{page,goal:text,values:{name:text},destinations:[{label:text,url:'https://example.com/?'+text}]}],
   ];
   const constant=Object.values(templates) as string[];
   await Promise.all(calls.map(async(make,index)=>{
     for(const text of attacks) {
-      const [tool,args]=make(text); await call(tool,args,{threadId:'thread-'+index}).catch(()=>{});
+      const [tool,args,more={files:[]}]=make(text); await call(tool,args,{threadId:'thread-'+index,...more}).catch(()=>{});
     }
   }));
   assert.ok(browser.runs.length>=calls.length*attacks.length);
@@ -180,7 +181,7 @@ test('only tabs of this thread can be read, changed or closed', async (t) => {
   for(const id of [user.tabId,agent.tabId,1])for(const [tool,args] of [['tabs',{action:'close',page:id}],['navigate',{page:id,url:'https://example.com'}],['snapshot',{page:id}],['diff',{page:id}],['read',{page:id}],['grep',{page:id,pattern:'x'}],
     ['screenshot',{page:id}],['wait',{page:id,for:'time',value:0}],['evaluate_in_page',{page:id,code:'return 1'}],['act',{page:id,kind:'click',ref:'e1'}],['download',{page:id,ref:'e1'}],['upload',{page:id,ref:'e1',files:[]}],
     ['pursue',{page:id,goal:'x'}],['tab_groups',{action:'create',pages:[page,id]}],['tab_groups',{action:'ungroup',pages:[id]}]] as const) {
-    const answer=await call(tool,args as Record<string,unknown>);
+    const answer=await call(tool,args as Record<string,unknown>,{files:[]});
     assert.equal(answer.isError,true,tool); assert.match(all(answer),/of this thread/,tool);
   }
   assert.deepEqual(browser.touched,[]);
@@ -548,30 +549,17 @@ test('history comes from the bound profile, as page text', async (t) => {
 });
 
 test('a page of the thread is saved as a private PDF file', async (t) => {
-  const {browser,dir,call,files,open}=await setup(t);
+  const {browser,dir,call,open}=await setup(t);
   const page=await open(), user=browser.addTab('https://user.example/');
   browser.pdf=Buffer.concat([Buffer.from('%PDF-1.7\n'),Buffer.alloc(300_000,'\u00e9 text')]); browser.runs.length=0; browser.touched.length=0;
   const answer=await call('pdf',{page,landscape:true,background:false}), {path,bytes}=answer.structuredContent;
   assert.match(all(answer),/^Saved page 1000 as PDF \(300009 bytes\) on the browser host, to: /);
   assert.deepEqual(await readFile(path),browser.pdf); assert.equal(bytes,browser.pdf.length);
-  assert.equal((await stat(path)).mode & 0o777,0o600); assert.equal((await stat(join(dir,'pdf'))).mode & 0o777,0o700);
+  assert.equal(basename(path),'page-1000.pdf'); assert.ok(path.startsWith(join(dir,'files')));
+  assert.equal((await stat(path)).mode & 0o777,0o600); assert.equal((await stat(dirname(path))).mode & 0o777,0o700);
   // One run prints the page; each of the next brings two parts.
   assert.equal(browser.runs.length,1+3);
   assert.deepEqual(browser.touched.filter(item=>item.startsWith('pdf')),[`pdf {"landscape":true,"printBackground":false,"preferCSSPageSize":false} @${page}`]);
-  // Only its own old files are removed.
-  const old=new Date(Date.now()-8*86_400_000), notes=join(dir,'pdf','notes.txt');
-  await writeFile(notes,''); for(const file of [path,notes])await utimes(file,old,old);
-  browser.pdf=Buffer.from('%PDF-1.4 small');
-  const second=await call('pdf',{page});
-  assert.deepEqual((await files('pdf')).sort(),['notes.txt',basename(second.structuredContent.path)]);
-  // Threads share the folder, and cleaning it never costs a new file.
-  const name=(id:number)=>join(dir,'pdf',`page-${id}-${'0'.repeat(36)}.pdf`);
-  await mkdir(name(1)); await utimes(name(1),old,old);
-  for(let id=2;id<40;id++){await writeFile(name(id),''); await utimes(name(id),old,old);}
-  const threads=['a','b','c'], own=await Promise.all(threads.map(async threadId=>(await call('tabs',{action:'new',url:'https://example.com/'},{threadId})).structuredContent.page));
-  const saved=await Promise.all(threads.map((threadId,index)=>call('pdf',{page:own[index]},{threadId})));
-  const kept=saved.map(item=>basename(item.structuredContent.path));
-  assert.deepEqual((await files('pdf')).sort(),['notes.txt',basename(second.structuredContent.path),basename(name(1)),...kept].sort());
   // A foreign tab, a huge document and a broken copy leave no file.
   assert.match(all(await call('pdf',{page:user.tabId})),/of this thread/);
   browser.pdf=Buffer.concat([Buffer.from('%PDF-'),Buffer.alloc(16*1024*1024)]);
@@ -581,7 +569,7 @@ test('a page of the thread is saved as a private PDF file', async (t) => {
     browser.intercept={contains:'neo.readOutput(',reply:{content:[{type:'text',text:JSON.stringify(value)}]}};
     assert.match(all(await call('pdf',{page})),/could not be copied/);
   }
-  assert.equal((await files('pdf')).length,6);
+  assert.equal((await copies(dir)).length,1);
   // The script that reads the parts is not a tool.
   await assert.rejects(call('output',{outputId:'o1',part:'bytes.pdf',offset:0}),/not exposed/);
 });
@@ -589,7 +577,7 @@ test('a page of the thread is saved as a private PDF file', async (t) => {
 test('tools without a replacement answer clearly, and run stays closed to agents', async (t) => {
   const {browser,call,open}=await setup(t);
   const page=await open(); browser.runs.length=0;
-  assert.match(all(await call('upload',{page,files:['/tmp/a']})),/pass the ref of the file input/);
+  assert.match(all(await call('upload',{page},{files:[{name:'a',data:''}]})),/pass the ref of the file input/);
   assert.equal(browser.runs.length,0);
   assert.match(all(await call('pursue',{page,goal:'Open results'})),/"outcome": "completed"/);
   assert.equal(allowedTools.has('run'),false);
@@ -621,7 +609,7 @@ test('replies recorded from BrowserOS 0.0.116 are understood', () => {
     'act fill failed: element_detached: locator.fill: e99999 is not on the page any more; take a new snapshot. The first 1 field(s) are already filled.');
   assert.match(show('act-select-bad','act',{page,kind:'select',ref:'e22',value:'Purple'}).text,/^act select failed: not_actionable: locator\.selectOption: Timeout 15000ms exceeded\. It may have been performed: [^:]*$/);
   assert.match(show('act-alert','act',{page,kind:'click',ref:'e28'}).text,/A alert dialog opened and was accepted\./);
-  assert.match(show('upload-missing','upload',{page,ref:'e26',files:['/x']}).text,/^upload failed: invalid_input: .*outside files\.readDirs/);
+  assert.match(show('upload-missing','upload',{page,ref:'e26'}).text,/^upload failed: invalid_input: .*outside files\.readDirs/);
   assert.match(show('read-bad-selector','read',{page,selector:'h1['}).text,/^read failed: host_error: The browser could not confirm/);
   assert.match(show('nav-404','navigate',{page,url:'https://example.com/none'}).text,/\(HTTP 404\)/);
   assert.deepEqual(show('nav-forward-none','navigate',{page,action:'forward'}).data,{page,navigated:false});
