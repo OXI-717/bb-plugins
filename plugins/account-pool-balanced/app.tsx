@@ -1714,6 +1714,8 @@ function AccountPoolSettings() {
   const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
     check={leaseId => void checkNativeStopped(leaseId)}
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
+  const chatsChanged = JSON.stringify([nativeAccounts?.selectionRevision, nativeAccounts?.accounts.map(({ admission, summary }) =>
+    [admission?.state, summary?.drainAllProjects, summary?.closedChats])]);
   /** What stands in the common blocks of the card where the official Google client needs a control of its own. */
   const cardParts = (account: PoolAccount): AccountCardParts => account.native ? nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
@@ -1739,6 +1741,7 @@ function AccountPoolSettings() {
       load: accountId => rpc.call("native.accountChats", { accountId }),
       move: input => rpc.call("native.moveThread", input),
     },
+    chatsChanged,
   }) : {};
   const dragged = ({ id }: { id: string | number }) => accounts.filter(account => account.id === id).map(accountFullName).join();
   /** What a screen reader says while an account is moved. */
