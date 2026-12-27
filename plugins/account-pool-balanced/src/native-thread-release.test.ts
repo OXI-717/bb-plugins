@@ -18,6 +18,8 @@ async function chat(){
   let status='idle',kept:Launch|undefined,stopFails=false;
   const stops:string[]=[];
   const thread=()=>makeThreadResponse({id:scope.threadId,providerId:'acp-agy',projectId:scope.projectId,status:status as 'idle'});
+  // The repeat of refused turns has tests of its own.
+  sdk.stub('threads.list',(async()=>[]) as never);
   let statusDelay=0,statusReads=0;
   sdk.stub('threads.get',(async(input:{include?:string})=>{
     // Only the unloading asks for the status alone.
@@ -38,8 +40,8 @@ async function chat(){
     await new Promise(resolve=>setTimeout(resolve,20));
   };
   const dispatch=()=>registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({
-    thread:{id:scope.threadId,status:status as 'idle'},requestedExecution:{providerId:'acp-agy'},attempt:'start-turn'}));
-  /** One message of the owner. It answers with the account that took it, or with the refusal. */
+    thread:{id:scope.threadId,status:status as 'idle'},project:{id:scope.projectId},host:{id:scope.hostId},requestedExecution:{providerId:'acp-agy'},attempt:'start-turn'}));
+  /** One message of the owner; without `hooked` as "Send now" sends it. It answers with the account that took it, or with the refusal. */
   const message=async({hooked=true,finish=true}={})=>{
     if(hooked)expect(await dispatch()).toEqual({action:'proceed'});
     const env=await behavior.resolveProviderEnv('acp-agy',scope),value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
@@ -61,7 +63,7 @@ describe('a chat whose account has changed',()=>{
     const f=await chat();
     expect(await f.message()).toBe(EXECUTOR.id);
     await f.configure({...EXECUTOR,enabled:false});
-    expect(await f.message()).toBe('native-chat-account-unavailable');
+    expect(await f.message({hooked:false})).toBe('native-chat-account-unavailable');
     // Nothing to change yet: its account is still this one.
     expect(f.stops).toEqual([]);
     await f.move(OTHER.accountId,EXECUTOR.accountId);
@@ -75,7 +77,7 @@ describe('a chat whose account has changed',()=>{
     await f.message();
     await f.move(OTHER.accountId,EXECUTOR.accountId);
     await f.configure({...OTHER,enabled:false});
-    expect(await f.message()).toBe('native-chat-account-unavailable');
+    expect(await f.message({hooked:false})).toBe('native-chat-account-unavailable');
     await f.move(EXECUTOR.accountId,OTHER.accountId);
     expect(await f.message()).toBe(EXECUTOR.id);
   });
@@ -93,7 +95,7 @@ describe('a chat whose account has changed',()=>{
     const f=await chat();
     await f.message();
     await f.configure({...EXECUTOR,enabled:false});
-    await f.message();
+    await f.message({hooked:false});
     f.failStops(true);
     // The move itself is done; the stop is repeated later.
     expect(await f.move(OTHER.accountId,EXECUTOR.accountId)).toMatchObject({currentAccountId:OTHER.accountId});
@@ -118,7 +120,7 @@ describe('a chat whose account has changed',()=>{
     const f=await chat();
     await f.message();
     await f.configure({...EXECUTOR,enabled:false});
-    await f.message();
+    await f.message({hooked:false});
     expect((await f.pool.runCli(['native','remove',EXECUTOR.accountId,'--confirmed'])).exitCode).toBe(0);
     expect(await f.message()).toBe('native-executor-denied');
     await vi.waitFor(()=>expect(f.stops).toHaveLength(1));

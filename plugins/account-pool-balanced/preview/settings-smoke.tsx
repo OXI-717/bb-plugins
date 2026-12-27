@@ -39,6 +39,7 @@ if (scenario.startsWith("__canary_")) {
   // What the page gets when something between it and BB answers instead of BB.
   const gateway = (method: string) => Object.assign(new Error(`rpc "${method}" failed (HTTP 502)`), {code: "handler_error", status: 502});
   let subscription = data["status.get"].remoteSubscription;
+  const movedChats = new Set<string>();
   let reservedSlots: number | undefined;
   let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
@@ -68,6 +69,8 @@ if (scenario.startsWith("__canary_")) {
       "native.egress": () => bound?.ref ? {...data["native.egress"], ref: bound.ref, port: 18460, listening: true} : data["native.egress"],
       "native.priorityReserve": () => data["native.priorityReserve"],
       "native.priorityThreads": () => data["native.priorityThreads"],
+      "native.accountChats": () => ({chats: data["native.accountChats"].chats.filter(chat => !movedChats.has(chat.id))}),
+      "native.moveThread": input => { movedChats.add((input as {threadId: string}).threadId); return data["native.moveThread"]; },
       "native.updatePriorityReserve": () => {
         const result = data["native.updatePriorityReserve"];
         if (result.state === "saved") reservedSlots = result.reserve.reservedSlots;

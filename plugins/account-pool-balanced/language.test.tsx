@@ -315,8 +315,14 @@ describe('every migrated component in RU and EN', () => {
         launchAddress: async () => ({supported: true, ref: {id: 'exit-1', version: 1}, port: 9123, listening: false, lastConnectedAt: null}),
         exitSaves: 0,
         reserve: reserveAccess,
+        chats: {
+          load: async () => ({chats: [{id: 'thr_1', accountId: 'nat-1', title: 'Chat', project: 'Project Alpha', state: 'failed', queued: 2, closed: true,
+            choices: [{accountId: 'nat-2', label: 'Native Two', role: 'primary', admission: {state: 'open', opensAt: null, closedBy: null}}]}]}),
+          move: async () => null,
+        },
       });
       return <>
+        {parts.waitingChats}
         {parts.capacity}
         <AccountSpecifics provider="Antigravity" open items={parts.specifics ?? []} />
       </>;

@@ -1735,6 +1735,10 @@ function AccountPoolSettings() {
       save: input => rpc.call("native.updatePriorityReserve", input),
       saved: refreshNative,
     },
+    chats: {
+      load: accountId => rpc.call("native.accountChats", { accountId }),
+      move: input => rpc.call("native.moveThread", input),
+    },
   }) : {};
   const dragged = ({ id }: { id: string | number }) => accounts.filter(account => account.id === id).map(accountFullName).join();
   /** What a screen reader says while an account is moved. */
@@ -2900,6 +2904,7 @@ function AccountCard({
         {lent && <SettingsBadge>{a.allProjectsForNow}</SettingsBadge>}
       </div>
       {account.closedChats && <p role="status" className={cn("text-sm", account.closedChats.lasting > 0 ? "text-warning-text" : "text-muted-foreground")}>{closedChatsText(account.closedChats)}</p>}
+      {parts.waitingChats}
       <TeamKeysNotice account={account} threshold={threshold} />
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {Button} from './ui/components/ui/button';
 import type { NativeMoveBlock, NativeMoveThreadInput, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
 import { admissionText } from "./native-account-view";
+import type { Copy } from "./copy";
 import { useCopy } from "./use-copy";
 
 type MoveError = "accountChanged" | "withoutAccount" | NativeMoveBlock | "executorDenied" | "generic";
@@ -13,6 +14,11 @@ function moveErrorCode(cause: unknown): MoveError {
   if (text.includes("native-chat-process-unconfirmed")) return "unconfirmed";
   if (text.includes("native-executor-denied")) return "executorDenied";
   return "generic";
+}
+
+export function moveErrorText(cause: unknown, tm: Copy["nativeThreadMove"]) {
+  const error = moveErrorCode(cause);
+  return error === "launcher" || error === "unconfirmed" ? tm.blocked[error] : tm.errors[error];
 }
 
 /** Only the owner moves a begun chat: the history stays with the old account, so it takes two steps. */
@@ -27,7 +33,7 @@ export function NativeThreadMove({ threadId, phase, choices: { currentAccountId,
   const tm = t.nativeThreadMove;
   const [targetId, setTargetId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<MoveError | null>(null);
+  const [error, setError] = useState<{ cause: unknown } | null>(null);
   const confirmation = useRef<HTMLDivElement>(null);
   // On a phone the confirmation opens below the visible part of the window.
   useEffect(() => { if (targetId !== null) confirmation.current?.scrollIntoView?.({ block: "nearest" }); }, [targetId]);
@@ -41,12 +47,11 @@ export function NativeThreadMove({ threadId, phase, choices: { currentAccountId,
       const result = await move({ threadId, accountId, expectedAccountId: currentAccountId, historyLoss: "accepted" });
       setTargetId(null);
       moved(result);
-    } catch (cause) { setError(moveErrorCode(cause)); }
+    } catch (cause) { setError({ cause }); }
     finally { setPending(false); }
   };
   const whenText = phase === "active" ? tm.when.active : phase === "queued" ? tm.when.queued : tm.when.default;
-  const errorText = error === null ? null
-    : error === "launcher" || error === "unconfirmed" ? tm.blocked[error] : tm.errors[error];
+  const errorText = error && moveErrorText(error.cause, tm);
   return <section aria-label={tm.sectionAria} className="min-w-0 space-y-2 text-sm">
     <p>{tm.heading}</p>
     <div className="max-h-[35dvh] space-y-1 overflow-y-auto" role="group" aria-label={tm.groupAria}>

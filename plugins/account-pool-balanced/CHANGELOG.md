@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+**Switching off an Antigravity account no longer breaks its chats.** A chat that has begun stays with its account. When that account was off or closed to the project of the chat, the next message failed with a 403 and the turn was lost. Now the message waits in the queue of BB with the reason, and goes out by itself when the account is on again or the chat has been moved. Pooler still never moves a chat on its own.
+
+- A turn that has already failed for this reason is repeated once, before the messages that wait behind it. After this update Pooler looks for such turns of the last 24 hours whose account is available again.
+- The card of the account shows how many chats wait, with their names and state. One of them or all can be moved to another account after a warning that the agent forgets the conversation. A chat that cannot be moved now shows why.
+- `bb pool account disable` prints the chats that are left waiting. `bb pool account chats [<id>] --json` gives them to scripts.
+- Automated clients with a key of their own do not wait: they get the refusal as before. Other providers do not tie a chat to an account, and nothing changes for them.
+
+See [chats of a closed account](docs/native-agy.md#chats-of-a-closed-account).
+
+Also:
+
 - **Codex through an external pool stops when the client leaves.** The pool that serves this BB is told at once and does not go on with the answer.
 - **`bb pool maintenance status --json` shows the pause without the UUID of its owner.** That UUID ends the pause; only the commands that name it get it back. `status --owner <uuid> --json` adds `owned`: whether this owner holds the pause. The journal does not show the UUID either.
 

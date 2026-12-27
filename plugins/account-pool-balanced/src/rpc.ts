@@ -57,6 +57,7 @@ import {
 } from "./contracts.js";
 import type { PoolOperations } from "./operations.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
+import {nativeAccountChatsInputSchema,nativeAccountChatsSchema,type NativeAccountChats} from "./native-chats-wire.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
 import { PINNED_SUBSCRIPTION, type RemoteSubscriptionClient } from "./remote-subscription.js";
@@ -124,6 +125,7 @@ export const accountPoolRpcContract = defineRpcContract({
   "native.updateCallers": {input: nativeCallersUpdateInputSchema, output: nativeCallersUpdateResultSchema},
   "native.priorityReserve": {input: nativePriorityReserveInputSchema, output: nativePriorityReserveSchema.nullable()},
   "native.priorityThreads": {input: nativePriorityReserveInputSchema, output: nativePriorityThreadsSchema.nullable()},
+  "native.accountChats": {input: nativeAccountChatsInputSchema, output: nativeAccountChatsSchema.nullable()},
   "native.updatePriorityReserve": {input: nativePriorityReserveUpdateInputSchema, output: nativePriorityReserveUpdateResultSchema},
   "native.addAccount": {input: nativeAddAccountInputSchema, output: nativeAddAccountResultSchema},
   "native.egress": {input: nativeEgressInputSchema, output: nativeEgressViewSchema.nullable()},
@@ -298,7 +300,7 @@ export const RPC_JOURNAL_METHODS: Record<
 > = {
   "codexResets.status": "read", "maintenance.status": "read", "native.probe": "read", "native.accounts": "read",
   "native.checkStopped": "read", "native.leaseDetail": "read", "native.executorCallers": "read",
-  "native.priorityReserve": "read", "native.priorityThreads": "read", "native.egress": "read",
+  "native.priorityReserve": "read", "native.priorityThreads": "read", "native.accountChats": "read", "native.egress": "read",
   "egress.status": "read", "browser.open": "read", "thread.accountChoices": "read", "thread.account": "read",
   "account.list": "read", "projects.list": "read", "account.refreshUsage": "read", "vpnPolicy.get": "read",
   "config.get": "read", "status.get": "read", "status.routedThreads": "read", "remoteSubscription.refresh": "read",
@@ -397,6 +399,7 @@ export interface NativeOwnerActions {
   updateCallers(input:NativeCallersUpdateInput):Promise<NativeCallersUpdateResult>;
   priorityReserve(accountId:string):Promise<NativePriorityReserve|null>;
   priorityThreads(accountId:string):Promise<NativePriorityThreads|null>;
+  accountChats(accountId:string):Promise<NativeAccountChats|null>;
   updatePriorityReserve(input:NativePriorityReserveUpdateInput):Promise<NativePriorityReserveUpdateResult>;
   addAccount(label:string):Promise<NativeAddAccountResult>;
   egress(accountId:string):Promise<NativeEgressView|null>;
@@ -449,6 +452,7 @@ export function createRpcHandlers(
     "native.updateCallers": input => owner().updateCallers(input),
     "native.priorityReserve": ({accountId}) => owner().priorityReserve(accountId),
     "native.priorityThreads": ({accountId}) => owner().priorityThreads(accountId),
+    "native.accountChats": ({accountId}) => owner().accountChats(accountId),
     "native.updatePriorityReserve": input => owner().updatePriorityReserve(input),
     "native.addAccount": ({label}) => owner().addAccount(label),
     "native.egress": ({accountId}) => owner().egress(accountId),

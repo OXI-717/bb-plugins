@@ -43,7 +43,7 @@ POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'narrow-header.ts
            'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts',
            'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
-           'src/native-management-wire.ts', 'src/native-probe-wire.ts',
+           'src/native-management-wire.ts', 'src/native-chats-wire.ts', 'src/native-probe-wire.ts',
            'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
            'src/agy-wire.ts', 'src/progressive-cap.ts'}
 CATALOG_UI = {'copy.ts', 'use-copy.ts', 'ui-language.ts', 'src/catalog-types.ts', 'src/audit-types.ts'}
