@@ -371,6 +371,7 @@ export async function checks(page, {name, expect}, check) {
     await question.getByRole('button', {name: 'Только выключить', exact: true}).click();
     await visible(row.getByText('Выключен', {exact: true}));
     check(await question.count() === 0, 'the question stays after its answer');
+    await visible(row.getByText('Чатов ждут: 4', {exact: true}));
     // On a phone BB keeps a closed menu inert below the screen. The runner would measure it as a part of the page.
     await page.evaluate(() => document.querySelectorAll('[data-persistent-drawer-content][inert]').forEach(menu => menu.remove()));
     await row.click();
@@ -383,6 +384,8 @@ export async function checks(page, {name, expect}, check) {
     await waiting.getByRole('checkbox', {name: 'Повторить сорвавшийся ход', exact: true}).uncheck();
     await waiting.getByRole('button', {name: 'Перенести чаты (3)', exact: true}).click();
     await visible(waiting.getByText('Чатов ждут: 1.', {exact: true}));
+    await card.getByRole('button', {name: 'Свернуть', exact: true}).click();
+    await visible(row.getByText('Чатов ждут: 1', {exact: true}));
     return;
   }
   if (name === 'priority-threads') {

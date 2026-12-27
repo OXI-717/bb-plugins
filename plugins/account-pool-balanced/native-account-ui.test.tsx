@@ -445,6 +445,37 @@ describe("hints", () => {
 });
 
 describe("the chats that wait for a switched off account", () => {
+  it("are counted in the closed row, with one question for all accounts, and not twice when the card is open", async () => {
+    let waiting: Record<string, number> = { example: 3 };
+    const chat = { accountId: "example", project: null, state: "idle", queued: 1, closed: true,
+      choices: [{ accountId: "second", label: "second@example.com", role: "primary", admission: { state: "open", opensAt: null, closedBy: null } }] };
+    const { slot, row } = open([googleAccount({ executors: [{ id: "preview", enabled: false, autopilotAllowed: false }] }),
+      googleAccount({ accountId: "second", label: "second@example.com" })], {
+      "native.waitingChats": () => ({ waiting }),
+      "native.accountChats": () => ({ chats: Object.values(waiting).flatMap(count => Array.from({ length: count }, (_, id) => ({ ...chat, id: String(id), title: `Чат ${id}` }))) }),
+      "native.moveThread": () => { waiting = { example: 1 }; return { currentAccountId: "second", accounts: [] }; },
+    });
+    expect(await slot.findByText("Чатов ждут: 3")).toBeTruthy();
+    expect(slot.getAllByText(/^Чатов ждут/)).toHaveLength(1);
+    expect(slot.rpcCalls.filter(call => call.method === "native.waitingChats")).toHaveLength(1);
+    expect(slot.rpcCalls.filter(call => call.method === "native.accountChats")).toEqual([]);
+    fireEvent.click(await row());
+    await slot.findByText("Чатов ждут: 3.");
+    expect(slot.queryByText("Чатов ждут: 3")).toBeNull();
+    fireEvent.click(slot.getByRole("button", { name: "Перенести все (3)" }));
+    fireEvent.click(slot.getByRole("button", { name: "Перенести чаты (3)" }));
+    await slot.findByText("Чатов ждут: 1.");
+    fireEvent.click(slot.getByRole("button", { name: "Свернуть" }));
+    expect(await slot.findByText("Чатов ждут: 1")).toBeTruthy();
+  });
+  it("leave the row as it is when BB does not name them", async () => {
+    const { slot, row } = open([googleAccount({ executors: [{ id: "preview", enabled: false, autopilotAllowed: false }] })],
+      { "native.waitingChats": () => { throw Error("BB does not answer"); } });
+    await row();
+    await waitFor(() => expect(slot.rpcCalls.some(call => call.method === "native.waitingChats")).toBe(true));
+    expect(slot.queryByText(/^Чатов ждут/)).toBeNull();
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
   it("can go to another account as soon as that one is switched on", async () => {
     let on = false;
     const second = () => googleAccount({ accountId: "second", label: "second@example.com", executors: [{ id: "second", enabled: on, autopilotAllowed: false }] });

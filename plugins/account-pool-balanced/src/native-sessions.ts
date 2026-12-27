@@ -562,6 +562,15 @@ export class NativeSessions {
         closed:this.homeClosed(scope,home),accounts:this.accountsFor(scope,home).filter(account=>account.accountId!==home.accountId)}));
     });
   }
+  /** Those of these chats whose account is closed to them. Asks no host, so it may be read often. */
+  async closedHomes(scopes:readonly NativeThreadScope[]):Promise<Array<{threadId:string;accountId:string}>>{
+    if(!this.state.managed)return [];
+    const homes=await Promise.all(scopes.map(async scope=>({scope,home:await this.threadHome(scope)})));
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      return homes.flatMap(({scope,home})=>home&&this.registered(home.accountId)&&this.homeClosed(scope,home)?[{threadId:scope.threadId,accountId:home.accountId}]:[]);
+    });
+  }
   private threadLeases({hostId,projectId,threadId}:NativeThreadScope){
     return this.state.leases.filter(({kind,state,caller})=>kind==='task'&&state!=='queued'&&
       caller.hostId===hostId&&caller.projectId===projectId&&caller.threadId===threadId);

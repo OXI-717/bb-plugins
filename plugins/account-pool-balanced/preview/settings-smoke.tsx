@@ -75,6 +75,10 @@ if (scenario.startsWith("__canary_")) {
       "native.egress": () => bound?.ref ? {...data["native.egress"], ref: bound.ref, port: 18460, listening: true} : data["native.egress"],
       "native.priorityReserve": () => data["native.priorityReserve"],
       "native.priorityThreads": () => data["native.priorityThreads"],
+      "native.waitingChats": () => {
+        const left = data["native.accountChats"].chats.filter(chat => !movedChats.has(chat.id)).length;
+        return {waiting: switchedOff && left > 0 ? {example: left} : {}};
+      },
       "native.accountChats": () => ({chats: data["native.accountChats"].chats.filter(chat => !movedChats.has(chat.id))
         .map(chat => ({...chat, closed: chat.closed || switchedOff}))}),
       "native.moveThread": input => { movedChats.add((input as {threadId: string}).threadId); return data["native.moveThread"]; },

@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {makeMessageDispatchHookContext,makeQueueEntry,makeThreadResponse,makeTurnFailedEvent} from '@get-bb/plugin-sdk/testing';
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {CLOSED_REASON,REPEAT_REASON,UNSURE_REASON} from './closed-chats.js';
-import type {NativeAccountChats} from './native-chats-wire.js';
+import type {NativeAccountChats,NativeWaitingChats} from './native-chats-wire.js';
 import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
 import {MOVED_CHAT_HINT} from './moved-chat-hint.js';
 import {createAccountPoolPlugin} from './server.js';
@@ -130,6 +130,7 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
       return dispatch(id,message,true);
     },
     list:async(accountId=EXECUTOR.accountId)=>(await pool.client('native.accountChats',{accountId}) as NativeAccountChats).chats,
+    count:async()=>(await pool.client('native.waitingChats',null) as NativeWaitingChats).waiting,
     /** The next stop is refused, before anything has been sent. */
     failStop:()=>{stopFails=1;},
     silence:(value:boolean)=>{silent=value;},
@@ -422,6 +423,21 @@ describe('the chats of one account',()=>{
     await f.move('one');
     await vi.waitFor(async()=>expect((await f.list(OTHER.accountId)).map(chat=>chat.id)).toEqual(['one']));
     expect(await f.pool.client('native.accountChats',{accountId:'unknown'})).toBeNull();
+  });
+  it('are counted for all accounts with one look at BB, as the card lists them',async()=>{
+    const f=await bb();
+    for(const id of ['one','two','three','gone'])await f.send(id,'first');
+    f.chat('gone').archivedAt=1;
+    expect(await f.count()).toEqual({});
+    await f.disable();await f.disable(OTHER.accountId);
+    const {calls}=f.pool.host.harness.sdk,before=calls.length;
+    expect(await f.count()).toEqual({[EXECUTOR.accountId]:3});
+    expect(calls.slice(before).map(call=>call.path)).toEqual(['threads.list']);
+    expect((await f.list()).filter(chat=>chat.closed)).toHaveLength(3);
+    await f.enable(OTHER.accountId);await f.move('one');
+    expect(await f.count()).toEqual({[EXECUTOR.accountId]:2});
+    await f.enable();
+    expect(await f.count()).toEqual({});
   });
   it('are printed when the account is switched off, and can be read as JSON',async()=>{
     const f=await bb();

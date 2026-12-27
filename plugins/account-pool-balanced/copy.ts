@@ -483,6 +483,7 @@ const ru = {
   nativeWaitingChats: {
     sectionAria: 'Чаты, которые ждут этот аккаунт',
     count: (count: number) => `Чатов ждут: ${count}.`,
+    inRow: (count: number) => `Чатов ждут: ${count}`,
     help: 'Память этих чатов хранится на этом аккаунте, а он для них закрыт. Новые сообщения стоят в очереди и уйдут сами, когда вы включите аккаунт или перенесёте чат.',
     failed: 'Не удалось узнать, какие чаты ждут этот аккаунт.',
     target: 'Куда перенести',
@@ -1949,6 +1950,7 @@ const en: Copy = {
   nativeWaitingChats: {
     sectionAria: 'Chats waiting for this account',
     count: count => `Waiting chats: ${count}.`,
+    inRow: count => `Waiting chats: ${count}`,
     help: 'The memory of these chats is on this account, and it is closed to them. New messages stay in the queue and go out by themselves when you enable the account or move the chat.',
     failed: 'Could not find out which chats wait for this account.',
     target: 'Move to',

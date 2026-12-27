@@ -11,6 +11,8 @@ import { useCopy } from "./use-copy";
 export interface NativeChatsAccess {
   load: (accountId: string) => Promise<NativeAccountChats | null>;
   move: (input: NativeMoveThreadInput) => Promise<unknown>;
+  /** Chats have been moved from the card. */
+  moved?: () => void;
 }
 type Choice = NativeAccountChat["choices"][number];
 const choiceFor = (chat: NativeAccountChat, accountId: string | null) => chat.choices.find(choice => choice.accountId === accountId);
@@ -108,7 +110,7 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
   const { target, movable, progress } = moves, moving = progress !== null;
   const selected = asked === null || !target ? [] : movable.filter(chat => asked.includes(chat.id));
   const ask = (ids: string[]) => { moves.setRepeat(true); setAsked(ids); };
-  const move = () => moves.run(selected, async () => { setAsked(null); await refresh(); });
+  const move = () => moves.run(selected, async () => { setAsked(null); access.moved?.(); await refresh(); });
   return <section aria-label={w.sectionAria} className="min-w-0 space-y-3 rounded-md border border-warning/40 p-3 text-sm">
     <StaleNote since={staleSince} />
     <p role="status"><strong>{w.count(chats.length)}</strong> {w.help}</p>

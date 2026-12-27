@@ -678,7 +678,8 @@ turn that is, or the record cannot be made, the chat is not moved. If the move i
 page shows this as one checkbox, **Repeat the failed turn**, in every confirmation of a move, and only if one of the chats has such a
 turn. It is on by default. For several chats the answer holds for all of them.
 
-The card of the account lists the chats that wait, without archived ones, and can move one or all of them. The same list:
+The row of the account shows how many chats wait (`native.waitingChats`, one call for all accounts; the page repeats it every minute).
+The open card lists them, without archived ones, and can move one or all of them. The same list:
 
 ```sh
 bb pool account chats [<account-id>] --json

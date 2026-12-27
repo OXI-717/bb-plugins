@@ -22,7 +22,7 @@ import {guardDecision,serverGuardRead,runGuardProbe,type GuardServerAccess} from
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
 import type {ChatHomes,TurnRecovery} from "./closed-chats.js";
-import {listAccountChats} from "./native-account-chats.js";
+import {countWaitingChats,listAccountChats} from "./native-account-chats.js";
 import {MOVED_CHAT_HINT} from "./moved-chat-hint.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
@@ -401,6 +401,8 @@ export function createAccountPoolPlugin(
     const accountChats=async(accountId?:string)=>nativeSessions.managed()&&await routing.isProviderEnabled('agy')
       ? listAccountChats(bb.sdk,(scopes,id)=>nativeSessions.homeChats(scopes,id),threadId=>routing.isBypassed(threadId),recovery!.repeats,accountId):{chats:[]};
     const nativeOwner:NativeOwnerActions={
+      waitingChats:async()=>nativeSessions.managed()&&await routing.isProviderEnabled('agy')
+        ? countWaitingChats(bb.sdk,scopes=>nativeSessions.closedHomes(scopes),threadId=>routing.isBypassed(threadId)):{waiting:{}},
       accountChats:async accountId=>nativeSessions.hasAccount(accountId)?accountChats(accountId):null,
       leaseDetail:leaseId=>nativeSessions.leaseDetail(leaseId),
       executorCallers:(accountId,executorId)=>nativeSessions.executorCallers(accountId,executorId),

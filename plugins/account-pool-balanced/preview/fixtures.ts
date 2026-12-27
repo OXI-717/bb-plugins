@@ -231,6 +231,7 @@ export function fixture(name: string) {
     "journal.list": rpc["journal.list"].output.parse(journal(name === "english" ? accounts[0]!.id : null)),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
     "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),
+    "native.waitingChats": rpc["native.waitingChats"].output.parse({waiting: {}}),
     "native.accountChats": rpc["native.accountChats"].output.parse({chats: accountChats(name)})!,
     "native.updatePriorityReserve": rpc["native.updatePriorityReserve"].output.parse({
       state: "saved", reserve: reserve(6, [...chosen, ...marked]), added: marked, removed: [],

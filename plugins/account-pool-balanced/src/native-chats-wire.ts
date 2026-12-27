@@ -23,3 +23,6 @@ export type NativeAccountChat=z.infer<typeof nativeAccountChatSchema>;
 /** The latest first. Archived chats are left out. */
 export const nativeAccountChatsSchema=z.object({chats:z.array(nativeAccountChatSchema)}).strict();
 export type NativeAccountChats=z.infer<typeof nativeAccountChatsSchema>;
+/** How many chats wait on each account that is closed to them. An account without such chats is left out. */
+export const nativeWaitingChatsSchema=z.object({waiting:z.record(accountRefSchema,z.number().int().positive())}).strict();
+export type NativeWaitingChats=z.infer<typeof nativeWaitingChatsSchema>;

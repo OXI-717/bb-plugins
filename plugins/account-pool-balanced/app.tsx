@@ -654,6 +654,7 @@ function AccountRow({
   current,
   pending,
   refreshing,
+  waitingChats,
   quotaCheck,
   onAction,
   onOpen,
@@ -667,6 +668,8 @@ function AccountRow({
   current: boolean;
   pending: boolean;
   refreshing: boolean;
+  /** Chats that wait because this account is closed to them. The open card names them. */
+  waitingChats: number;
   /** The last finished check of this account. The closed row says its result, the open card does it by the button. */
   quotaCheck: QuotaCheck | null;
   onAction: (action: AccountAction) => void;
@@ -703,7 +706,8 @@ function AccountRow({
       <AccountListRow
         name={name}
         resetBadge={resetBadge}
-        enabled={account.enabled}
+        // A row that is off is dimmed. Not while chats wait for it: that is what the owner should notice.
+        enabled={account.enabled || waitingChats > 0}
         onOpen={onOpen}
         expanded={expanded}
         controls={expanded ? `pool-account-${account.id}` : undefined}
@@ -745,6 +749,7 @@ function AccountRow({
               <span>{a.used(relative(account.lastUsedAt))}</span>
             )}
             {cap === null ? null : <span>{cap}</span>}
+            {waitingChats > 0 && !expanded && <span className="text-warning-text">{t.nativeWaitingChats.inRow(waitingChats)}</span>}
             {collection === null && cooldown > 0 && <span>{a.collectionPause(cooldown)}</span>}
             {refreshing ? <span role="status">{a.refreshingLower}</span> : null}
             {checked && <span role="status" className={cn("[overflow-wrap:anywhere]", checked.failed && "text-destructive-text")}>{checked.text}</span>}
@@ -1123,12 +1128,18 @@ function ConfigFieldRow({
 /** Links in the first line of the page; a finger gets 44 px. */
 const pageTopLink = "inline-flex min-h-8 items-center whitespace-nowrap rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 pointer-coarse:min-h-11";
 
+/** Differs when a Google account may serve other chats than before. */
+const nativeChatsRevision = (native: NativeAccounts | null) => JSON.stringify([native?.selectionRevision, native?.accounts.map(({ admission, summary }) =>
+  [admission?.state, summary?.drainAllProjects, summary?.closedChats])]);
+
 function AccountPoolSettings() {
   const t = useCopy(), p = t.page, d = t.dialogs;
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
   const statusRead = useKeptData<PoolStatus & { remoteCodex?: RemoteCodexStatus; remoteSubscription?: RemoteSubscriptionStatus }>(() => rpc.call("status.get", null));
   const nativeRead = useKeptData<NativeAccounts>(() => rpc.call("native.accounts", null));
+  // One question for all Google accounts: BB knows about chats that were archived or moved elsewhere, this page does not.
+  const waitingRead = useKeptData(() => rpc.call("native.waitingChats", null), { key: nativeRead.data?.accounts.length ? "" : null, every: 60_000, again: nativeChatsRevision(nativeRead.data) });
   const configRead = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { poll: false });
   const { data: status, refresh } = statusRead, { data: nativeAccounts, refresh: refreshNative } = nativeRead;
   const { data: config, refresh: refreshConfig, set: applyConfig } = configRead;
@@ -1685,8 +1696,7 @@ function AccountPoolSettings() {
   const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
     check={leaseId => void checkNativeStopped(leaseId)}
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
-  const chatsChanged = JSON.stringify([nativeAccounts?.selectionRevision, nativeAccounts?.accounts.map(({ admission, summary }) =>
-    [admission?.state, summary?.drainAllProjects, summary?.closedChats])]);
+  const chatsChanged = nativeChatsRevision(nativeAccounts);
   /** What stands in the common blocks of the card where the official Google client needs a control of its own. */
   const cardParts = (account: PoolAccount): AccountCardParts => account.native ? nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
@@ -1711,6 +1721,7 @@ function AccountPoolSettings() {
     chats: {
       load: accountId => rpc.call("native.accountChats", { accountId }),
       move: input => rpc.call("native.moveThread", input),
+      moved: () => void waitingRead.refresh(),
     },
     chatsChanged,
   }) : {};
@@ -1938,6 +1949,7 @@ function AccountPoolSettings() {
                         refreshing={
                           pending === `refresh-${account.id}`
                         }
+                        waitingChats={waitingRead.data?.waiting[account.id] ?? 0}
                         quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
                         reorderDisabled={providerAccounts.length < 2}
                         onAction={(action) =>
@@ -2586,6 +2598,7 @@ function AccountPoolSettings() {
           disable={then => run(`toggle-${selectedAccount.id}`, async () => {
             await rpc.call("account.disable", { id: selectedAccount.id });
             await then?.();
+            void waitingRead.refresh();
           })} /> : null}
         {dialog?.kind === "remove" && selectedAccount !== null ? (
           <DialogFrame
