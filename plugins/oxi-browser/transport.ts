@@ -18,6 +18,7 @@ const sessionRenewed='Browser session expired and was renewed. Tabs opened earli
 const listsTabs=(tool:string,args:Record<string,unknown>)=>tool==='tabs' && (args.action ?? 'list')==='list' && args.groupId==null;
 const tabsKept='Browser session expired and was renewed. Your tabs that are still open are listed as mine.';
 const reuse=`To select this file on a website, pass this path to upload in the same thread. The copy may be removed after ${keepDays} days, or earlier if its space is needed.`;
+const notKept='note: the plugin could not keep a copy, so upload does not accept this path, and the file may be moved from there.';
 const printedReply=(page:number,path:string,bytes:number):Reply=>({content:[{type:'text',text:`Saved page ${page} as PDF (${bytes} bytes) on the browser host, to: ${path}\n${reuse}`}],structuredContent:{page,path,bytes}});
 const maybeDone='It may have been performed: check the page before you repeat it.';
 /** The server's own words, shortened to one line. */
@@ -193,7 +194,7 @@ export class BrowserTransport {
   private downloadReply(args:Record<string,unknown>,file:Downloaded,kept:{path:string;bytes:number}|null):Reply {
     const name=plainName(file.filename,'download');
     return {content:[{type:'text',text:kept ? `Downloaded "${name}" (${kept.bytes} bytes) on the browser host, to: ${kept.path}\n${reuse}`
-      : `Downloaded "${name}" on the browser host, to: ${file.path}\nnote: the plugin could not keep a copy, so upload does not accept this path, and the file may be moved from there.`}],
+      : `Downloaded "${name}" on the browser host, to: ${file.path}\n${notKept}`}],
       structuredContent:{page:args.page,ref:args.ref,path:kept?.path ?? file.path,filename:name,...(kept ? {bytes:kept.bytes} : {})}};
   }
 
@@ -206,7 +207,7 @@ export class BrowserTransport {
       const pdf=input.tool==='pdf', name=pdf ? `page-${args.page}.pdf` : plainName(saved.filename,'download');
       const kept=await store.copy(key,name,saved.path);
       if(!pdf)return this.downloadReply(args,{path:saved.path,filename:name,saved:true},kept);
-      return kept ? printedReply(Number(args.page),kept.path,kept.bytes) : reply;
+      return kept ? printedReply(Number(args.page),kept.path,kept.bytes) : {...reply,content:[...(reply.content ?? []),{type:'text',text:notKept}]};
     }
     const paths:string[]=[], drop=()=>Promise.all(paths.map(path=>store.drop(dirname(path))));
     try {for(const file of files!)paths.push(await store.add(key,plainName(file.name,'file'),Buffer.from(file.data,'base64'),true));}

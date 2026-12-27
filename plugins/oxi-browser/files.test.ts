@@ -252,6 +252,17 @@ test('tools: a selected file stays until the website can read it', async (t) => 
   assert.equal(answer.isError,true); assert.match(all(answer),/no space for more files now.*Nothing was selected/); assert.equal(s.reached(),before); assert.deepEqual(await kept(s.data),['x.bin']);
 });
 
+test('tools: a PDF that cannot be kept says so', async (t) => {
+  const s=await setup(t,'tools'), note=/could not keep a copy, so upload does not accept this path/;
+  assert.doesNotMatch(all(await s.call('pdf',{page:1})),note);
+  await rm(join(s.data,'files'),{recursive:true});
+  const full=await new FileStore(s.data).add(keyOf('one'),'x.bin',Buffer.from('x'),true); await truncate(full,threadSpace);
+  const answer=await s.call('pdf',{page:1}), {path}=answer.structuredContent;
+  assert.equal(answer.isError,undefined); assert.ok(path.startsWith(join(s.dir,'browser'))); assert.deepEqual(answer.structuredContent,{page:1,path,bytes:14});
+  assert.match(all(answer),/^Saved to /); assert.match(all(answer),note);
+  const refused=await s.call('upload',{page:1,ref:'e1',file:path}); assert.equal(refused.isError,true); assert.match(all(refused),/outside the files of this thread/);
+});
+
 test('copies for uploads are the last to go', async (t) => {
   const dir=await folder(t), store=new FileStore(dir), key=keyOf('a'), exists=(path:string)=>stat(path).then(()=>true,()=>false);
   const add=async(minutes:number,upload:boolean)=>{const path=await store.add(key,'x.bin',Buffer.from('x'),upload), at=new Date(Date.now()-minutes*60_000);await truncate(path,threadSpace/4);await utimes(dirname(path),at,at);return path;};
