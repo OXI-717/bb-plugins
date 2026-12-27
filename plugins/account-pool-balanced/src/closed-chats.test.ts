@@ -122,9 +122,9 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     /** As if everything in this chat had happened that long ago. */
     age:(id:string,ms:number)=>{for(const entry of chat(id).rows)entry.createdAt-=ms;},
     /** BB's own provider-retry takes the refusal for an outage and queues the turn once more. */
-    providerRetry:(id:string)=>{
+    providerRetry:(id:string,reason='Provider unavailable')=>{
       const last=chat(id).rows.filter(entry=>entry.type==='client/turn/requested').at(-1)!;
-      const message={id:randomUUID(),text:last.data.text as string,retryOf:last.data.requestId as string,reason:'Provider unavailable'};
+      const message={id:randomUUID(),text:last.data.text as string,retryOf:last.data.requestId as string,reason};
       // It asks for a later time, so there is a row before the hook is asked.
       chat(id).queue.push({...message,waiting:''});
       return dispatch(id,message,true);
@@ -361,7 +361,8 @@ describe('a refused turn that must not be repeated',()=>{
     const old=await refused(25*HOUR);
     await old.enable();await settle();
     for(const f of [declined,old]){
-      await vi.waitFor(async()=>expect(await f.providerRetry('one')).toBe('rejected'),4_000);
+      for(const reason of ['Provider unavailable','Temporary connection failure. Retry 1/3.'])
+        expect(await f.providerRetry('one',reason)).toBe('rejected');
       expect(texts(f)).toEqual(['first']);
     }
   });

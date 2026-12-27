@@ -20,6 +20,7 @@ const LOOK_AGAIN_MS=30_000,LOOKS=10;
 const owns=(claim:Claim,reason:string)=>claim.quota?isQuotaReason(reason):claim.lost!==undefined?reason===LOST_REASON||reason===REPEAT_REASON:reason===`Temporary connection failure. Retry ${claim.attempt}/3.`;
 type DispatchContext=Parameters<Parameters<BbPluginApi['experimental_hooks']['on']>[1]>[0];
 const REPEATING='Пул готовит повтор упавшего хода / The pool is about to repeat the failed turn';
+const CONNECTION_RETRY=/^Temporary connection failure\. Retry [123]\/3\.$/;
 const RECHECK_GAP_MS=1_200;
 const DELAYS=[30_000,120_000,300_000] as const;
 export function retryableNetworkFailure(failure:PluginTurnFailedEvent):boolean {
@@ -141,7 +142,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     };
     await change(values=>{
       before=values.find(same);
-      if(before)return values.map(value=>same(value)?{...value,declined:true}:value);
+      if(before)return values.map(value=>same(value)?{...value,lost:value.lost??now(),declined:true}:value);
       const kept=unexpired(values);
       if(kept.length>=256)throw Error('native-chat-repeat-not-recorded');
       return [...kept,{threadId,requestId:turn.requestId,providerId:HOME_PROVIDER,originalRequestId:turn.originalRequestId,lost:now(),declined:true}];
@@ -181,8 +182,8 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   /** Refused too long ago, or the owner did not want it any more. */
   const leftAlone=(threadId:string,turn:RefusedTurn)=>turn.at+REPEAT_WITHIN_MS<=now()||
     claims?.some(claim=>claim.declined&&claim.threadId===threadId&&claim.requestId===turn.requestId)===true;
-  /** What would repeat a refused turn: this plugin, or BB's provider-retry that takes the refusal for an outage. */
-  const repeatsRefused=(reason:string)=>reason===REPEAT_REASON||isProviderRetryReason(reason);
+  /** What would repeat a refused turn: this plugin, for whatever reason, or BB's provider-retry that takes the refusal for an outage. */
+  const repeatsRefused=(reason:string)=>reason===REPEAT_REASON||reason===LOST_REASON||CONNECTION_RETRY.test(reason)||isProviderRetryReason(reason);
   /** True when the turn was refused because the account of the chat was closed, and the account takes the chat again. */
   async function resumeRefused(thread:ChatState,requestId?:string,wanted:(accountId:string)=>boolean=()=>true):Promise<boolean>{
     const turn=await refusedOf(thread);
@@ -350,7 +351,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     // (e.g. the user converted an owned retry): never fence it by its id.
     // BB's provider-retry takes some refusals for quota for a lost connection. Its row waits for the quota too.
     const quotaRow=isQuotaReason(payload.reason),foreign=isProviderRetryReason(payload.reason);
-    if(!quotaRow&&!foreign&&payload.reason!==LOST_REASON&&payload.reason!==REPEAT_REASON&&!/^Temporary connection failure\. Retry [123]\/3\.$/.test(payload.reason))return {action:'proceed'};
+    if(!quotaRow&&!foreign&&payload.reason!==LOST_REASON&&payload.reason!==REPEAT_REASON&&!CONNECTION_RETRY.test(payload.reason))return {action:'proceed'};
 
     if(homes&&context.requestedExecution.providerId===HOME_PROVIDER&&repeatsRefused(payload.reason)){
       const refused=await inTime(refusedTurn(bb,context.thread.id).then(turn=>({turn})));
