@@ -688,6 +688,7 @@ switched off without a question.
 The first session of a moved chat gets a short instruction from Pooler (`contributeInstructions` of BB): the agent remembers nothing, so
 it should read `bb thread log --self`, the files in the storage of the thread and the instructions of its role before it goes on. It is
 given until the chat has started on the new account, and not at all when the chat went back to the account with its history.
+What the agent reads this way goes to the model through the new account; the confirmation of a move says so before the owner agrees.
 
 An automated client with a key of its own does not use the queue of BB. It gets the refusal at once, as before.
 

@@ -369,6 +369,12 @@ describe('the agent of a moved chat',()=>{
     expect(f.hints).toEqual([['first',null],['first',null],['second',MOVED_CHAT_HINT],['third',null],['second',MOVED_CHAT_HINT],['third',null],['first',null]]);
     expect(MOVED_CHAT_HINT.length).toBeLessThan(4_096);
   });
+  it('is told also when the first message after a restart goes past the pool',async()=>{
+    const f=await bb();
+    await f.send('one','first');await f.move('one');await f.restart();
+    await f.past('one','second');await f.past('one','third');
+    expect(f.hints.map(([,hint])=>hint)).toEqual([null,MOVED_CHAT_HINT,null]);
+  });
   it('is told nothing when the chat went back to its history, or only waited',async()=>{
     const f=await bb();
     await f.send('one','first');

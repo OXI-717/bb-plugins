@@ -729,7 +729,7 @@ describe("moving a begun chat to another account", () => {
     expect(within(section.getByRole("group", { name: "Аккаунты треда" })).getAllByRole("button").map(button => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
     const second = section.getByRole("button", { name: "second@example.com · потолок" });
     fireEvent.click(second);
-    expect(section.getByText(/Агент забудет переписку.*Сообщения в BB останутся\./)).toBeTruthy();
+    expect(section.getByText(/Агент забудет переписку.*Сообщения в BB останутся: на новом аккаунте агент сначала прочитает ленту и файлы чата\./)).toBeTruthy();
     expect(section.getByText(/со следующего сообщения\. До него чат можно вернуть без потерь\./)).toBeTruthy();
     fireEvent.click(section.getByRole("button", { name: "Отмена" }));
     expect(section.queryByRole("group", { name: "Подтверждение переноса" })).toBeNull();

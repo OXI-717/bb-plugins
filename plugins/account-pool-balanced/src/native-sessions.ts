@@ -203,7 +203,7 @@ export interface NativeHomeChat {threadId:string;accountId:string;closed:boolean
 /** Stands for every project no executor names. Not a valid project identifier. */
 const ANY_PROJECT='*';
 type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never;
-interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
+interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>;list?(prefix:string):Promise<string[]>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
 /**
@@ -421,6 +421,17 @@ export class NativeSessions {
     // Sessions admitted by a release without this list are remembered as of their request.
     await this.rememberThreads();
     this.access=this.accessNow();
+    await this.restoreMoves();
+  }
+  /** A message can go out past the pool ("Send now"), so nobody may ask about the chat before its launch. */
+  private async restoreMoves(){
+    try{
+      const keys=await this.storage.list?.(THREAD_HOME_KEY)??[];
+      await Promise.all(keys.map(async key=>{
+        const home=threadHomeSchema.safeParse(await this.storage.get(key)).data;
+        if(home?.moved&&this.registered(home.accountId))this.movedChats.add(key.slice(THREAD_HOME_KEY.length));
+      }));
+    }catch{/* The next message through the pool finds it out. */}
   }
   /** What decides which chats an account takes, by account. */
   private accessNow(){
