@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- An update releases the previous version from the memory of the BB server also when BB goes on using a connection that was opened for it.
+
 ## 0.1.53
 
 - VPN Guard keeps a log of everything that releases or weakens protection: a released manual block, the switch to Observe, a machine that is no longer protected or goes out directly, native plugins enabled again, and changes to the hold of schedules. An entry says when it happened, what changed and who asked for it. The author is a fact only when it is another plugin; a thread or a command is shown as the client reported it, and the page cannot be told from other BB clients. The page shows the latest entries in Russian and English, and `bb vpn-guard status` returns them as `changes`. There are no new notifications (#641).
