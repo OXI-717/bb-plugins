@@ -1,3 +1,4 @@
+import {releasedService} from './released-service.js';
 import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,readRemoteEvidence,type HostState} from './remote-evidence.js';
 import {admissionCatalog,catalogMetrics} from './admission-catalog.js';
 import {SharedReadTimeoutError} from './shared-flight.js';
@@ -1239,7 +1240,7 @@ export default async function plugin(bb: BbPluginApi) {
       } catch(error) {return {exitCode:1,stderr:String(error)};}
     },
   });
-  bb.background.service('reconcile',{
+  releasedService(bb,'reconcile',{
     async start(signal) {
       while(!signal.aborted) {
         try {await serial(reconcile);} catch(error) {bb.log.warn(`VPN Guard reconcile failed: ${String(error)}`);}
