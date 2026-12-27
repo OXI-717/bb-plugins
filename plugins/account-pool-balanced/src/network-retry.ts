@@ -1,5 +1,6 @@
 import type { BbPluginApi, PluginTurnFailedEvent } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
+import { releasedService } from './released-service.js';
 import { CLOSED_REASON, CLOSED_RECHECK_MS, HOME_PROVIDER, refusedTurn, REPEAT_REASON, UNSURE_REASON, type ChatHomes, type Reopened } from './closed-chats.js';
 import { LOST_REASON, lostTurn, PoolPauses, type LostTurn } from './lost-turns.js';
 import { heldUntil, isHeldForQuota, isLiveRetry, isOvertaken, isProviderRetryReason, isQuotaReason, QUOTA_ATTEMPTS, QUOTA_RECHECK_MS, QUOTA_WAIT_LIMIT_MS, quotaClaimSchema, quotaReason,
@@ -367,7 +368,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     return installed?.plugins.find(plugin=>plugin.id===bb.pluginId)?.enabled===false;
   }));
   // Runs as long as the plugin does: the signal is the earliest notice that the next pause has begun.
-  bb.background.service('lost-turn-recovery',{
+  releasedService(bb,'lost-turn-recovery',{
     async start(signal){
       const stopped=new Promise<void>(resolve=>{
         const stop=()=>{stoppedAt??=now();resolve();};
@@ -395,8 +396,8 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     },
   });
   // What was switched on or moved while the plugin was away. An older failure waits for a change of its account.
-  if(homes)bb.background.service('refused-turn-recovery',{start:()=>look([{since:now()-LOST_CLAIM_MS}])});
-  bb.background.service('network-retry-recovery',{
+  if(homes)releasedService(bb,'refused-turn-recovery',{start:()=>look([{since:now()-LOST_CLAIM_MS}])});
+  releasedService(bb,'network-retry-recovery',{
     async start(signal){
       // A lost RPC reply can still be identified by its original chain and reason.
       const ids=[...new Set((claims??[]).map(claim=>claim.threadId))];

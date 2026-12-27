@@ -23,11 +23,15 @@ export function quotaMachines(access: QuotaMachineAccess, now: () => number) {
   let known: QuotaMachines | undefined;
   let until = 0;
   let asking: Promise<void> | null = null;
-  const within = <T>(question: (signal: AbortSignal) => Promise<T>) => {
+  const within = async <T>(question: (signal: AbortSignal) => Promise<T>) => {
     const signal = AbortSignal.timeout(ANSWER_MS);
-    return Promise.race([question(signal), new Promise<never>((_resolve, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason as Error), {once: true});
-    })]);
+    let stop = () => {};
+    const expired = new Promise<never>((_resolve, reject) => {
+      stop = () => reject(signal.reason as Error);
+      signal.addEventListener('abort', stop, {once: true});
+    });
+    // Until its time is up, the signal would keep the listener and this plugin with it.
+    try {return await Promise.race([question(signal), expired]);} finally {signal.removeEventListener('abort', stop);}
   };
   const ask = async () => {
     const [server, hosts] = await Promise.allSettled([within(access.server), within(access.hosts)]);
