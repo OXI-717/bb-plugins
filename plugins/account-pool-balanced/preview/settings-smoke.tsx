@@ -59,7 +59,9 @@ if (scenario.startsWith("__canary_")) {
       "native.accounts": () => {
         if (scenario === "first-fail" || ++nativeReads > 1 && scenario === "status-fail") throw gateway("native.accounts");
         if (switchedOff) return {...data["native.accounts"], accounts: data["native.accounts"].accounts.map(account => ({...account,
-          executors: account.executors.map(executor => ({...executor, enabled: false})), summary: {...account.summary!, enabled: false, eligible: false, status: "disabled" as const}}))};
+          executors: account.executors.map(executor => ({...executor, enabled: false})), summary: {...account.summary!, enabled: false, eligible: false, status: "disabled" as const,
+            // One of them runs under a launcher that cannot stop on request.
+            closedChats: {open: 3, lasting: 1}}}))};
         return reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
           accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))};
       },

@@ -102,12 +102,8 @@ function nativeAccounts(name: string): Google[] {
       admission: { state: "quota-unknown", opensAt: null } })];
     // Ordinary threads fill their share while five sessions stay free.
     case "priority-threads": return [googleAccount({ active: 19, queued: 3, maxConcurrentSessions: 24, reservedSlots: 5 })];
-    // Switched off while chats were open: one of them runs under a launcher that cannot stop on request.
-    case "switch-off": return [googleAccount(googleSessions(5, 40, 180))];
-    case "closed-chats": {
-      const account = googleAccount({ ...googleSessions(5, 40, 180), executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] });
-      return [{ ...account, summary: { ...account.summary!, closedChats: { open: 3, lasting: 1 } } }];
-    }
+    // The scenario switches it off while its chats are open.
+    case "closed-chats": return [googleAccount(googleSessions(5, 40, 180))];
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
     case "providers": case "first-fail": case "google-card": case "english": return [
       googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),
@@ -164,10 +160,10 @@ const threadChoices = (currentAccountId: string, oldLauncher: boolean): NativeTh
 ]});
 
 /** Chats that wait for a switched off account: a failed one, one with a queue, one that cannot go and one without a name. */
-const accountChats = (name: string): NativeAccountChat[] => name !== "closed-chats" && name !== "switch-off" ? [] : ([
+const accountChats = (name: string): NativeAccountChat[] => name !== "closed-chats" ? [] : ([
   ["failed", "Приёмка выпуска", "failed", 1], ["queued", "Разбор обращений", "idle", 2],
   ["old", `Сверка-${"журналов-".repeat(10)}`, "running", 0], ["unnamed", null, "idle", 0],
-] as const).map(([id, title, state, queued]) => ({id, accountId: "example", title, project: "Витрина", state, queued, closed: name === "closed-chats",
+] as const).map(([id, title, state, queued]) => ({id, accountId: "example", title, project: "Витрина", state, queued, closed: false,
   choices: threadChoices("first", id === "old").accounts.slice(1)}));
 
 /** A change with its former value, one with long names from the command line, and a refusal. */
