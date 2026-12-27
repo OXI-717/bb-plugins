@@ -382,6 +382,8 @@ export async function checks(page, {name, expect}, check) {
     await question.getByRole('button', {name: 'Выключить и перенести чаты (3)', exact: true}).click();
     await visible(row.getByText('Выключен', {exact: true}));
     check(await question.count() === 0, 'the question stays after its answer');
+    // On a phone BB keeps a closed menu inert below the screen. The runner would measure it as a part of the page.
+    await page.evaluate(() => document.querySelectorAll('[data-persistent-drawer-content][inert]').forEach(menu => menu.remove()));
     return;
   }
   if (name === 'priority-threads') {
