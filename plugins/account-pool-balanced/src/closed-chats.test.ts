@@ -269,6 +269,16 @@ describe('a turn that a closed account has refused',()=>{
     await vi.waitFor(()=>expect(f.chat('one').delivered.map(text=>text.split(' ')[0])).toEqual(['first','lost','later']),3_000);
     expect(f.retry).toHaveBeenCalledTimes(1);
   });
+  it('keeps its place when another account changes before the interrupted repeat is tried again',async()=>{
+    const f=await refused();
+    f.failStop();
+    await f.enable();await settle();
+    expect(f.retry).not.toHaveBeenCalled();
+    await f.send('one','later');
+    await f.disable(OTHER.accountId);
+    await vi.waitFor(()=>expect(f.chat('one').delivered.map(text=>text.split(' ')[0])).toEqual(['first','lost','later']),5_000);
+    expect(f.retry).toHaveBeenCalledTimes(1);
+  });
   it('is left alone when it is not lost: other accounts, a newer turn, a person who stopped it, an automation',async()=>{
     const f=await refused();
     // Another account changes: this chat is still closed, or was forgotten long ago.

@@ -206,7 +206,10 @@ export async function registerNetworkRetry(bb:BbPluginApi,
       while(reopened.length&&!disposed)await lookOnce(reopened.splice(0),tries);
     })().finally(()=>{looking=null;});
   }
-  async function lookOnce(whys:Why[],tries:number){
+  async function lookOnce(asked:Why[],tries:number){
+    // What an earlier look could not finish is finished now: its chats must not lose their place to a change elsewhere.
+    clearTimeout(lookTimer);
+    const whys=[...asked,...unanswered.splice(0)];
     let answered=true;
     try{
       const failed=(await bb.sdk.threads.list({archived:false,includeHidden:true})).filter(thread=>thread.status==='error'&&thread.providerId===HOME_PROVIDER);
