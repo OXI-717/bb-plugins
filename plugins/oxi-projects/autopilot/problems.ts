@@ -80,8 +80,5 @@ export function problemContext(
       null,
       2,
     ).slice(0, 24000),
-    "",
-    `Сводка: bb oxi-autopilot status --json`,
-    `Диагностика: bb oxi-autopilot project ${snapshot.source.id} ${project}`,
   ].join("\n");
 }
