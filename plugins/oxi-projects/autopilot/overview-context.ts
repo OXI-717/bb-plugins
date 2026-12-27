@@ -13,7 +13,6 @@ export function autopilotOverviewContext(status: Status, timeZone='UTC'): string
   const readable=(value:string)=>value.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)\b/g,match=>stamp(match));
   const lines = [
     `Снимок панели: ${stamp(status.now)}`,
-    'Это сохранённые данные панели, не свежий запуск автопилота. Нулевой счётчик не доказывает отсутствие работы; проверяй время, частичность и ошибки источника.',
   ];
   if(status.configurationError) lines.push(`Ошибка конфигурации источников: ${readable(status.configurationError)}`);
   if(status.snapshots.length===0) lines.push('Источников в снимке нет; состояние проектов неизвестно.');
@@ -34,6 +33,6 @@ export function autopilotOverviewContext(status: Status, timeZone='UTC'): string
     for (const alert of [...new Set(snapshot.data.status.alerts)]) lines.push(`Сигнал: ${readable(alert)}`);
   }
   const context = lines.join('\n');
-  if (context.length > 12_000) return context.slice(0,11_800)+"\nКонтекст сокращён до 12 000 символов. Для полной диагностики выбери разбор отдельного проекта.";
+  if (context.length > 12_000) return context.slice(0,11_800)+"\nКонтекст сокращён до 12 000 символов.";
   return context;
 }

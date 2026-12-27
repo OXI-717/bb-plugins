@@ -111,7 +111,7 @@ describe('the choice of the language', () => {
     expect(screen.getByText('The context is copied')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', {name: 'Copy'})[0]!);
     await settle();
-    expect(copied[0]).toContain('Наблюдение:\nПаузы движков на example-laptop: timeout');
+    expect(copied[0]).toContain('> Наблюдение:\n> Паузы движков на example-laptop: timeout');
     expect(copied[1]).toBe(copied[0]);
   });
 });
