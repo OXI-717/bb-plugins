@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.54
 
 - An update releases the previous version from the memory of the BB server also when BB goes on using a connection that was opened for it.
 
