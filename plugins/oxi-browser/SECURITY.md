@@ -87,5 +87,9 @@ approval settings of your agent to control that.
 BrowserOS versions with separate tools take uploads as paths. They get the path of
 a private copy, which includes the file name, and may record it in their journal.
 
+The website decides how large a download is, and the browser saves the whole file.
+The plugin checks the size after that and removes a copy that is too large at once,
+so the browser host needs free space for downloads.
+
 The address check covers the address given in a call. It is not a network
 filter; use a firewall or network policy where one is needed.
