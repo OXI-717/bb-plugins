@@ -320,6 +320,7 @@ describe('every migrated component in RU and EN', () => {
             choices: [{accountId: 'nat-2', label: 'Native Two', role: 'primary', admission: {state: 'open', opensAt: null, closedBy: null}}]}]}),
           move: async () => null,
         },
+        chatsChanged: '',
       });
       return <>
         {parts.waitingChats}

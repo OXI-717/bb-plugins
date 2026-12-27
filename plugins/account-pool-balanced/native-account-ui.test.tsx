@@ -7,6 +7,7 @@ import { PREVIEW_NOW, fixture, googleAccount, googleQuota, googleSessions, googl
 import { copy } from "./copy";
 import { nativeThreadView } from "./native-account-view";
 import { providerSchema } from "./src/contracts.js";
+import { ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
 import type { NativeAccounts, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
 
@@ -440,6 +441,24 @@ describe("hints", () => {
       expect(within(block).getByRole("button", { name: names[0]! })).toBeTruthy();
       cleanup();
     }
+  });
+});
+
+describe("the chats that wait for a switched off account", () => {
+  it("can go to another account as soon as that one is switched on", async () => {
+    let on = false;
+    const second = () => googleAccount({ accountId: "second", label: "second@example.com", executors: [{ id: "second", enabled: on, autopilotAllowed: false }] });
+    const { slot, row } = open([], {
+      "native.accounts": () => ({ managed: true, selectionRevision: (on ? "d" : "c").repeat(64),
+        accounts: [googleAccount({ executors: [{ id: "preview", enabled: false, autopilotAllowed: false }] }), second()] }),
+      "native.accountChats": () => ({ chats: [{ id: "one", accountId: "example", title: "Чат", project: null, state: "idle", queued: 1, closed: true,
+        choices: on ? [{ accountId: "second", label: "second@example.com", role: "primary", admission: { state: "open", opensAt: null, closedBy: null } }] : [] }] }),
+    });
+    fireEvent.click(await row());
+    await slot.findByText(/^Перенести чаты сейчас некуда/);
+    on = true;
+    await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
+    expect(await slot.findByRole("button", { name: "Перенести чат «Чат»" })).toHaveProperty("disabled", false);
   });
 });
 

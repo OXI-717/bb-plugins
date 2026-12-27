@@ -38,7 +38,7 @@ export const accountMachines = (account: NativeAccount, hosts: Hosts, t?: Copy) 
   return [...new Set(account.executors.map(({hostId}) => machineName(hostId, hosts, resolved)))].join(', ');
 };
 
-export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve, chats, t}: {
+export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve, chats, chatsChanged, t}: {
   account: NativeAccount;
   pending: boolean;
   hosts: Hosts;
@@ -53,6 +53,8 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
   exitSaves: number;
   reserve: NativePriorityReserveAccess;
   chats: NativeChatsAccess;
+  /** Differs when any account takes other chats than before: they are where these chats can go. */
+  chatsChanged: string;
   t?: Copy;
 }): AccountCardParts {
   const resolved = t ?? copy[readUiLanguage()];
@@ -60,8 +62,7 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
   const several = account.executors.length > 1;
   return {
     accountId: account.accountId,
-    waitingChats: <NativeWaitingChats accountId={account.accountId} access={chats}
-      changed={JSON.stringify([account.projectsRevision, account.executors, account.summary?.drainAllProjects, account.summary?.closedChats])} />,
+    waitingChats: <NativeWaitingChats accountId={account.accountId} access={chats} changed={chatsChanged} />,
     capacity: <NativeCapacitySelect account={account} pending={pending} update={update} />,
     specifics: [
       ...(stuck ? [{title: ns.stuckPlaces, content: stuck}] : []),
