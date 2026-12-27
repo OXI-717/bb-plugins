@@ -263,6 +263,30 @@ test('copies for uploads are the last to go', async (t) => {
   await assert.rejects(store.add(key,'new.bin',Buffer.alloc(threadSpace*3/4+1))); assert.deepEqual(await Promise.all(paths.map(exists)),[false,true,true,false]);
 });
 
+test('files that are saved at the same time do not remove each other', async (t) => {
+  const dir=await folder(t), store=new FileStore(dir), exists=(path:string)=>stat(path).then(()=>true,()=>false);
+  for(let i=0;i<hostSpace/threadSpace;i++)await truncate(await store.add(keyOf('t'+i),'x.bin',Buffer.from('x'),true),threadSpace-(i ? 0 : 1000));
+  // There is room for one of the two.
+  const both=await Promise.allSettled(['a','b'].map(name=>store.add(keyOf(name),'new.bin',Buffer.alloc(1000),true)));
+  assert.deepEqual(both.map(item=>item.status).sort(),['fulfilled','rejected']);
+  for(const item of both)if(item.status==='fulfilled')assert.ok(await exists(item.value));
+  // A file that is still being written stays, whatever else is saved.
+  const slot=await store.slot(keyOf('c')); await writeFile(join(slot,'incoming'),'x'); await utimes(slot,new Date(1),new Date(1));
+  await assert.rejects(store.add(keyOf('d'),'new.bin',Buffer.alloc(1000))); assert.ok(await exists(join(slot,'incoming')));
+});
+
+test('the number of copies is limited too', async (t) => {
+  const dir=await folder(t), store=new FileStore(dir,{thread:3,host:7}), ids=['a','b','c','d'].map(keyOf);
+  const add=async(key:string,minutes:number,upload=false)=>{const path=await store.add(key,'empty',Buffer.alloc(0),upload), at=new Date(Date.now()-minutes*60_000);await utimes(dirname(path),at,at);return path;};
+  const count=()=>Promise.all(ids.map(async key=>(await readdir(join(dir,'files',key)).catch(()=>[])).length));
+  const oldest=await add(ids[0]!,50); await add(ids[0]!,40); await add(ids[0]!,30); assert.deepEqual(await count(),[3,0,0,0]);
+  await add(ids[0]!,20); assert.deepEqual(await count(),[3,0,0,0]); await assert.rejects(stat(oldest),/ENOENT/);
+  for(const minutes of [19,18,17])await add(ids[1]!,minutes,true);
+  // Selected files are kept, so the fourth one is refused.
+  await assert.rejects(store.add(ids[1]!,'empty',Buffer.alloc(0),true)); assert.deepEqual(await count(),[3,3,0,0]);
+  await add(ids[2]!,10); await add(ids[3]!,5); assert.deepEqual(await count(),[2,3,1,1]);
+});
+
 test('tools: a refused selection removes its copies and does not show their paths', async (t) => {
   const s=await setup(t,'tools'); await s.put('a.txt');
   s.older!.fail=args=>({isError:true,content:[{type:'text',text:`Cannot upload ${args.files[0]}: gone`}]});

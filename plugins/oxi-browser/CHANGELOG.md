@@ -5,7 +5,7 @@
 - `upload` works from a managed folder. Copy a file into `browser-files` in the storage of the thread (`$BB_THREAD_STORAGE/browser-files`) and pass its name. Files in folders below it are not accepted. This works the same way on every machine: the plugin reads the file where the thread runs and hands its content to the browser. The limit is 3 MB (3,000,000 bytes) for all files of one call. Either all files are selected or none.
 - Paths returned by `download` and `pdf` can be passed to `upload` in the same thread, with both kinds of BrowserOS servers. The plugin keeps its own copy of each download, so the file stays available if the original is moved.
 - Other paths are refused with a hint. **If your agents passed paths from elsewhere on the browser host, they now have to copy the file into the folder first.**
-- Copies are private to the thread and are removed after seven days, when the plugin next cleans up, or earlier if space is needed. They take up to 64 MiB per thread and 512 MiB on the browser host.
+- Copies are private to the thread and are removed after seven days, when the plugin next cleans up, or earlier if space is needed. They take up to 64 MiB and 200 files per thread, and 512 MiB and 1,000 files on the browser host.
 
 ## 0.1.9
 

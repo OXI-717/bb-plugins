@@ -19,6 +19,8 @@ export const uploadFolder='browser-files';
 export const keepDays=7;
 /** Space for the plugin's copies: of one thread, and of all threads on the browser host. */
 export const threadSpace=64*MiB, hostSpace=512*MiB;
+/** Small and empty files also take a place, so the number of copies is limited too. */
+export const threadCopies=200, hostCopies=1000;
 /** A copy that a browser may still have to read is not removed to make space during this time. */
 export const holdMinutes=60;
 
@@ -152,18 +154,23 @@ type Slot={dir:string;key:string;size:number;time:number;upload:boolean};
 const uploadMark='.upload';
 // All threads of the plugin share one worker, so the space is counted by one call at a time.
 let turn:Promise<unknown>=Promise.resolve();
+/** Folders whose file is still being written. They are counted, and may be removed, once the file is in place. */
+const pending=new Set<string>();
 const inTurn=<T>(job:()=>Promise<T>):Promise<T>=>{const next=turn.then(job);turn=next.catch(()=>{});return next;};
 
 /** Private copies on the browser host: `files/<thread key>/<random ID>/<name>`. */
 export class FileStore {
   private readonly root:string;
   private readonly dataDir:string;
-  constructor(dataDir:string){this.dataDir=dataDir;this.root=join(dataDir,'files');}
+  private readonly most:{thread:number;host:number};
+  constructor(dataDir:string,most={thread:threadCopies,host:hostCopies}){this.dataDir=dataDir;this.root=join(dataDir,'files');this.most=most;}
 
   /** An empty private folder for one file. */
   async slot(key:string):Promise<string> {
     const dir=join(this.root,key,randomUUID());
-    await mkdir(dir,{recursive:true,mode:0o700}); return dir;
+    pending.add(dir);
+    try {await mkdir(dir,{recursive:true,mode:0o700});} catch(e) {pending.delete(dir);throw e;}
+    return dir;
   }
   /** Gives the only file of a slot its name. Null, and no file, if it is not an ordinary file or too large. */
   async settle(dir:string,name:string):Promise<{path:string;bytes:number}|null> {
@@ -207,6 +214,7 @@ export class FileStore {
   }
   /** Removes a slot and the files in it, never a folder below it. */
   async drop(dir:string):Promise<void> {
+    pending.delete(dir);
     try {
       for(const name of await readdir(dir))await unlink(join(dir,name)).catch(()=>{});
       await rmdir(dir); await rmdir(dirname(dir));
@@ -238,18 +246,19 @@ export class FileStore {
       const now=Date.now(), limit=now-keepDays*86_400_000, key=added && basename(dirname(added.dir));
       let kept:Slot[]=[], fits=true; const leaving:Slot[]=[];
       for(const slot of await this.slots()) {
-        if(slot.dir===added?.dir)continue;
+        if(slot.dir===added?.dir || pending.has(slot.dir))continue;
         if(slot.time<limit)await this.drop(slot.dir); else kept.push(slot);
       }
-      for(const [mine,space] of [[true,threadSpace],[false,hostSpace]] as const) {
-        const counted=kept.filter(slot=>!mine || slot.key===key); let used=(added?.size ?? 0)+counted.reduce((sum,slot)=>sum+slot.size,0);
+      for(const [mine,space,copies] of [[true,threadSpace,this.most.thread],[false,hostSpace,this.most.host]] as const) {
+        const counted=kept.filter(slot=>!mine || slot.key===key); let used=(added?.size ?? 0)+counted.reduce((sum,slot)=>sum+slot.size,0), count=(added ? 1 : 0)+counted.length;
         for(const slot of [...counted.filter(slot=>!slot.upload),...counted.filter(slot=>slot.upload && slot.time<now-holdMinutes*60_000)]) {
-          if(used<=space)break;
-          leaving.push(slot); used-=slot.size; kept=kept.filter(item=>item!==slot);
+          if(used<=space && count<=copies)break;
+          leaving.push(slot); used-=slot.size; count--; kept=kept.filter(item=>item!==slot);
         }
-        if(used>space)fits=false;
+        if(used>space || count>copies)fits=false;
       }
       if(added && !fits)await this.drop(added.dir); else for(const slot of leaving)await this.drop(slot.dir);
+      if(added)pending.delete(added.dir);
       // Versions before 0.1.10 kept PDF files of all threads here.
       const earlier=join(this.dataDir,'pdf');
       for(const name of await readdir(earlier).catch(()=>[] as string[]))if(/^page-\d+-[0-9a-f-]{36}\.pdf$/.test(name))
