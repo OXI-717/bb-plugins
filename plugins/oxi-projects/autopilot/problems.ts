@@ -1,6 +1,7 @@
 import type { Copy } from "../copy";
 import type { Snapshot } from "./model";
 import type { ProjectDetail } from "./work";
+import { formatExternalContent } from "../work-context.js";
 /** How the page shows a raw signal. The signal itself comes from the source and is matched in its own words. */
 export function presentProblem(t: Copy, raw: string) {
   const texts = t.problems;
@@ -49,6 +50,13 @@ export function presentProblem(t: Copy, raw: string) {
     description: raw,
     kind: "info" as const,
   };
+}
+// Fixed text only: values from a source belong in the data block, not here.
+export const diagnosticsGuidance = 'Диагностика: bb oxi-autopilot project <источник> <проект>. Идентификатор источника и имя проекта возьми из данных ниже.';
+export const problemGuidance = `Сводка: bb oxi-autopilot status --json\n${diagnosticsGuidance}`;
+/** Self-contained text for the copy button. */
+export function formatProblemContext(...args: Parameters<typeof problemContext>) {
+  return `${problemGuidance}\n\n${formatExternalContent(problemContext(...args))}`;
 }
 export function problemContext(
   snapshot: Snapshot,

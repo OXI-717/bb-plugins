@@ -5,6 +5,7 @@ import {defineRpcContract,type BbPluginApi} from '@get-bb/plugin-sdk';
 import {z} from 'zod';
 import {escapeExternalInlineText} from './contract.js';
 import {chatInstructions} from './chat-watch-contract.js';
+import {diagnosticsGuidance,problemGuidance} from './autopilot/problems.js';
 import {formatExternalContent,formatTrackerContent,limitExternalContent,singleLineTitle} from './work-context.js';
 import {copy} from './copy.js';
 import {controlSkills} from './control-contract.js';
@@ -24,10 +25,9 @@ export const bindingContract=defineRpcContract({
  overviewProjects:{input:z.null(),output:z.array(z.object({id:z.string(),name:z.string()}))},
 });
 // Fixed text only: values from a source belong in the data block, not here.
-const diagnostics='Диагностика: bb oxi-autopilot project <источник> <проект>. Идентификатор источника и имя проекта возьми из данных ниже.';
 const guidance:Partial<Record<WorkReference['source'],string>>={
- 'autopilot':`Сводка: bb oxi-autopilot status --json\n${diagnostics}`,
- 'autopilot-project':`Данные ниже — сохранённые наблюдения, не доказательство текущей поломки. Сначала перепроверь состояние. Другие проекты в этот разбор не входят.\n${diagnostics}`,
+ 'autopilot':problemGuidance,
+ 'autopilot-project':`Данные ниже — сохранённые наблюдения, не доказательство текущей поломки. Сначала перепроверь состояние. Другие проекты в этот разбор не входят.\n${diagnosticsGuidance}`,
  'autopilot-overview':'Данные ниже — сохранённый снимок панели, не свежий запуск автопилота. Нулевой счётчик не доказывает отсутствие работы; проверяй время, частичность и ошибки источника. Если снимок сокращён, для полной диагностики выбери разбор отдельного проекта.',
  'autopilot-acceptance':'Проведи отдельную приёмку текущего HEAD каждого PR из данных ниже по правилам его репозитория. Проверь независимое AI-ревью и обязательные гейты, дождись post-review стадий пайплайна, затем смержи готовые PR или зафиксируй точную причину блокировки.',
  'chat-watch':chatInstructions,

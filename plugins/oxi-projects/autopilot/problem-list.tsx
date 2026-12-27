@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import {  useRealtime, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./contract";
 import type { Link } from "./dispatch";
-import { presentProblem, problemContext } from "./problems";
+import { presentProblem, formatProblemContext } from "./problems";
 import { copy, type Copy } from "../copy";
 import { serverText } from "../server-text";
 import { useCopy } from "../use-copy";
@@ -63,7 +63,7 @@ export function ProblemList({
   async function copyContext(problem: string) {
     try {
       await navigator.clipboard.writeText(
-        problemContext(row.snapshot, project, problem, freshDetail),
+        formatProblemContext(row.snapshot, project, problem, freshDetail),
       );
       setMessage({ problem, text: "copied" });
     } catch {
