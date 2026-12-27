@@ -1,4 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   exclusionStatus,
@@ -887,6 +890,156 @@ describe("automation targets", () => {
     expect(h.archive).not.toHaveBeenCalled();
     const status = await exclusionStatus(h.bb, config);
     expect(status.automationsUnavailable).toContain(reason);
+  });
+
+  describe("of a script", () => {
+    let dir: string;
+    beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "aa-scripts-")); });
+    afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+    const HIDDEN = "not-for-reports";
+    const script = (execution: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      automation(undefined, { id: "auto_script", execution: { mode: "script", scriptFile: "run.sh", ...execution }, ...extra });
+    const stored = async (text: string, name = "run.sh") => {
+      const path = join(dir, name);
+      await writeFile(path, text);
+      return path;
+    };
+    /** An active root and branch; "thr_leaf" and "thr_old" are quiet. */
+    const quiet = () => {
+      const h = tree();
+      h.rows[2].id = "thr_leaf";
+      h.rows[3].id = "thr_old";
+      return h;
+    };
+
+    it("protects threads named in its environment or text", async () => {
+      const h = quiet();
+      expect(await plan(h)).toEqual(["thr_leaf", "thr_old"]);
+      h.overview.mockResolvedValue({ automations: [script({ env: { TARGET: "thr_leaf" } })] });
+      expect(await plan(h)).toEqual(["thr_old"]);
+      h.overview.mockResolvedValue({ automations: [script({ env: {}, storedScriptPath: await stored("send --to 'thr_old'\n") })] });
+      expect(await plan(h)).toEqual(["thr_leaf"]);
+      h.overview.mockResolvedValue({ automations: [
+        script({ env: { TARGET: "/data/thr_leaf/state.json" }, storedScriptPath: await stored("# also thr_old") }),
+      ] });
+      const r = await runOperation(h.bb, config, { now, dryRun: false });
+      expect(r.actions).toEqual([]);
+      expect(r.exclusions.reasons).toMatchObject({ automation: 2, automationsUnavailable: 0 });
+      expect((await exclusionStatus(h.bb, config)).reasons).toMatchObject({ automation: 2 });
+      expect(h.archive).not.toHaveBeenCalled();
+    });
+
+    it("finds the targets of many scripts", async () => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: await Promise.all(Array.from({ length: 20 }, async (_, i) =>
+        script({ storedScriptPath: await stored(i === 3 ? "thr_leaf" : i === 19 ? "thr_old" : "true", `${i}.sh`) }))) });
+      expect(await plan(h)).toEqual([]);
+    });
+
+    it.each([
+      ["two in one value", "thr_leaf,thr_old", []],
+      ["JSON with escapes", String.raw`{"text":"\nthr_leaf\tthr_old"}`, []],
+      ["an encoded address", "https://bb.example/?next=%2Fthr_leaf%2Fthr_old", []],
+      ["longer ids", "thr_leaf2 thr_older", ["thr_leaf", "thr_old"]],
+      ["other words", "xthr_leaf 7thr_old", ["thr_leaf", "thr_old"]],
+    ])("reads ids as whole words: %s", async (_name, text, left) => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [script({ env: { VALUE: text } })] });
+      expect(await plan(h)).toEqual(left);
+      h.overview.mockResolvedValue({ automations: [script({ storedScriptPath: await stored(text) })] });
+      expect(await plan(h)).toEqual(left);
+    });
+
+    it("protects the ancestors of a named thread", async () => {
+      const h = host({}, [{ parentThreadId: "root" }, { id: "thr_named", parentThreadId: "child0" }]);
+      expect(await plan(h)).toEqual(["root"]);
+      h.overview.mockResolvedValue({ automations: [script({ env: { TARGET: "thr_named" } })] });
+      expect(await plan(h, false)).toEqual([]);
+      expect(h.archive).not.toHaveBeenCalled();
+    });
+
+    it("ignores a disabled automation, even if its script cannot be read", async () => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [
+        script({ env: { TARGET: "thr_leaf" }, storedScriptPath: await stored("thr_old") }, { enabled: false }),
+        script({ storedScriptPath: dir }, { enabled: false }),
+      ] });
+      expect(await plan(h)).toEqual(["thr_leaf", "thr_old"]);
+    });
+
+    it("uses only the environment when the script is gone or not reported", async () => {
+      const h = quiet();
+      const env = { TARGET: "thr_leaf" };
+      const file = await stored("");
+      for (const extra of [
+        { storedScriptPath: join(dir, "gone", "run.sh") }, { storedScriptPath: join(file, "run.sh") },
+        { storedScriptPath: null }, {},
+      ]) {
+        h.overview.mockResolvedValue({ automations: [script({ env, ...extra })] });
+        expect(await plan(h)).toEqual(["thr_old"]);
+      }
+      for (const older of [{}, { env: null, storedScriptPath: null }]) {
+        h.overview.mockResolvedValue({ automations: [script(older)] });
+        expect(await plan(h)).toEqual(["thr_leaf", "thr_old"]);
+      }
+      h.overview.mockResolvedValue({ automations: [script({ storedScriptPath: await stored("thr_old") })] });
+      expect(await plan(h)).toEqual(["thr_leaf"]);
+    });
+
+    it.each([
+      ["a folder", (path: string) => mkdir(path), "is not a file"],
+      ["larger than 1 MiB", (path: string) => writeFile(path, "#".repeat(1024 * 1024 + 1)), "is too large"],
+      ["a link to itself", (path: string) => symlink(path, path), "cannot be read (ELOOP)"],
+    ])("archives nothing when a script is %s", async (_name, prepare, reason) => {
+      const path = join(dir, HIDDEN);
+      await prepare(path);
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [
+        script({ env: { VALUE: HIDDEN } }, { id: "auto_fine" }),
+        script({ env: { VALUE: HIDDEN }, storedScriptPath: path }),
+      ] });
+      const r = summarize(await runOperation(h.bb, config, { now, dryRun: false }));
+      const status = await exclusionStatus(h.bb, config);
+      expect(r.actions).toEqual([]);
+      expect(r.automationsUnavailable).toBe(`the script of automation auto_script ${reason}`);
+      expect(status.automationsUnavailable).toBe(r.automationsUnavailable);
+      expect(r.exclusions.reasons).toMatchObject({ automation: 0, automationsUnavailable: 4 });
+      expect(h.archive).not.toHaveBeenCalled();
+      for (const hidden of [HIDDEN, dir]) expect(JSON.stringify([r, status])).not.toContain(hidden);
+    });
+
+    it("reads a script of exactly 1 MiB", async () => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [script({ storedScriptPath: await stored("thr_leaf".padStart(1024 * 1024)) })] });
+      expect(await plan(h)).toEqual(["thr_old"]);
+    });
+
+    it("keeps the environment, the text and the path out of reports", async () => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [
+        script({ env: { VALUE: `${HIDDEN} thr_leaf` }, storedScriptPath: await stored(`${HIDDEN} thr_old`) }),
+      ] });
+      const reports: unknown[] = [await runOperation(h.bb, config, { now, dryRun: true }), await exclusionStatus(h.bb, config)];
+      h.overview.mockResolvedValue({ automations: [script({ env: { VALUE: { [HIDDEN]: HIDDEN } } })] });
+      const broken = await runOperation(h.bb, config, { now, dryRun: true });
+      expect(broken.automationsUnavailable).toContain("unexpected");
+      reports.push(broken);
+      for (const hidden of [HIDDEN, dir]) expect(JSON.stringify(reports)).not.toContain(hidden);
+    });
+
+    it("reads a script again before the archive", async () => {
+      for (const quietReads of [1, 2]) {
+        const h = quiet();
+        const path = await stored("");
+        let reads = 0;
+        h.overview.mockImplementation(async () => {
+          if (reads++ === quietReads) await writeFile(path, "thr_leaf thr_old");
+          return { automations: [script({ storedScriptPath: path })] };
+        });
+        await expect(plan(h, false)).rejects.toThrow("changed");
+        expect(h.archive).not.toHaveBeenCalled();
+      }
+    });
   });
 
   it("treats a BB without the automations plugin as having no automations", async () => {

@@ -249,10 +249,23 @@ is therefore protected in sweeps and `prune`, like a permanent thread: neither
 it nor any thread above it that would take it along is archived, while its own
 quiet child branches still can be. A disabled automation protects nothing.
 
+A script automation has no target thread of its own, so every thread id
+(`thr_…`) in the values of its environment variables or in the text of its
+stored script counts as a target. An id in a comment or a path protects its
+thread too. Reports name only the ids of threads and automations, never the
+variables, the script or its path.
+
+The plugin cannot see an id that stands only in a file the script reads itself,
+that the script puts together or looks up, or that hides behind the address of
+a role. Mark such a thread as permanent. If an older BB does not report the
+environment or the stored script of an automation, only the rest is searched.
+
 Each inventory reads the complete list with one request to BB's `automations`
-plugin, and it is read again right before every archive. If the plugin is
-stopped or disabled, the request fails, or an entry is damaged or has an
-unexpected form, nothing is archived: `automationsUnavailable` in the report
+plugin, then the script of every enabled automation, and it does so again right
+before every archive. A script that no longer exists cannot run, so only its
+environment counts. If the plugin is stopped or disabled, the request fails, an
+entry is damaged or has an unexpected form, or a script cannot be read or is
+larger than 1 MiB, nothing is archived: `automationsUnavailable` in the report
 and in `status` gives the reason, and `exclusions.reasons` counts the threads.
 Only a BB without that plugin counts as having no automations.
 
