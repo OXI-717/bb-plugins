@@ -7,6 +7,8 @@
 - A turn that has already failed for this reason is repeated once, before the messages that wait behind it. After this update Pooler looks for such turns of the last 24 hours whose account is available again.
 - The card of the account shows how many chats wait, with their names and state. One of them or all can be moved to another account after a warning that the agent forgets the conversation. A chat that cannot be moved now shows why.
 - `bb pool account disable` prints the chats that are left waiting. `bb pool account chats [<id>] --json` gives them to scripts.
+- The page asks before it switches off an account with chats: it names them with their state and offers to switch off only, or to switch off and move the chats to a chosen account. An account without chats is switched off at once, as before.
+- After a move the agent is told once that it remembers nothing, and to read the log, the files and the role of the thread before it answers.
 - Automated clients with a key of their own do not wait: they get the refusal as before. Other providers do not tie a chat to an account, and nothing changes for them.
 
 See [chats of a closed account](docs/native-agy.md#chats-of-a-closed-account).

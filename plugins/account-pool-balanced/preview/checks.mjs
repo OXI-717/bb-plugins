@@ -371,6 +371,19 @@ export async function checks(page, {name, expect}, check) {
     await visible(waiting.getByText('Чатов ждут: 1.', {exact: true}));
     return;
   }
+  if (name === 'switch-off') {
+    await agy.getByRole('button', {name: 'Действия: native@example.com', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Выключить', exact: true}).click();
+    const question = page.getByRole('dialog', {name: 'Выключить native@example.com?'});
+    await visible(question.getByText(expect, {exact: true}));
+    check(await question.getByRole('listitem').count() === 4, 'a chat is not named');
+    await visible(question.getByText('Агент забудет переписку: она хранится на прежнем аккаунте. Сообщения в BB останутся.', {exact: true}));
+    check(await question.getByRole('button', {name: 'Только выключить', exact: true}).isEnabled(), 'no way to leave the chats');
+    await question.getByRole('button', {name: 'Выключить и перенести чаты (3)', exact: true}).click();
+    await visible(row.getByText('Выключен', {exact: true}));
+    check(await question.count() === 0, 'the question stays after its answer');
+    return;
+  }
   if (name === 'priority-threads') {
     check(!/Сеансы|Приоритетным/.test(await row.innerText()), 'the row has words of its own');
     await row.click();

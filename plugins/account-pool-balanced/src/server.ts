@@ -22,6 +22,7 @@ import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
 import type {ChatHomes,Reopened} from "./closed-chats.js";
 import {listAccountChats} from "./native-account-chats.js";
+import {MOVED_CHAT_HINT} from "./moved-chat-hint.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
@@ -827,6 +828,8 @@ export function createAccountPoolPlugin(
       },
       availableAt: (need, until, from) => hub.quotaAvailableAt(need, until, from),
     }, homes);
+    // BB gives it to a new agent session only; a running one keeps what it began with.
+    bb.agents.contributeInstructions(({threadId}) => nativeSessions.startsWithoutMemory(threadId) ? MOVED_CHAT_HINT : null);
     nativeSessions.onAccessChanged = accountIds => reopened({ accountIds });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),

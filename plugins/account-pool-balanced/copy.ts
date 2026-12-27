@@ -495,6 +495,16 @@ const ru = {
     confirmButton: (count: number) => count === 1 ? 'Перенести чат' : `Перенести чаты (${count})`,
     progress: (index: number, total: number) => `Переношу ${index} из ${total}…`,
   },
+  nativeDisable: {
+    title: (name: string) => `Выключить ${name}?`,
+    count: (count: number) => `Чатов на этом аккаунте: ${count}.`,
+    stay: 'Их память хранится на нём. Если только выключить аккаунт, новые сообщения в эти чаты встанут в очередь и уйдут, когда вы включите его или перенесёте чат.',
+    unknown: 'Не удалось узнать, какие чаты остаются на этом аккаунте. Если его выключить, новые сообщения в них встанут в очередь.',
+    moveAria: 'Перенос чатов',
+    only: 'Только выключить',
+    withChats: (count: number) => count === 1 ? 'Выключить и перенести чат' : `Выключить и перенести чаты (${count})`,
+    partly: (count: number) => `Аккаунт выключен. Не удалось перенести чатов: ${count}. Они ждут в карточке аккаунта.`,
+  },
   nativePriorityThreads: {
     state: {
       archived: 'в архиве BB',
@@ -1947,6 +1957,16 @@ const en: Copy = {
     after: 'A running reply finishes on the old account first. Queued messages and a turn that did not start because of the account go to the new one by themselves.',
     confirmButton: count => count === 1 ? 'Move chat' : `Move chats (${count})`,
     progress: (index, total) => `Moving ${index} of ${total}…`,
+  },
+  nativeDisable: {
+    title: name => `Disable ${name}?`,
+    count: count => `Chats on this account: ${count}.`,
+    stay: 'Their memory is stored there. If you only disable the account, new messages to these chats stay in the queue and go out when you enable it or move the chat.',
+    unknown: 'Could not find out which chats stay with this account. If you disable it, new messages to them stay in the queue.',
+    moveAria: 'Moving the chats',
+    only: 'Disable only',
+    withChats: count => count === 1 ? 'Disable and move the chat' : `Disable and move the chats (${count})`,
+    partly: count => `The account is disabled. Chats that could not be moved: ${count}. They wait on the account card.`,
   },
   nativePriorityThreads: {
     state: {

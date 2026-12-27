@@ -4,6 +4,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {CLOSED_REASON,REPEAT_REASON,UNSURE_REASON} from './closed-chats.js';
 import type {NativeAccountChats} from './native-chats-wire.js';
 import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
+import {MOVED_CHAT_HINT} from './moved-chat-hint.js';
 import {createAccountPoolPlugin} from './server.js';
 
 const OTHER={...EXECUTOR,id:'executor-other',accountId:'subscription-other',label:'Other Google'};
@@ -20,7 +21,7 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const pool=await startNativeOwnerPool(executors);
   let host=pool.host,seq=0,silent=false,stopFails=0;
   cleanups.push(()=>host===pool.host?pool.dispose():host.harness.lifecycle.dispose());
-  const chats=new Map<string,Chat>(),stops:string[]=[];
+  const chats=new Map<string,Chat>(),stops:string[]=[],hints:Array<[string,string|null]>=[];
   const chat=(id:string)=>{
     let found=chats.get(id);
     if(!found)chats.set(id,found={status:'idle',title:`Chat ${id}`,projectId:'project-one',archivedAt:null,updatedAt:Date.now(),rows:[],queue:[],delivered:[]});
@@ -49,6 +50,8 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     const c=chat(id),requestId=randomUUID();
     row(id,'client/turn/requested',{requestId,...(message.retryOf?{retryOfRequestId:message.retryOf}:{}),originPluginId:message.by??null,text:message.text});
     c.status='active';
+    // BB resolves the instructions before it starts the agent.
+    const hint=host.harness.registrations.instructionProvider!({threadId:id,projectId:c.projectId});
     const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:c.projectId,threadId:id});
     const value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
     const send=async(body:object)=>{
@@ -65,6 +68,7 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
       await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId:id,requestId,attemptNumber:1,errorInfo:null}));
       return 'failed';
     }
+    hints.push([message.text,hint]);
     c.delivered.push(`${message.text} @ ${value('OXI_AGY_NATIVE_EXECUTOR')}`);
     await send({action:'release',leaseId:reply.leaseId,stopped:true});
     c.status='idle';
@@ -95,7 +99,7 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   };
   connect();
   const cli=(...args:string[])=>host.harness.behavior.runCli(args);
-  return {pool,chats,chat,stops,retry,recheck,cli,
+  return {pool,chats,chat,stops,hints,retry,recheck,cli,
     send:(id:string,text:string,by?:string)=>dispatch(id,{id:randomUUID(),text,...(by?{by}:{})}),
     /** "Send now" of BB goes past the hook, and so did every message before this release. */
     past:(id:string,text:string,by?:string)=>launch(id,{id:randomUUID(),text,...(by?{by}:{})}),
@@ -339,5 +343,29 @@ describe('the chats of one account',()=>{
     await f.disable();
     expect(await f.list()).toMatchObject([{id:'one',closed:true,choices:[{accountId:OTHER.accountId,blocked:'launcher'}]}]);
     await expect(f.move('one')).rejects.toThrow('native-chat-launcher-outdated');
+  });
+});
+
+describe('the agent of a moved chat',()=>{
+  it('is told once that it remembers nothing, also after a restart of the plugin',async()=>{
+    const f=await bb();
+    await f.send('one','first');await f.send('two','first');await f.disable();await f.send('one','second');
+    await f.move('one');
+    await vi.waitFor(()=>expect(f.chat('one').delivered).toHaveLength(2),3_000);
+    await f.send('one','third');
+    // Moved without a message; the first one comes after the restart.
+    await f.move('two');await f.restart();
+    await f.send('two','second');await f.send('two','third');await f.send('new','first');
+    expect(f.hints).toEqual([['first',null],['first',null],['second',MOVED_CHAT_HINT],['third',null],['second',MOVED_CHAT_HINT],['third',null],['first',null]]);
+    expect(MOVED_CHAT_HINT.length).toBeLessThan(4_096);
+  });
+  it('is told nothing when the chat went back to its history, or only waited',async()=>{
+    const f=await bb();
+    await f.send('one','first');
+    await f.move('one');await f.move('one',EXECUTOR.accountId,OTHER.accountId);
+    await f.send('one','second');
+    await f.disable();await f.send('one','third');await f.enable();
+    await vi.waitFor(()=>expect(f.chat('one').delivered).toHaveLength(3),3_000);
+    expect(f.hints.map(([,hint])=>hint)).toEqual([null,null,null]);
   });
 });

@@ -575,6 +575,7 @@ describe('switching off an account with an open chat', () => {
     expect(card.queryByText(/^Ещё открыто чатов/)).toBeNull();
     fireEvent.pointerDown(card.getByRole('button', {name: 'Другие действия аккаунта'}));
     fireEvent.click(await slot.findByRole('menuitem', {name: 'Выключить'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Только выключить'}));
     const {closedChats} = await waitFor(async () => {
       const {accounts} = await pool.client('native.accounts', null) as {accounts: Array<{accountId: string; summary: {enabled: boolean; closedChats?: {open: number; lasting: number}}}>};
       const {summary} = accounts.find(account => account.accountId === 'subscription-one')!;

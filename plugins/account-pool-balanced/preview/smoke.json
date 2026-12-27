@@ -27,6 +27,7 @@
     {"name": "english", "expect": "Access and route,Account and actions,Diagnostics"},
     {"name": "google-card", "expect": "Плавный недельный потолок · 80% → 95% · сейчас 93%"},
     {"name": "closed-chats", "expect": "Ещё открыто чатов: 3, из них 1 сам не остановится, закройте его вручную."},
+    {"name": "switch-off", "expect": "Чатов на этом аккаунте: 4."},
     {"name": "priority-threads", "expect": "Сохранено. Держим свободными: 6, остальным доступно 18 из 24."},
     {"name": "exit-unavailable", "expect": "Назначенный выход аккаунта недоступен."},
     {"name": "exit-fixed", "expect": "Выбор выхода для этого провайдера пока не поддержан."},

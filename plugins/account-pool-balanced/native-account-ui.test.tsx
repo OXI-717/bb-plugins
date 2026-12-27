@@ -8,6 +8,7 @@ import { copy } from "./copy";
 import { nativeThreadView } from "./native-account-view";
 import { providerSchema } from "./src/contracts.js";
 import type { NativeAccounts, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
+import type { NativeAccountChat } from "./src/native-chats-wire.js";
 
 // The same synthetic replies as the preview, checked against the wire schemas there.
 const app = await loadPluginApp(() => import("./app"));
@@ -447,8 +448,10 @@ describe("the settings of a Google account go through the calls of the other acc
   const answers = Object.fromEntries(["account.setRole", "account.setPriority", "account.setCap", "account.setWeeklyBudget", "account.setProjects", "account.setPolicy",
     "account.setAutopilotAllowed", "account.setDrainOnce", "account.setEmail", "account.enable", "account.disable", "account.refreshUsage", "account.remove", "account.reorder"]
     .map(method => [method, () => ({ account: {} })]));
-  const act = async (item: string, more: Partial<Google> = {}) => {
-    const page = open([googleAccount(more)], { ...answers, "egress.bind": () => null, "egress.proxy": () => null });
+  const waiting = (id: string, more: Partial<NativeAccountChat> = {}): NativeAccountChat => ({ id, accountId: "example", title: `Чат ${id}`, project: "Витрина", state: "idle", queued: 0, closed: false,
+    choices: [{ accountId: "second", label: "second@example.com", role: "primary", admission: { state: "open", opensAt: null, closedBy: null } }], ...more });
+  const act = async (item: string, more: Partial<Google> = {}, extra: Record<string, unknown> = {}) => {
+    const page = open([googleAccount(more)], { "native.accountChats": () => ({ chats: [] }), ...answers, ...extra, "egress.bind": () => null, "egress.proxy": () => null });
     fireEvent.pointerDown(await page.section().findByRole("button", { name: "Действия: native@example.com" }));
     fireEvent.click(await page.slot.findByRole("menuitem", { name: item }));
     return page;
@@ -461,6 +464,73 @@ describe("the settings of a Google account go through the calls of the other acc
   ] as Array<[string, Partial<Google>, unknown[]]>)("at once: %s", async (item, more, expected) => {
     const { slot } = await act(item, more);
     await waitFor(() => expect(calls(slot)).toEqual(expected));
+  });
+
+  describe("switching off an account with chats asks what becomes of them", () => {
+    const orders = (slot: ReturnType<typeof open>["slot"]) => slot.rpcCalls.filter(call => call.method === "account.disable" || call.method === "native.moveThread");
+    const off = { method: "account.disable", input: { id: "example" } };
+    const moved = (threadId: string) => ({ method: "native.moveThread", input: { threadId, accountId: "second", expectedAccountId: "example", historyLoss: "accepted" } });
+    const blocked = waiting("3", { choices: [{ ...waiting("3").choices[0]!, blocked: "launcher" }] });
+    const ask = async (chats: NativeAccountChat[], extra: Record<string, unknown> = {}) => {
+      const { slot } = await act("Выключить", {}, { "native.accountChats": () => ({ chats }), "native.moveThread": () => ({ currentAccountId: "second", accounts: [] }), ...extra });
+      return { slot, dialog: within(await slot.findByRole("dialog", { name: "Выключить native@example.com?" })) };
+    };
+    const closed = (slot: ReturnType<typeof open>["slot"]) => waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+
+    it("names them with their state and does nothing before the answer", async () => {
+      const { slot, dialog } = await ask([waiting("1", { state: "running" }), waiting("2", { queued: 2 }), blocked]);
+      expect(dialog.getByText("Чатов на этом аккаунте: 3.")).toBeTruthy();
+      expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Чат 1Витрина · идёт ответ"),
+        expect.stringContaining("Чат 2Витрина · без дела · в очереди сообщений: 2"), expect.stringContaining("не умеет останавливаться по просьбе Pooler")]);
+      expect(dialog.getByText(/^Агент забудет переписку/)).toBeTruthy();
+      fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
+      await closed(slot);
+      expect(orders(slot)).toEqual([]);
+    });
+    it("switches off only, and leaves the chats where they are", async () => {
+      const { slot, dialog } = await ask([waiting("1")]);
+      fireEvent.click(dialog.getByRole("button", { name: "Только выключить" }));
+      await closed(slot);
+      expect(orders(slot)).toEqual([off]);
+    });
+    it("switches off first and then moves every chat that can go", async () => {
+      const { slot, dialog } = await ask([waiting("1"), waiting("2"), blocked]);
+      fireEvent.click(dialog.getByRole("button", { name: "Выключить и перенести чаты (2)" }));
+      await closed(slot);
+      expect(orders(slot)).toEqual([off, moved("1"), moved("2")]);
+    });
+    it("names a chat whose move was refused, and moves the others", async () => {
+      const { slot, dialog } = await ask([waiting("1"), waiting("2")], { "native.moveThread": (input: { threadId: string }) => {
+        if (input.threadId === "1") throw Error("native-chat-process-unconfirmed");
+        return { currentAccountId: "second", accounts: [] };
+      } });
+      fireEvent.click(dialog.getByRole("button", { name: "Выключить и перенести чаты (2)" }));
+      const rest = within(await slot.findByRole("dialog", { name: "native@example.com" }));
+      expect(rest.getByText("Аккаунт выключен. Не удалось перенести чатов: 1. Они ждут в карточке аккаунта.")).toBeTruthy();
+      expect(rest.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Чат 1")]);
+      expect(orders(slot)).toEqual([off, moved("1"), moved("2")]);
+      fireEvent.click(rest.getAllByRole("button", { name: "Закрыть" }).at(-1)!);
+      await closed(slot);
+    });
+    it("moves nothing when the account could not be switched off", async () => {
+      const { slot, dialog } = await ask([waiting("1")], { "account.disable": () => { throw Error("Сервер отказал"); } });
+      fireEvent.click(dialog.getByRole("button", { name: "Выключить и перенести чат" }));
+      expect(await dialog.findByText("Сервер отказал")).toBeTruthy();
+      expect(orders(slot)).toEqual([off]);
+    });
+    it("says so when BB does not name the chats, and still lets the owner switch off", async () => {
+      let silent = true;
+      const { slot, dialog } = await ask([], { "native.accountChats": () => { if (silent) throw Error("BB does not answer"); return { chats: [waiting("1")] }; } });
+      expect(dialog.getByText(/^Не удалось узнать, какие чаты остаются/)).toBeTruthy();
+      expect(dialog.queryByRole("button", { name: /перенести/ })).toBeNull();
+      silent = false;
+      fireEvent.click(dialog.getByRole("button", { name: "Повторить" }));
+      expect(await dialog.findByText("Чатов на этом аккаунте: 1.")).toBeTruthy();
+      silent = true;
+      fireEvent.click(dialog.getByRole("button", { name: "Только выключить" }));
+      await closed(slot);
+      expect(orders(slot)).toEqual([off]);
+    });
   });
 
   it("through the common dialogs: the role, the smooth ceiling and the removal", async () => {

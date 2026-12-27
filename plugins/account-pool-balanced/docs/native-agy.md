@@ -679,6 +679,16 @@ bb pool account chats [<account-id>] --json
 accounts a chat can go to, with `blocked` where it cannot go now. `native.accountChats` returns every chat of one account,
 `closed` marks those that wait. Only the owner's page may call it.
 
+Before the page switches off an account that has chats, it lists them with their state, also those that go on for now, and offers
+two ways. **Disable only** leaves them here to wait. **Disable and move the chats** switches the account off first, so that nothing new
+starts on it, and then moves one chat after another to the chosen account. If the account cannot be switched off, nothing is moved.
+A chat that cannot be moved, or whose move is refused, is named with the reason and waits in the card. An account without chats is
+switched off without a question.
+
+The first session of a moved chat gets a short instruction from Pooler (`contributeInstructions` of BB): the agent remembers nothing, so
+it should read `bb thread log --self`, the files in the storage of the thread and the instructions of its role before it goes on. It is
+given until the chat has started on the new account, and not at all when the chat went back to the account with its history.
+
 An automated client with a key of its own does not use the queue of BB. It gets the refusal at once, as before.
 
 If the account is removed instead, its chats start elsewhere without their history, and the held messages go out too.

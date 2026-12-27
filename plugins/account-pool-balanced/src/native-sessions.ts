@@ -350,6 +350,8 @@ export class NativeSessions {
   /** Who may use these accounts has changed. Set by the server. */
   onAccessChanged:(accountIds:string[])=>void=()=>{};
   private access=new Map<string,string>();
+  /** Chats that the owner has moved and that have not started on the new account yet. Their launch reads it at once. */
+  private movedChats=new Set<string>();
   /** Bounded metadata of a successful owner action. No credential is ever part of it. */
   onManagementAudit:(entry:NativeManagementAudit)=>void=()=>{};
   /** The action is stored and reported; only its copy in the trail is waiting for the next write. */
@@ -445,6 +447,7 @@ export class NativeSessions {
         const lost=prior?.accountId===accountId?prior.moved?{reason:'moved' as const,at:createdAt}:prior.lost:
           prior&&!this.registered(prior.accountId)?{reason:'account-removed' as const,at:createdAt}:undefined;
         const home:ThreadHome={hostId,projectId,executorId,accountId,at:createdAt,...(lost?{lost}:{})};
+        this.movedChats.delete(threadId);
         // At the start most of them are stored already.
         if(JSON.stringify(home)!==JSON.stringify(prior))this.unsavedHomes.set(threadId,home);
       }
@@ -530,8 +533,12 @@ export class NativeSessions {
   async chatHome(scope:NativeThreadScope):Promise<{accountId:string;closed:boolean}|null>{
     if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
     const home=this.state.managed?await this.threadHome(scope):undefined;
+    this.noteMove(scope.threadId,home);
     return home?{accountId:home.accountId,closed:this.homeClosed(scope,home)}:null;
   }
+  private noteMove(threadId:string,home:ThreadHome|undefined){if(home?.moved)this.movedChats.add(threadId);else this.movedChats.delete(threadId);}
+  /** The next launch of this chat is the first one after its move. Known from the moment its message was let through. */
+  startsWithoutMemory(threadId:string){return this.movedChats.has(threadId);}
   /** Those of these chats that have an account, or that have this one. Reads only. */
   async homeChats(scopes:readonly NativeThreadScope[],accountId?:string):Promise<NativeHomeChat[]>{
     if(!this.state.managed)return [];
@@ -588,6 +595,7 @@ export class NativeSessions {
       catch{throw new NativeSessionError(503,'native-storage-unavailable');}
       this.unsavedHomes.delete(threadId);
       this.refusals.delete(threadId);
+      this.noteMove(threadId,next);
       for(const lease of this.threadLeases(scope))
         if(this.leftBehind(next,lease.executor.accountId))this.leaving.add(lease.id);else this.leaving.delete(lease.id);
     });
