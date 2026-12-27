@@ -24,6 +24,7 @@ export function answerThreads(sdk:{stub(path:string,answer:(...args:never[])=>un
     ...makeThreadResponse({projectId:'project-one',providerId:'acp-agy',createdAt:Date.UTC(2026,0,1,12),...thread}),environmentHostId:hostId});
   sdk.stub('threads.list',async(query:{archived?:boolean;includeHidden?:boolean}={})=>threads.map(whole).filter(thread=>
     (query.archived!==false||thread.archivedAt===null)&&(query.includeHidden===true||thread.visibility==='visible')));
+  sdk.stub('threads.queue.list',async()=>[]);
   sdk.stub('threads.get',async({threadId}:{threadId:string})=>{
     const found=threads.find(thread=>thread.id===threadId);
     if(!found)throw Object.assign(new Error('Thread not found'),{status:404,code:'thread_not_found'});

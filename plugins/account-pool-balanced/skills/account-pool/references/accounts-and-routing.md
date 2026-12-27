@@ -16,6 +16,7 @@ bb pool account list [--json]
 bb pool account remove <id>
 bb pool account enable <id>
 bb pool account disable <id>
+bb pool account chats [<id>] [--json]
 bb pool account priority <id> <n>
 bb pool account reorder <claude|codex|grok> <id>...
 bb pool account role <id> <primary|reserve>
@@ -35,6 +36,11 @@ settings and by `bb pool native status --json`. There the cap applies to both th
 weekly window. A refused launch reports `native-quota-reserved` (cap reached, only
 priority threads start), `native-quota-exhausted` or `native-chat-account-unavailable`
 (the account that holds the history of this chat is off).
+
+A message to a chat whose Antigravity account is off waits in the queue of BB and
+goes out when the account is enabled or the owner moves the chat. `account disable`
+prints the chats left waiting, `account chats --json` lists them. Never move a chat
+yourself: it loses the memory of the agent, so only the owner decides.
 
 Claude `--login` starts a PKCE session, prints a browser URL and session ID,
 then exits. Pipe the manual callback code to `account login-complete` with that

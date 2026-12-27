@@ -650,6 +650,59 @@ A chat without an open process can be moved with any launcher. So can a chat tha
 Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
 stored none, the first launch chooses an account like a new chat.
 
+### Chats of a closed account
+
+An account can be switched off, or closed to a project, while chats have their history on it. The next message of such a chat
+does not start and does not fail: Pooler holds it in the queue of BB (`message.dispatch`) and gives the reason there. A person,
+an agent and an automation are treated alike. The message goes out by itself
+
+- when the account serves the chat again, or
+- when the owner has moved the chat, then with the new account and without the agent's memory.
+
+If the change is made while Pooler is away, the message goes out after the start. Every held message is also checked again
+every five minutes. If the state of the account cannot be read, the message is held for ten seconds and checked again.
+**Send now** in the queue of BB goes past this check; that message is refused with `403 native-chat-account-unavailable`.
+
+A turn that was refused with this code is repeated once as soon as the account serves the chat again or the chat has been
+moved. Pooler looks at the last turn of the failed chats, stops the chat to drop the refused launch, and asks BB to retry that turn. What
+waits in the queue goes after it. A turn is left alone if somebody stopped it or sent another one, and if an automation or a
+workflow had sent it: these repeat their own work. If BB does not answer, Pooler asks again for five minutes.
+
+Only a turn refused within the last 24 hours is repeated, whether the account was switched on, the chat was moved or Pooler has
+started. An older one stays as it is: its work may have been done elsewhere by now. The messages that wait in the queue go out
+as usual. BB's own provider-retry may have queued the refused turn too; Pooler takes that row out of the queue by the same rule.
+
+The owner can move a chat without its refused turn: `"repeatFailedTurn": false` in `native.moveThread` (`true` if left out). Pooler
+records that in its retry journal, so the turn is not repeated later either, nor after a restart. If BB does not say which
+turn that is, or the record cannot be made, the chat is not moved. If the move itself is refused, the turn may be repeated as before. The
+page shows this as one checkbox, **Repeat the failed turn**, in every confirmation of a move, and only if one of the chats has such a
+turn. It is on by default. For several chats the answer holds for all of them.
+
+The card of the account lists the chats that wait, without archived ones, and can move one or all of them. The same list:
+
+```sh
+bb pool account chats [<account-id>] --json
+```
+
+`waiting` is their number. `state` is `running`, `failed` or `idle`, `queued` counts the messages in the queue, and `choices` names the
+accounts a chat can go to, with `blocked` where it cannot go now. `refusedTurn` marks a chat whose last turn would be repeated. `native.accountChats` returns every chat of one account,
+`closed` marks those that wait. Only the owner's page may call it.
+
+Before the page switches off an account that has chats, it lists them with their state, also those that go on for now, and offers
+two ways. **Disable only** leaves them here to wait. **Disable and move the chats** switches the account off first, so that nothing new
+starts on it, and then moves one chat after another to the chosen account. If the account cannot be switched off, nothing is moved.
+A chat that cannot be moved, or whose move is refused, is named with the reason and waits in the card. An account without chats is
+switched off without a question.
+
+The first session of a moved chat gets a short instruction from Pooler (`contributeInstructions` of BB): the agent remembers nothing, so
+it should read `bb thread log --self`, the files in the storage of the thread and the instructions of its role before it goes on. It is
+given until the chat has started on the new account, and not at all when the chat went back to the account with its history.
+What the agent reads this way goes to the model through the new account; the confirmation of a move says so before the owner agrees.
+
+An automated client with a key of its own does not use the queue of BB. It gets the refusal at once, as before.
+
+If the account is removed instead, its chats start elsewhere without their history, and the held messages go out too.
+
 ### Running sessions and refusals
 
 Limits apply only to new processes. A running session is never stopped for quota, so
@@ -663,9 +716,9 @@ sessions, another exit or proxy, the callers and the removal wait until the acco
 
 A running session whose chat the account no longer serves finishes its answer and then ends. This holds for an account
 that is switched off, for a chat whose project was removed, and for an automated run after automation was switched off.
-Pooler asks the launcher to stop with the same `"stopIfIdle": true` as below, and only while BB shows no turn in progress
-and no queued message. If the owner changes the setting back first, the request is withdrawn. The history stays with the
-account; the next message gets `403 native-chat-account-unavailable` until the account serves the chat again.
+Pooler asks the launcher to stop with the same `"stopIfIdle": true` as below, and only while BB shows no turn in progress.
+If the owner changes the setting back first, the request is withdrawn. The history stays with the
+account; the next message [waits](#chats-of-a-closed-account) until the account serves the chat again.
 
 A launcher that does not send `X-BB-Native-Stop-If-Idle: 1` cannot be asked: its session goes on until somebody
 closes it. `summary.closedChats` in `native.accounts` tells how many chats are still `open` on an account that is closed to
@@ -678,7 +731,7 @@ A refused launch gets one of these answers. The first three carry the time in th
 - `409 native-account-schedule`: the personal schedule is closed.
 - `409 native-quota-exhausted`: a window is used up.
 - `403 native-chat-account-unavailable`: the account that holds this chat is switched off or no
-  longer permitted for the project.
+  longer permitted for the project. Messages in BB wait instead, see [above](#chats-of-a-closed-account).
 - `409 native-chat-account-moved`: the owner has moved this chat. Its next process starts on the new account.
 
 A waiting session gets the same answer to its next `poll` when the quota ends in the meantime.

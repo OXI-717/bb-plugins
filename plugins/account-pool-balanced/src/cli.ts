@@ -6,6 +6,7 @@ import {
 import { modelRulesSchema } from "./model-rules.js";
 import {nativeProbeInputSchema} from './native-probe-wire.js';
 import { clientAccountScopeSchema } from "./client-scope.js";
+import type { NativeAccountChat, NativeAccountChats } from "./native-chats-wire.js";
 import type {MaintenanceStatus,PoolMaintenance} from './maintenance.js';
 import {z} from 'zod';
 import type {CursorStream} from './network-flights.js';
@@ -81,6 +82,7 @@ const HELP = [
   "  bb pool account remove <id>",
   "  bb pool account enable <id>",
   "  bb pool account disable <id>",
+  "  bb pool account chats [<id>] [--json]",
   "  bb pool account priority <id> <n>",
   "  bb pool account role <id> <primary|reserve>",
   '  bb pool account projects <id> <JSON|off>',
@@ -444,6 +446,13 @@ function formatJournal(entries: readonly AdminJournalEntry[]): string {
   ].join("\n") + "\n";
 }
 
+const CHAT_STATE = { running: "answering", failed: "last turn failed", idle: "idle" } as const;
+function waitingChatsText(chats: NativeAccountChat[]): string {
+  if (!chats.length) return "No chats wait for a closed account.\n";
+  return `Chats waiting for a closed account: ${chats.length}. They go on when the account is enabled, or after you move them on the Account Pooler page.\n` +
+    chats.map(chat => `  ${chat.id}  ${chat.title ?? "Untitled"} · ${CHAT_STATE[chat.state]}${chat.queued ? ` · queued messages: ${chat.queued}` : ""}\n`).join("");
+}
+
 export function registerPoolCli(
   bb: Pick<BbPluginApi, "cli" | "server" | "pluginId">,
   operations: PoolOperations,
@@ -462,7 +471,9 @@ export function registerPoolCli(
   checkNativeStopped?:(id:string)=>Promise<NativeCheckStoppedResult>,
   nativeEgress?:Pick<NativeEgress,'setWorkGateway'>,
   adminJournal?: Pick<AdminJournal, "list">,
+  accountChats: (accountId?: string) => Promise<NativeAccountChats> = async () => ({ chats: [] }),
 ): void {
+  const waitingChats = async (accountId?: string) => (await accountChats(accountId)).chats.filter(chat => chat.closed);
   bb.cli.register({
     name: "pool",
     summary:
@@ -506,6 +517,11 @@ export function registerPoolCli(
         name: "account-disable",
         summary: "Disable an account",
         usage: "bb pool account disable <id>",
+      },
+      {
+        name: "account-chats",
+        summary: "List the Antigravity chats that wait because their account is off or closed to them",
+        usage: "bb pool account chats [<id>] [--json]",
       },
       {
         name: "account-priority",
@@ -1010,6 +1026,14 @@ export function registerPoolCli(
                 : `  site: ${new URL(result.url).origin}\n`),
           };
         }
+        if (argv[0] === "account" && argv[1] === "chats") {
+          const json = argv.at(-1) === "--json", [raw, ...rest] = argv.slice(2, json ? -1 : undefined);
+          if (rest.length || raw?.startsWith("-")) throw new Error(HELP);
+          const id = raw === undefined ? undefined : accountIdInputSchema.parse({ id: raw }).id;
+          if (id !== undefined && !nativeSessions?.hasAccount(id) && !(await operations.list()).some(account => account.id === id)) throw new Error(`Account ${id} does not exist.`);
+          const chats = await waitingChats(id);
+          return { exitCode: 0, stdout: json ? JSON.stringify({ waiting: chats.length, chats }, null, 2) + "\n" : waitingChatsText(chats) };
+        }
         if (
           argv[0] === "account" &&
           ["remove", "enable", "disable"].includes(argv[1] ?? "")
@@ -1028,10 +1052,12 @@ export function registerPoolCli(
               : await operations.disable(id, by);
           if (account === null)
             throw new Error(`Account ${id} does not exist.`);
-          return {
-            exitCode: 0,
-            stdout: `${argv[1] === "enable" ? "Enabled" : "Disabled"} ${id}.\n`,
-          };
+          if (argv[1] === "enable") return { exitCode: 0, stdout: `Enabled ${id}.\n` };
+          // The account is off already, whether or not BB can name its chats now.
+          const left = account.provider !== "agy" ? "" : await waitingChats(id).then(
+            chats => chats.length ? waitingChatsText(chats) : "",
+            () => `Its chats could not be listed. Run bb pool account chats ${id} again.\n`);
+          return { exitCode: 0, stdout: `Disabled ${id}.\n${left}` };
         }
         if (argv[0] === "readiness") {
           const flags = parseFlags(argv.slice(1), ["json"], ["project"]);

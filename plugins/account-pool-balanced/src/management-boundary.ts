@@ -25,7 +25,7 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'remoteCodex.set',
   'remoteSubscription.set', 'remoteSubscription.refresh', 'remoteSubscription.clear',
   'native.leaseDetail', 'native.releaseUncertain', 'native.executorCallers', 'native.updateCallers',
-  'native.priorityReserve', 'native.priorityThreads', 'native.updatePriorityReserve',
+  'native.priorityReserve', 'native.priorityThreads', 'native.updatePriorityReserve', 'native.accountChats',
   'egress.scopeAccept', 'egress.scopeRevoke', 'egress.registerProxy',
   'native.addAccount', 'native.egress', 'native.setEgress', 'native.moveThread',
   'journal.list',

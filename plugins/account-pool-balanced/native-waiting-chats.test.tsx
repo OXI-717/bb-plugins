@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NativeWaitingChats } from "./native-waiting-chats";
+import type { NativeAccountChat } from "./src/native-chats-wire.js";
+
+afterEach(() => { cleanup(); window.localStorage.clear(); });
+const target = (accountId: string, more: Partial<NativeAccountChat["choices"][number]> = {}): NativeAccountChat["choices"][number] =>
+  ({ accountId, label: `${accountId}@example.com`, role: "primary", admission: { state: "open", opensAt: null, closedBy: null }, ...more });
+const chat = (id: string, more: Partial<NativeAccountChat> = {}): NativeAccountChat =>
+  ({ id, accountId: "old", title: `Чат ${id}`, project: "Витрина", state: "idle", queued: 0, closed: true, choices: [target("second"), target("third")], ...more });
+/** A pool that really forgets a chat after its move. */
+function pool(chats: NativeAccountChat[], refuse: Record<string, string> = {}, broken = false) {
+  const state = { chats, broken };
+  const load = vi.fn(async () => { if (state.broken) throw Error("Нет связи"); return { chats: state.chats }; });
+  const move = vi.fn(async ({ threadId }: { threadId: string }) => {
+    if (refuse[threadId]) throw Error(refuse[threadId]);
+    state.chats = state.chats.filter(({ id }) => id !== threadId);
+  });
+  const show = (changed = "a") => <NativeWaitingChats accountId="old" changed={changed} access={{ load, move }} />;
+  return { state, load, move, show, page: render(show()) };
+}
+
+describe("the chats that wait for a closed account", () => {
+  it("are counted and named with their state, and an account without them shows nothing", async () => {
+    const { page } = pool([chat("1", { state: "failed", queued: 2 }), chat("2", { title: null }), chat("3", { closed: false })]);
+    await page.findByText("Чатов ждут: 2.");
+    expect(page.getAllByRole("listitem")).toHaveLength(2);
+    expect(page.getByText("Витрина · последний ход не удался · в очереди сообщений: 2")).toBeTruthy();
+    expect(page.getByText("Тред без названия")).toBeTruthy();
+    const none = pool([chat("4", { closed: false })]);
+    await waitFor(() => expect(none.load).toHaveBeenCalled());
+    expect(none.page.container.querySelector("section")).toBeNull();
+  });
+  it("move one at a time only after a confirmation that names the loss", async () => {
+    const { page, move } = pool([chat("1"), chat("2")]);
+    fireEvent.change(await page.findByLabelText("Куда перенести"), { target: { value: "third" } });
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 1»" }));
+    const question = within(page.getByRole("group", { name: "Подтверждение переноса" }));
+    expect(question.getByText("Чатов к переносу: 1. Новый аккаунт: third@example.com.")).toBeTruthy();
+    expect(question.getByText(/Агент забудет переписку/)).toBeTruthy();
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.click(question.getByRole("button", { name: "Отмена" }));
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 1»" }));
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат" }));
+    await page.findByText("Чатов ждут: 1.");
+    expect(move.mock.calls).toEqual([[{ threadId: "1", accountId: "third", expectedAccountId: "old", historyLoss: "accepted" }]]);
+  });
+  it("move all together, and those that cannot go stay with the reason", async () => {
+    const { page, move } = pool([chat("1"), chat("2"), chat("3", { choices: [target("second", { blocked: "launcher" })] }), chat("4", { choices: [target("third")] }), chat("5")],
+      { 2: "native-chat-process-unconfirmed" });
+    await page.findByText("Чатов ждут: 5.");
+    expect(page.getByText(/не умеет останавливаться по просьбе Pooler/)).toBeTruthy();
+    expect(page.getByText("Этот аккаунт выключен или закрыт для проекта чата.")).toBeTruthy();
+    expect(page.getByRole("button", { name: "Перенести чат «Чат 3»" })).toHaveProperty("disabled", true);
+    fireEvent.click(page.getByRole("button", { name: "Перенести все (3)" }));
+    fireEvent.click(page.getByRole("button", { name: "Перенести чаты (3)" }));
+    await page.findByText("Чатов ждут: 3.");
+    // A refusal of one chat does not stop the others.
+    expect(move.mock.calls.map(([input]) => input.threadId)).toEqual(["1", "2", "5"]);
+    expect(page.getByRole("alert").textContent).toContain("Pooler ещё не знает, работает ли прежний процесс чата");
+  });
+  it("ask whether to repeat a refused turn only where one is, for one chat and for all", async () => {
+    const { page, move } = pool([chat("1"), chat("2", { state: "failed", refusedTurn: true }), chat("3"), chat("4")]);
+    expect(await page.findByText("Витрина · последнее сообщение не дошло до агента")).toBeTruthy();
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 1»" }));
+    expect(page.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(page.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 2»" }));
+    expect(page.getByText(/^Последнее сообщение чата не дошло/)).toBeTruthy();
+    fireEvent.click(page.getByRole("checkbox", { name: "Повторить сорвавшийся ход" }));
+    fireEvent.click(page.getByRole("button", { name: "Отмена" }));
+    // Another question begins with the usual answer.
+    fireEvent.click(page.getByRole("button", { name: "Перенести все (4)" }));
+    const box = page.getByRole("checkbox", { name: "Повторить сорвавшийся ход" });
+    expect(box).toHaveProperty("checked", true);
+    expect(page.getByText(/^Чатов, где последнее сообщение не дошло до агента из-за закрытого аккаунта: 1\./)).toBeTruthy();
+    fireEvent.click(box);
+    fireEvent.click(page.getByRole("button", { name: "Перенести чаты (4)" }));
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(4));
+    expect(move.mock.calls.every(([input]) => (input as { repeatFailedTurn?: boolean }).repeatFailedTurn === false)).toBe(true);
+  });
+  it("promise nothing to lose when a chat goes back to its memory, and say so when there is nowhere to go", async () => {
+    const back = pool([chat("1", { choices: [target("second", { keepsHistory: true })] })]);
+    fireEvent.click(await back.page.findByRole("button", { name: "Перенести чат «Чат 1»" }));
+    expect(back.page.getByText(/Ничего не потеряется/)).toBeTruthy();
+    cleanup();
+    const { page } = pool([chat("1", { choices: [] })]);
+    await page.findByText(/Перенести чаты сейчас некуда/);
+    expect(page.queryByRole("button", { name: /Перенести/ })).toBeNull();
+  });
+  it("stay on the page while they cannot be read again, and a first failure is said", async () => {
+    const { page, state, show, load } = pool([chat("1")]);
+    await page.findByText("Чатов ждут: 1.");
+    state.broken = true;
+    page.rerender(show("b"));
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(page.queryByRole("alert")).toBeNull();
+    expect(page.getByText("Чатов ждут: 1.")).toBeTruthy();
+    page.rerender(show("b"));
+    expect(load).toHaveBeenCalledTimes(2);
+    page.unmount();
+    page.container.remove();
+    const first = pool([chat("1")], {}, true);
+    expect((await first.page.findByRole("alert")).textContent).toContain("Не удалось узнать, какие чаты ждут");
+    first.state.broken = false;
+    fireEvent.click(first.page.getByRole("button", { name: "Повторить" }));
+    await first.page.findByText("Чатов ждут: 1.");
+    expect(first.page.queryByRole("alert")).toBeNull();
+  });
+});

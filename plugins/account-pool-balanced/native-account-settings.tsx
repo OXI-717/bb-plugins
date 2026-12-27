@@ -8,6 +8,7 @@ import {NativeCallersForm, type NativeCallersAccess} from './native-callers-form
 import {NativeLaunchAddress} from './native-launch-address';
 import type {NativeEgressView} from './src/native-egress-wire.js';
 import {NativePriorityReserveForm, type NativePriorityReserveAccess} from './native-priority-reserve-form';
+import {NativeWaitingChats, type NativeChatsAccess} from './native-waiting-chats';
 import {copy, type Copy} from './copy';
 import {readUiLanguage} from './ui-language';
 import {useCopy} from './use-copy';
@@ -22,6 +23,8 @@ export interface AccountCardParts {
   /** The block of the provider: what no other provider has. */
   specifics?: AccountSpecific[];
   accountId?: string;
+  /** Chats that cannot go on while this account is closed to them. */
+  waitingChats?: ReactNode;
 }
 
 type Update = (patch: Omit<NativePatch, 'accountId'>) => void;
@@ -35,7 +38,7 @@ export const accountMachines = (account: NativeAccount, hosts: Hosts, t?: Copy) 
   return [...new Set(account.executors.map(({hostId}) => machineName(hostId, hosts, resolved)))].join(', ');
 };
 
-export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve, t}: {
+export function nativeCardParts({account, pending, hosts, update, stuck, loadProjects, probe, callers, launchAddress, exitSaves, reserve, chats, chatsChanged, t}: {
   account: NativeAccount;
   pending: boolean;
   hosts: Hosts;
@@ -49,6 +52,9 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
   /** How many times an exit was saved while the page is open. */
   exitSaves: number;
   reserve: NativePriorityReserveAccess;
+  chats: NativeChatsAccess;
+  /** Differs when any account takes other chats than before: they are where these chats can go. */
+  chatsChanged: string;
   t?: Copy;
 }): AccountCardParts {
   const resolved = t ?? copy[readUiLanguage()];
@@ -56,6 +62,7 @@ export function nativeCardParts({account, pending, hosts, update, stuck, loadPro
   const several = account.executors.length > 1;
   return {
     accountId: account.accountId,
+    waitingChats: <NativeWaitingChats accountId={account.accountId} access={chats} changed={chatsChanged} />,
     capacity: <NativeCapacitySelect account={account} pending={pending} update={update} />,
     specifics: [
       ...(stuck ? [{title: ns.stuckPlaces, content: stuck}] : []),

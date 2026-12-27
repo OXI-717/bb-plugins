@@ -8,15 +8,16 @@ const TIMEOUT_MS=10_000;
 const rolesSchema=z.object({roles:z.record(z.string(),z.string()),threadIds:z.array(z.string())});
 const notFoundSchema=z.object({status:z.literal(404),code:z.literal('thread_not_found')});
 
+/** Without these names a row says less, but the threads can still be listed. */
+export async function readNames(read:()=>Promise<ReadonlyArray<{id:string;name:string}>>){
+  try{return new Map((await read()).map(({id,name})=>[id,name]));}catch{return new Map<string,string>();}
+}
+
 /** The threads offered for the priority reserve of one account, named as BB names them now.
  * A chosen thread that BB no longer lists stays in the answer with the reason. */
 export async function listPriorityThreads(sdk:Sdk,chosen:readonly string[],
   rule:(projectId:string,hostId:string|null)=>'project'|'machine'|null):Promise<NativePriorityThreads>{
   const signal=AbortSignal.timeout(TIMEOUT_MS);
-  // Without these names a row says less, but the threads can still be chosen.
-  const names=async(read:()=>Promise<ReadonlyArray<{id:string;name:string}>>)=>{
-    try{return new Map((await read()).map(({id,name})=>[id,name]));}catch{return new Map<string,string>();}
-  };
   // The thread list plugin owns the roles. When it cannot answer, no thread is taken for a conductor.
   const readConductors=async()=>{
     try{
@@ -27,8 +28,8 @@ export async function listPriorityThreads(sdk:Sdk,chosen:readonly string[],
   };
   const [all,projects,machines,marked]=await Promise.all([
     sdk.threads.list({archived:false,signal}),
-    names(()=>sdk.projects.list({includePersonal:true,signal})),
-    names(()=>sdk.hosts.list({signal})),
+    readNames(()=>sdk.projects.list({includePersonal:true,signal})),
+    readNames(()=>sdk.hosts.list({signal})),
     readConductors(),
   ]);
   const describe=(thread:Described,hostId:string|null,state:NativePriorityThread['state']):NativePriorityThread=>({

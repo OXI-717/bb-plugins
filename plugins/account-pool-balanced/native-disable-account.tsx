@@ -1,0 +1,62 @@
+import { useState } from "react";
+import { Button } from "./ui/components/ui/button";
+import { DialogFrame } from "./dialog-frame";
+import { ChatList, ChatTargetField, refusedTurns, useChatMoves, type NativeChatsAccess } from "./native-waiting-chats";
+import { RepeatField } from "./native-thread-move";
+import type { NativeAccountChat } from "./src/native-chats-wire.js";
+import { useCopy } from "./use-copy";
+
+/** What happens to the chats of an account that is being switched off. The owner decides: they wait here, or go on elsewhere without their memory. */
+export function NativeDisableAccount({ name, accountId, chats, enabled, busy, error, move, disable, retry, close }: {
+  name: string;
+  accountId: string;
+  /** Null: BB did not say which chats there are. */
+  chats: NativeAccountChat[] | null;
+  enabled: boolean;
+  busy: boolean;
+  error: string | null;
+  move: NativeChatsAccess["move"];
+  /** Switches the account off, then does the rest. Neither is done when the first is refused. */
+  disable: (then?: () => Promise<void>) => Promise<void>;
+  retry: () => void;
+  close: () => void;
+}) {
+  const t = useCopy(), w = t.nativeDisable, tm = t.nativeThreadMove;
+  const moves = useChatMoves(accountId, chats ?? [], move);
+  /** What is left after a refused move. The account is off by then. */
+  const [left, setLeft] = useState<NativeAccountChat[] | null>(null);
+  const { target, movable, progress } = moves;
+  const alone = () => disable(async () => close());
+  const withChats = () => disable(async () => {
+    const list = movable;
+    if (await moves.run(list, async () => undefined) === 0) close();
+    else setLeft(chats);
+  });
+  if (left) return <DialogFrame title={name} footer={<><span className="flex-1" /><Button onClick={close}>{t.common.close}</Button></>}>
+    <p role="alert" className="text-sm">{w.partly(moves.errors.size)}</p>
+    <div className="text-sm"><ChatList chats={left.filter(chat => moves.errors.has(chat.id))} moves={moves} /></div>
+  </DialogFrame>;
+  return <DialogFrame title={w.title(name)} footer={<div className="flex w-full flex-wrap justify-end gap-2">
+    <Button variant="outline" disabled={busy} onClick={close}>{t.common.cancel}</Button>
+    <Button variant={movable.length ? "outline" : undefined} disabled={busy || !enabled} onClick={() => void alone()}>{w.only}</Button>
+    {movable.length > 0 && <Button disabled={busy || !enabled} onClick={() => void withChats()}>
+      {progress ? t.nativeWaitingChats.progress(progress.done + 1, progress.total) : w.withChats(movable.length)}</Button>}
+  </div>}>
+    {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error}</p>}
+    {chats === null ? <p role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+      {w.unknown}<Button size="sm" variant="outline" disabled={busy} onClick={retry}>{t.common.retry}</Button>
+    </p> : <div className="min-w-0 space-y-3 text-sm">
+      <p><strong>{w.count(chats.length)}</strong> {w.stay}</p>
+      {/* Above the list: what a move costs must be seen however many chats there are. */}
+      <section aria-label={w.moveAria} className="space-y-2 rounded-md border border-warning/40 p-3">
+        <ChatTargetField moves={moves} disabled={busy} />
+        {target && movable.length > 0 && <>
+          <p>{moves.keepsHistory(movable) ? tm.keepsHistory : tm.losesHistory}</p>
+          <p className="text-muted-foreground">{t.nativeWaitingChats.after}</p>
+          <RepeatField count={refusedTurns(movable)} of={movable.length} checked={moves.repeat} disabled={busy} onChange={moves.setRepeat} />
+        </>}
+      </section>
+      <ChatList chats={chats} moves={moves} />
+    </div>}
+  </DialogFrame>;
+}

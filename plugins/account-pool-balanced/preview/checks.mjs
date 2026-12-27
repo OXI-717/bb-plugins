@@ -359,9 +359,30 @@ export async function checks(page, {name, expect}, check) {
     return;
   }
   if (name === 'closed-chats') {
+    await agy.getByRole('button', {name: 'Действия: native@example.com', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Выключить', exact: true}).click();
+    const forgets = 'Агент забудет переписку: она хранится на прежнем аккаунте. Сообщения в BB останутся: на новом аккаунте агент сначала прочитает ленту и файлы чата.';
+    const question = page.getByRole('dialog', {name: 'Выключить native@example.com?'});
+    await visible(question.getByText('Чатов на этом аккаунте: 4.', {exact: true}));
+    check(await question.getByRole('listitem').count() === 4, 'a chat is not named');
+    await visible(question.getByText(forgets, {exact: true}));
+    // The buttons are off while the page reads the accounts again.
+    await visible(question.locator('button:enabled').filter({hasText: 'Выключить и перенести чаты (3)'}));
+    await question.getByRole('button', {name: 'Только выключить', exact: true}).click();
     await visible(row.getByText('Выключен', {exact: true}));
+    check(await question.count() === 0, 'the question stays after its answer');
+    // On a phone BB keeps a closed menu inert below the screen. The runner would measure it as a part of the page.
+    await page.evaluate(() => document.querySelectorAll('[data-persistent-drawer-content][inert]').forEach(menu => menu.remove()));
     await row.click();
-    await visible(agy.getByRole('region', {name: 'native@example.com'}).getByText(expect, {exact: true}));
+    const card = agy.getByRole('region', {name: 'native@example.com'}), waiting = card.getByRole('region', {name: 'Чаты, которые ждут этот аккаунт'});
+    await visible(card.getByText(expect, {exact: true}));
+    await visible(waiting.getByText('Чатов ждут: 4.', {exact: true}));
+    // One of them has a process that cannot be asked to stop.
+    await waiting.getByRole('button', {name: 'Перенести все (3)', exact: true}).click();
+    await visible(waiting.getByText(forgets, {exact: true}));
+    await waiting.getByRole('checkbox', {name: 'Повторить сорвавшийся ход', exact: true}).uncheck();
+    await waiting.getByRole('button', {name: 'Перенести чаты (3)', exact: true}).click();
+    await visible(waiting.getByText('Чатов ждут: 1.', {exact: true}));
     return;
   }
   if (name === 'priority-threads') {

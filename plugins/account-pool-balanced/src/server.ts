@@ -21,6 +21,9 @@ import {PoolMaintenance} from './maintenance.js';
 import {guardDecision,serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
+import type {ChatHomes,TurnRecovery} from "./closed-chats.js";
+import {listAccountChats} from "./native-account-chats.js";
+import {MOVED_CHAT_HINT} from "./moved-chat-hint.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
@@ -364,7 +367,8 @@ export function createAccountPoolPlugin(
         'environment' in thread&&thread.environment?.hostId===hostId;
       // Only a settled thread with nothing queued has finished its turn. A failed one is told apart; any other state proves nothing.
       const settled=own&&thread.queuedMessageCount===0;
-      return {finished:settled&&thread.status==='idle',failed:settled&&thread.status==='error',since:thread.updatedAt};
+      return {finished:settled&&thread.status==='idle',failed:settled&&thread.status==='error',
+        held:own&&!settled&&(thread.status==='idle'||thread.status==='error'),since:thread.updatedAt};
     };
     await nativeSessions.initialize();
     registerNativeUnlockRpc(bb,nativeSessions);
@@ -392,7 +396,12 @@ export function createAccountPoolPlugin(
       bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-add',...result}));
       return result;
     };
+    /** Set below, before any of the calls that use it can come. */
+    let recovery:TurnRecovery|null=null;
+    const accountChats=async(accountId?:string)=>nativeSessions.managed()&&await routing.isProviderEnabled('agy')
+      ? listAccountChats(bb.sdk,(scopes,id)=>nativeSessions.homeChats(scopes,id),threadId=>routing.isBypassed(threadId),recovery!.repeats,accountId):{chats:[]};
     const nativeOwner:NativeOwnerActions={
+      accountChats:async accountId=>nativeSessions.hasAccount(accountId)?accountChats(accountId):null,
       leaseDetail:leaseId=>nativeSessions.leaseDetail(leaseId),
       executorCallers:(accountId,executorId)=>nativeSessions.executorCallers(accountId,executorId),
       releaseUncertain:async input=>{
@@ -798,19 +807,32 @@ export function createAccountPoolPlugin(
       'acp-opencode-kimi-highspeed':'kimi',
       'acp-grok':'grok',
     };
+    const homes: ChatHomes = {
+      closed: async scope => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
+        await operations.isRoutingEnabled("agy") && (await nativeSessions.chatHome(scope))?.closed === true,
+      find: async threadId => {
+        const scope = await nativeScope(threadId);
+        return scope && nativeSessions.chatHome(scope);
+      },
+      attach: value => { recovery = value; },
+    };
     await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{
       const provider=retryProviders[providerId];
       if (lost && provider === "codex" && externalCodex()) return !await routing.isBypassed(threadId);
       if (remote && provider === "codex") return false;
-      return !!provider && !await routing.isBypassed(threadId) &&
-        await operations.isRoutingEnabled(provider) && await operations.hasUsableEnabledAccount(provider);
+      if (!provider || await routing.isBypassed(threadId) || !await operations.isRoutingEnabled(provider)) return false;
+      // The repeated turn of a chat whose only account is off waits in the queue, like any other message to it.
+      return await operations.hasUsableEnabledAccount(provider) || (lost === true && provider === "agy" && await homes.find(threadId) !== null);
     },now, Math.random, externalCodex, threadRelease.settled, {
       refusal: (threadId, providerId) => {
         const provider = retryProviders[providerId];
         return provider ? hub.quotaRefusal(threadId, provider) : null;
       },
       availableAt: (need, until, from) => hub.quotaAvailableAt(need, until, from),
-    });
+    }, homes);
+    // BB gives it to a new agent session only; a running one keeps what it began with.
+    bb.agents.contributeInstructions(({threadId}) => nativeSessions.startsWithoutMemory(threadId) ? MOVED_CHAT_HINT : null);
+    nativeSessions.onAccessChanged = accountIds => recovery?.reopened({ accountIds });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{
@@ -985,18 +1007,23 @@ export function createAccountPoolPlugin(
       return {hostId,projectId:thread.projectId,threadId};
     };
     const selection={
-      async move({threadId,accountId,expectedAccountId}:NativeMoveThreadInput){
+      async move({threadId,accountId,expectedAccountId,repeatFailedTurn}:NativeMoveThreadInput){
         const scope=await nativeScope(threadId);
         if(!scope)throw Error('Тред не использует аккаунты Antigravity пула');
-        await nativeSessions.moveThread(scope,accountId,expectedAccountId);
-        if(accountId!==expectedAccountId)await threadRelease.request(threadId);
+        const move=()=>nativeSessions.moveThread(scope,accountId,expectedAccountId);
+        await (repeatFailedTurn===false?recovery!.withoutRepeat(threadId,move):move());
+        if(accountId!==expectedAccountId){
+          await threadRelease.request(threadId);
+          recovery?.reopened({threadId});
+        }
         return nativeSessions.threadChoices(scope);
       },
       async choices(threadId:string){
         const context=await selectionContext(threadId);
         if(!context){
           const scope=await nativeScope(threadId);
-          return {...unavailable(),...(scope?{native:await nativeSessions.threadChoices(scope)}:{})};
+          return {...unavailable(),...(scope?{native:{...await nativeSessions.threadChoices(scope),
+            ...(await recovery!.repeats(await bb.sdk.threads.get({threadId}))?{refusedTurn:true as const}:{})}}:{})};
         }
         const result=await localChoices(context);
         return (await selectionContext(threadId))?.key===context.key ? result : unavailable();
@@ -1113,7 +1140,7 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal);
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);

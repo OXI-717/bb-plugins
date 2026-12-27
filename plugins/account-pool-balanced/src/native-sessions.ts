@@ -196,11 +196,14 @@ export const NATIVE_IDLE_SEARCH_MS=5_000;
 const IDLE_CHECK_MS=1_500;
 /** What BB says about the turn of one thread. `since` only orders the candidates. */
 /** `failed`: the last turn ended with an error and none is running. */
-export interface NativeTurnState {finished:boolean;failed?:boolean;since:number}
+/** `held`: no turn runs, only messages wait in the queue of BB. */
+export interface NativeTurnState {finished:boolean;failed?:boolean;held?:boolean;since:number}
+/** A chat that has begun: its account, whether that account is closed to it, and where it could go. */
+export interface NativeHomeChat {threadId:string;accountId:string;closed:boolean;accounts:NativeThreadChoices['accounts']}
 /** Stands for every project no executor names. Not a valid project identifier. */
 const ANY_PROJECT='*';
 type DistributiveOmit<T,K extends PropertyKey>=T extends unknown?Omit<T,K>:never;
-interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>}
+interface Storage {get<T>(key:string):Promise<T|null|undefined>;set(key:string,value:unknown):Promise<void>;list?(prefix:string):Promise<string[]>}
 const KEY='native-agy-sessions-v1';
 export const NATIVE_LEASE_MS=30_000;
 /**
@@ -344,6 +347,11 @@ export class NativeSessions {
   onSlotsUnreadable:()=>void=()=>{};
   /** A chat asked to start on an account that is no longer its own, so BB repeats an old launch. */
   onStaleLaunch:(threadId:string)=>void=()=>{};
+  /** Who may use these accounts has changed. Set by the server. */
+  onAccessChanged:(accountIds:string[])=>void=()=>{};
+  private access=new Map<string,string>();
+  /** Chats that the owner has moved and that have not started on the new account yet. Their launch reads it at once. */
+  private movedChats=new Set<string>();
   /** Bounded metadata of a successful owner action. No credential is ever part of it. */
   onManagementAudit:(entry:NativeManagementAudit)=>void=()=>{};
   /** The action is stored and reported; only its copy in the trail is waiting for the next write. */
@@ -412,6 +420,31 @@ export class NativeSessions {
     this.persistedBlockers=this.countBlockers();
     // Sessions admitted by a release without this list are remembered as of their request.
     await this.rememberThreads();
+    this.access=this.accessNow();
+    await this.restoreMoves();
+  }
+  /** A message can go out past the pool ("Send now"), so nobody may ask about the chat before its launch. */
+  private async restoreMoves(){
+    try{
+      const keys=await this.storage.list?.(THREAD_HOME_KEY)??[];
+      await Promise.all(keys.map(async key=>{
+        const home=threadHomeSchema.safeParse(await this.storage.get(key)).data;
+        if(home?.moved&&this.registered(home.accountId))this.movedChats.add(key.slice(THREAD_HOME_KEY.length));
+      }));
+    }catch{/* The next message through the pool finds it out. */}
+  }
+  /** What decides which chats an account takes, by account. */
+  private accessNow(){
+    const byAccount=new Map<string,unknown[]>();
+    for(const {id,accountId,enabled,projectIds,projects,callerIds} of this.state.executors)
+      byAccount.set(accountId,[...byAccount.get(accountId)??[this.state.managed,this.draining(accountId).drainAllProjects],[id,enabled,projectIds,projects,callerIds]]);
+    return new Map([...byAccount].map(([accountId,rules])=>[accountId,JSON.stringify(rules)]));
+  }
+  private reportAccess(){
+    const before=this.access;
+    this.access=this.accessNow();
+    const changed=[...this.access].filter(([accountId,rules])=>before.get(accountId)!==rules).map(([accountId])=>accountId);
+    if(changed.length)try{this.onAccessChanged(changed);}catch{/* The chats wait for their next look. */}
   }
   private async rememberThreads(at?:number){
     const admitted=this.state.leases.filter(l=>l.kind==='task'&&l.state!=='queued');
@@ -425,6 +458,7 @@ export class NativeSessions {
         const lost=prior?.accountId===accountId?prior.moved?{reason:'moved' as const,at:createdAt}:prior.lost:
           prior&&!this.registered(prior.accountId)?{reason:'account-removed' as const,at:createdAt}:undefined;
         const home:ThreadHome={hostId,projectId,executorId,accountId,at:createdAt,...(lost?{lost}:{})};
+        this.movedChats.delete(threadId);
         // At the start most of them are stored already.
         if(JSON.stringify(home)!==JSON.stringify(prior))this.unsavedHomes.set(threadId,home);
       }
@@ -492,13 +526,40 @@ export class NativeSessions {
     const home=await this.threadHome(scope);
     return this.tail.then(()=>{
       if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      return {currentAccountId:home?.accountId??null,accounts:this.accountsFor(scope,home)};
+    });
+  }
+  private accountsFor(scope:NativeThreadScope,home:ThreadHome|undefined):NativeThreadChoices['accounts']{
       const permitted=this.state.executors.filter(e=>this.allowed(e,scope));
-      return {currentAccountId:home?.accountId??null,accounts:[...new Set(permitted.map(e=>e.accountId))].map(accountId=>{
+      return [...new Set(permitted.map(e=>e.accountId))].map(accountId=>{
         const executor=permitted.find(e=>e.accountId===accountId)!,{label,role}=this.routing(executor) as {label?:string;role:'primary'|'reserve'};
         const name=label??executor.label,blocked=home&&home.accountId!==accountId?this.moveBlocked(scope,accountId):null;
         return {accountId,...(name?{label:name}:{}),role:projectRole({projects:executor.projects,role},scope.projectId),admission:this.accountAdmission(executor,{projectId:scope.projectId,begun:home!==undefined}),
           ...(blocked?{blocked}:{}),...(home?.moved?.from.accountId===accountId?{keepsHistory:true as const}:{})};
-      })};
+      });
+  }
+  /** The next launch of this chat would be refused, because the account with its history is closed to it. */
+  private homeClosed(scope:NativeThreadScope,home:ThreadHome){return !this.allowed(this.homeExecutor(home,scope),scope);}
+  /** Where this chat goes on, read at once: a message waits for the answer. Null for a chat without an account. */
+  async chatHome(scope:NativeThreadScope):Promise<{accountId:string;closed:boolean}|null>{
+    if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+    const home=this.state.managed?await this.threadHome(scope):undefined;
+    this.noteMove(scope.threadId,home);
+    return home?{accountId:home.accountId,closed:this.homeClosed(scope,home)}:null;
+  }
+  private noteMove(threadId:string,home:ThreadHome|undefined){if(home?.moved)this.movedChats.add(threadId);else this.movedChats.delete(threadId);}
+  /** The next launch of this chat is the first one after its move. Known from the moment its message was let through. */
+  startsWithoutMemory(threadId:string){return this.movedChats.has(threadId);}
+  /** Those of these chats that have an account, or that have this one. Reads only. */
+  async homeChats(scopes:readonly NativeThreadScope[],accountId?:string):Promise<NativeHomeChat[]>{
+    if(!this.state.managed)return [];
+    const homes=await Promise.all(scopes.map(async scope=>({scope,home:await this.threadHome(scope)})));
+    const found=homes.filter(({home})=>home&&(accountId===undefined||home.accountId===accountId)) as Array<{scope:NativeThreadScope;home:ThreadHome}>;
+    await Promise.all(found.map(({scope})=>this.settleResting(scope)));
+    return this.tail.then(()=>{
+      if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
+      return found.filter(({home})=>this.registered(home.accountId)).map(({scope,home})=>({threadId:scope.threadId,accountId:home.accountId,
+        closed:this.homeClosed(scope,home),accounts:this.accountsFor(scope,home).filter(account=>account.accountId!==home.accountId)}));
     });
   }
   private threadLeases({hostId,projectId,threadId}:NativeThreadScope){
@@ -545,6 +606,7 @@ export class NativeSessions {
       catch{throw new NativeSessionError(503,'native-storage-unavailable');}
       this.unsavedHomes.delete(threadId);
       this.refusals.delete(threadId);
+      this.noteMove(threadId,next);
       for(const lease of this.threadLeases(scope))
         if(this.leftBehind(next,lease.executor.accountId))this.leaving.add(lease.id);else this.leaving.delete(lease.id);
     });
@@ -676,7 +738,7 @@ export class NativeSessions {
       const notify=changed||this.writePending;
       this.writePending=false;
       this.persistedBlockers=this.countBlockers();
-      if(notify)this.onChange();
+      if(notify){this.onChange();this.reportAccess();}
       return result;
     });
   }
@@ -2128,9 +2190,9 @@ export class NativeSessions {
   }
   private async turnFinished(lease:Lease,budget?:NativeDeadline){
     if(!this.canStop(lease))return false;
-    const {finished,failed}=await this.askTurn(lease,budget);
-    // A chat is often moved because its last turn failed on this account.
-    return finished||(failed===true&&this.mustEnd(lease));
+    const {finished,failed,held}=await this.askTurn(lease,budget);
+    // A chat is often moved because its last turn failed on this account. While the account is closed, nothing in the queue goes here.
+    return finished||(failed===true&&this.mustEnd(lease))||(held===true&&this.closedTo(lease));
   }
   /** Shall this session end after its answer, whether or not anybody waits for its slot? */
   private mustEnd(lease:Lease){return this.leaving.has(lease.id)||this.closedTo(lease);}

@@ -157,6 +157,9 @@ export const nativeThreadChoicesSchema = z.object({
     /** The chat was moved away and has not started elsewhere: its history is here. */
     keepsHistory: z.literal(true).optional(),
   }).strict()).max(32),
+  /** A closed account refused the last turn of this chat within the last 24 hours. Pooler repeats it after a move,
+   * unless the move says `repeatFailedTurn: false`. */
+  refusedTurn: z.literal(true).optional(),
 }).strict();
 export type NativeThreadChoices = z.infer<typeof nativeThreadChoicesSchema>;
 export type NativeMoveBlock = NonNullable<NativeThreadChoices['accounts'][number]['blocked']>;
@@ -167,6 +170,8 @@ export const nativeMoveThreadInputSchema = z.object({
   /** The account the owner saw; the move is refused if it is another one by now. */
   expectedAccountId: nativeAccountIdSchema,
   historyLoss: z.literal('accepted'),
+  /** `false`: the turn that a closed account refused before the move is never repeated. Queued messages still go out. */
+  repeatFailedTurn: z.boolean().optional(),
 }).strict();
 export type NativeMoveThreadInput = z.infer<typeof nativeMoveThreadInputSchema>;
 

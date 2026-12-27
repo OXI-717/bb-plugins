@@ -6,10 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeHostResponse, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { build } from "esbuild";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { AccountPoolHub } from "./hub.js";
+import { EXECUTOR } from "./native-owner-test-fixture.js";
 import { createAccountPoolPlugin } from "./server.js";
 import { vpnProof } from "./vpn-test-fixture.js";
 
@@ -63,6 +64,11 @@ async function version(): Promise<void> {
     system: { providerStates: async () => ({ providers: [] }) },
     plugins: { list: async () => ({ plugins: [{ id: "account-pool", enabled: true }] }) as never },
   } });
+  // A failed chat whose last turn BB does not show: the search for refused turns holds its place and waits for its next try.
+  let searches = 0;
+  host.harness.sdk.stub("threads.list", (async () => [{ ...makeThreadResponse({ id: "refused", projectId: "project-one", providerId: "acp-agy", status: "error" }),
+    environmentHostId: "host-one" }]) as never);
+  host.harness.sdk.stub("threads.events.list", (async () => { searches++; throw new Error("BB does not answer"); }) as never);
   const register = host.bb.background.service.bind(host.bb.background);
   host.bb.background.service = (name, service) => {
     const record = { name, start: service.start.bind(service) };
@@ -76,7 +82,7 @@ async function version(): Promise<void> {
     usageUrl: "data:application/json,{}", upstreamOrigins: `claude=${url}` })(host.bb);
   const { behavior, lifecycle } = host.harness;
   await behavior.callRpc("account.add", { provider: "claude", source: { kind: "api-key", apiKey: "sk-synthetic" }, label: null, priority: 100 });
-  const services = ["hub", "network-policy", "lost-turn-recovery", "network-retry-recovery", "native-quota", "egress-retention", "browser-exit"]
+  const services = ["hub", "network-policy", "lost-turn-recovery", "network-retry-recovery", "refused-turn-recovery", "native-quota", "egress-retention", "browser-exit"]
     .map(name => behavior.runService(name));
   // Not expect.poll: vitest keeps its callback, and with it this host, until the end of the test.
   while (!JSON.parse((await behavior.runCli(["status", "--json"])).stdout!).accepting) await new Promise(resolve => { setTimeout(resolve, 20); });
@@ -93,6 +99,14 @@ async function version(): Promise<void> {
   for (let index = 0; index < 5; index++) expect(await (await send("short")).text()).toContain("message_stop");
   const running = await send("long");
   expect(alive()).toEqual(expect.arrayContaining(["hub", "accounts", "quotas", "affinity"]));
+  // The change of a native account reaches the same search through its listener.
+  const cli = async (...args: string[]) => expect((await behavior.runCli(args)).exitCode).toBe(0);
+  await cli("native", "configure", JSON.stringify(EXECUTOR));
+  await cli("native", "mode", "managed");
+  await cli("account", "disable", EXECUTOR.accountId);
+  const before = searches;
+  await cli("account", "enable", EXECUTOR.accountId);
+  while (searches === before) await new Promise(resolve => { setTimeout(resolve, 20); });
   for (const service of services) service.controller.abort();
   await Promise.all(services.map(service => service.done));
   await lifecycle.dispose();
@@ -103,7 +117,7 @@ async function version(): Promise<void> {
 
 it("leaves nothing of an unloaded version in memory", async () => {
   await version();
-  expect(connections).toHaveLength(7);
+  expect(connections).toHaveLength(8);
   // Finalizers let go of some objects only in the next round. A look at a weak reference in between would hold its target.
   for (let round = 0; round < 6; round++) {
     await new Promise(resolve => { setTimeout(resolve, 10); });

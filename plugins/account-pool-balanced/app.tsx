@@ -75,14 +75,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "./ui/components/ui/collapsible";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/components/ui/dialog";
+import { Dialog } from "./ui/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -120,6 +113,9 @@ import {
   modelFamilySchema,
   statusSchema,
 } from "./src/contracts.js";
+import { DialogFrame } from "./dialog-frame";
+import { NativeDisableAccount } from "./native-disable-account";
+import type { NativeAccountChat } from "./src/native-chats-wire.js";
 import { NativeLeaseRelease, NativeStuckPlaces } from "./native-lease-release";
 import { blockingResetAt, thresholdFor } from "./src/quota.js";
 import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
@@ -138,6 +134,8 @@ type DialogState =
   | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
   | { kind: "draft-account"; provider: "claude" | "codex" | "grok" | "agy"; signIn: boolean }
   | { kind: "native-login"; accountId: string }
+  /** The account has chats that stay with it. Null: BB did not name them. */
+  | { kind: "native-disable"; accountId: string; chats: NativeAccountChat[] | null }
   | { kind: "api-key"; provider: PoolProvider }
   | null;
 
@@ -1089,42 +1087,6 @@ function AuthorizationUrlRow({
   );
 }
 
-function DialogFrame({
-  title,
-  children,
-  footer,
-  className,
-}: {
-  title: string;
-  children: ReactNode;
-  footer: ReactNode;
-  className?: string;
-}) {
-  const t = useCopy().common;
-  return (
-    <DialogContent
-      hideCloseButton
-      className={cn(
-        "max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto]",
-        className,
-      )}
-    >
-      <DialogHeader className="flex-row items-start justify-between gap-4 space-y-0">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogClose aria-label={t.close} className="shrink-0 cursor-pointer rounded-sm opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
-          <Icon name="X" className="size-4" />
-        </DialogClose>
-      </DialogHeader>
-      <div className="min-h-0 space-y-5 overflow-y-auto">{children}</div>
-      {footer === null ? null : (
-        <DialogFooter className="pool-settings-footer flex-row items-center gap-2 sm:space-x-0">
-          {footer}
-        </DialogFooter>
-      )}
-    </DialogContent>
-  );
-}
-
 function ConfigFieldRow({
   compact = false,
   label,
@@ -1358,7 +1320,8 @@ function AccountPoolSettings() {
     dialog?.kind === "priority" ||
     dialog?.kind === "role" ||
     dialog?.kind === "cap" ||
-    dialog?.kind === "remove"
+    dialog?.kind === "remove" ||
+    dialog?.kind === "native-disable"
       ? (accounts.find((account) => account.id === dialog.accountId) ?? null)
       : null;
   /** Both lists at once: a change can concern either. */
@@ -1561,6 +1524,16 @@ function AccountPoolSettings() {
     if (value === config.reserveDrainHours) return;
     await saveRouting({ reserveDrainHours: value });
   }
+  /** Only a Google account keeps the memory of its chats, so only there switching off concerns them. */
+  async function toggleAccount(account: PoolAccount): Promise<void> {
+    if (account.enabled && account.native) {
+      const chats = await rpc.call("native.accountChats", { accountId: account.id }).then(answer => answer?.chats ?? [], () => null);
+      if (chats === null || chats.length > 0) { setDialog({ kind: "native-disable", accountId: account.id, chats }); return; }
+    }
+    await rpc.call(account.enabled ? "account.disable" : "account.enable", { id: account.id });
+    // Its chats may be gone since the question.
+    setDialog(null);
+  }
   async function accountAction(
     account: PoolAccount,
     action: AccountAction,
@@ -1590,9 +1563,7 @@ function AccountPoolSettings() {
     if (action === "refresh") return checkQuota(account);
     await run(`${action}-${account.id}`, async () => {
       if (action === "toggle")
-        await rpc.call(account.enabled ? "account.disable" : "account.enable", {
-          id: account.id,
-        });
+        await toggleAccount(account);
       if (action === "drain")
         await rpc.call("account.setDrainOnce", { accountId: account.id, enabled: !account.drainOnce });
       if (action === "lend")
@@ -1714,6 +1685,8 @@ function AccountPoolSettings() {
   const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
     check={leaseId => void checkNativeStopped(leaseId)}
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
+  const chatsChanged = JSON.stringify([nativeAccounts?.selectionRevision, nativeAccounts?.accounts.map(({ admission, summary }) =>
+    [admission?.state, summary?.drainAllProjects, summary?.closedChats])]);
   /** What stands in the common blocks of the card where the official Google client needs a control of its own. */
   const cardParts = (account: PoolAccount): AccountCardParts => account.native ? nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
@@ -1735,6 +1708,11 @@ function AccountPoolSettings() {
       save: input => rpc.call("native.updatePriorityReserve", input),
       saved: refreshNative,
     },
+    chats: {
+      load: accountId => rpc.call("native.accountChats", { accountId }),
+      move: input => rpc.call("native.moveThread", input),
+    },
+    chatsChanged,
   }) : {};
   const dragged = ({ id }: { id: string | number }) => accounts.filter(account => account.id === id).map(accountFullName).join();
   /** What a screen reader says while an account is moved. */
@@ -2380,7 +2358,8 @@ function AccountPoolSettings() {
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {
-          if (!open) closeDialog();
+          // While chats move, closing would hide which of them stayed.
+          if (!open && !(dialog?.kind === "native-disable" && pending !== null)) closeDialog();
         }}
       >
         {dialog?.kind === "priority" && selectedAccount !== null ? (
@@ -2601,6 +2580,13 @@ function AccountPoolSettings() {
             />
           </DialogFrame>
         ) : null}
+        {dialog?.kind === "native-disable" && selectedAccount !== null ? <NativeDisableAccount name={accountFullName(selectedAccount)} accountId={selectedAccount.id}
+          chats={dialog.chats} enabled={selectedAccount.enabled} busy={pending !== null} error={error?.text() ?? null} close={closeDialog}
+          move={input => rpc.call("native.moveThread", input)} retry={() => void accountAction(selectedAccount, "toggle")}
+          disable={then => run(`toggle-${selectedAccount.id}`, async () => {
+            await rpc.call("account.disable", { id: selectedAccount.id });
+            await then?.();
+          })} /> : null}
         {dialog?.kind === "remove" && selectedAccount !== null ? (
           <DialogFrame
             title={d.remove(accountFullName(selectedAccount))}
@@ -2900,6 +2886,7 @@ function AccountCard({
         {lent && <SettingsBadge>{a.allProjectsForNow}</SettingsBadge>}
       </div>
       {account.closedChats && <p role="status" className={cn("text-sm", account.closedChats.lasting > 0 ? "text-warning-text" : "text-muted-foreground")}>{closedChatsText(account.closedChats)}</p>}
+      {parts.waitingChats}
       <TeamKeysNotice account={account} threshold={threshold} />
       <div className="space-y-3">
         <AccountQuotas account={account} threshold={threshold} />

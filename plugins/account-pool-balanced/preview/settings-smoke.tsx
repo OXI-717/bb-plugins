@@ -39,6 +39,8 @@ if (scenario.startsWith("__canary_")) {
   // What the page gets when something between it and BB answers instead of BB.
   const gateway = (method: string) => Object.assign(new Error(`rpc "${method}" failed (HTTP 502)`), {code: "handler_error", status: 502});
   let subscription = data["status.get"].remoteSubscription;
+  const movedChats = new Set<string>();
+  let switchedOff = false;
   let reservedSlots: number | undefined;
   let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
@@ -53,8 +55,13 @@ if (scenario.startsWith("__canary_")) {
       "config.set": input => ({ ...data["config.get"],
         pinnedFailover: typeof input === "object" && input !== null && "pinnedFailover" in input && input.pinnedFailover === true }),
       // The server reports the reserve in force, so a saved one shows on the next read.
+      "account.disable": () => { switchedOff = true; return data["native.accounts"].accounts[0]!.summary; },
       "native.accounts": () => {
         if (scenario === "first-fail" || ++nativeReads > 1 && scenario === "status-fail") throw gateway("native.accounts");
+        if (switchedOff) return {...data["native.accounts"], accounts: data["native.accounts"].accounts.map(account => ({...account,
+          executors: account.executors.map(executor => ({...executor, enabled: false})), summary: {...account.summary!, enabled: false, eligible: false, status: "disabled" as const,
+            // One of them runs under a launcher that cannot stop on request.
+            closedChats: {open: 3, lasting: 1}}}))};
         return reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
           accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))};
       },
@@ -68,6 +75,9 @@ if (scenario.startsWith("__canary_")) {
       "native.egress": () => bound?.ref ? {...data["native.egress"], ref: bound.ref, port: 18460, listening: true} : data["native.egress"],
       "native.priorityReserve": () => data["native.priorityReserve"],
       "native.priorityThreads": () => data["native.priorityThreads"],
+      "native.accountChats": () => ({chats: data["native.accountChats"].chats.filter(chat => !movedChats.has(chat.id))
+        .map(chat => ({...chat, closed: chat.closed || switchedOff}))}),
+      "native.moveThread": input => { movedChats.add((input as {threadId: string}).threadId); return data["native.moveThread"]; },
       "native.updatePriorityReserve": () => {
         const result = data["native.updatePriorityReserve"];
         if (result.state === "saved") reservedSlots = result.reserve.reservedSlots;
