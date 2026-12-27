@@ -17,6 +17,7 @@ import {
 } from "./runtime.js";
 import { validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS } from "./retention-policy.js";
+import { releasedService } from "./released-service.js";
 import { runRetention, type ActiveDeferrals } from "./retention.js";
 import { msUntilNextHour, sleep } from "./upstream-timing.js";
 
@@ -261,7 +262,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
-  bb.background.service("sweeper", {
+  releasedService(bb, "sweeper", {
     async start(signal) {
       while (!signal.aborted) {
         try {
