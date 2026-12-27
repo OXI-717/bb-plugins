@@ -10,8 +10,8 @@ const target = (accountId: string, more: Partial<NativeAccountChat["choices"][nu
 const chat = (id: string, more: Partial<NativeAccountChat> = {}): NativeAccountChat =>
   ({ id, accountId: "old", title: `Чат ${id}`, project: "Витрина", state: "idle", queued: 0, closed: true, choices: [target("second"), target("third")], ...more });
 /** A pool that really forgets a chat after its move. */
-function pool(chats: NativeAccountChat[], refuse: Record<string, string> = {}) {
-  const state = { chats, broken: false };
+function pool(chats: NativeAccountChat[], refuse: Record<string, string> = {}, broken = false) {
+  const state = { chats, broken };
   const load = vi.fn(async () => { if (state.broken) throw Error("Нет связи"); return { chats: state.chats }; });
   const move = vi.fn(async ({ threadId }: { threadId: string }) => {
     if (refuse[threadId]) throw Error(refuse[threadId]);
@@ -70,17 +70,23 @@ describe("the chats that wait for a closed account", () => {
     await page.findByText(/Перенести чаты сейчас некуда/);
     expect(page.queryByRole("button", { name: /Перенести/ })).toBeNull();
   });
-  it("are read again after a failure and after the account has changed", async () => {
+  it("stay on the page while they cannot be read again, and a first failure is said", async () => {
     const { page, state, show, load } = pool([chat("1")]);
     await page.findByText("Чатов ждут: 1.");
     state.broken = true;
     page.rerender(show("b"));
-    fireEvent.click(await page.findByRole("button", { name: "Повторить" }));
-    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
-    state.broken = false;
-    fireEvent.click(await page.findByRole("button", { name: "Повторить" }));
-    await page.findByText("Чатов ждут: 1.");
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(page.queryByRole("alert")).toBeNull();
+    expect(page.getByText("Чатов ждут: 1.")).toBeTruthy();
     page.rerender(show("b"));
-    expect(load).toHaveBeenCalledTimes(4);
+    expect(load).toHaveBeenCalledTimes(2);
+    page.unmount();
+    page.container.remove();
+    const first = pool([chat("1")], {}, true);
+    expect((await first.page.findByRole("alert")).textContent).toContain("Не удалось узнать, какие чаты ждут");
+    first.state.broken = false;
+    fireEvent.click(first.page.getByRole("button", { name: "Повторить" }));
+    await first.page.findByText("Чатов ждут: 1.");
+    expect(first.page.queryByRole("alert")).toBeNull();
   });
 });

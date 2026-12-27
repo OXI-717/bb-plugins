@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "./ui/components/ui/button";
+import { StaleNote, useKeptData } from "./kept-data";
 import { admissionText } from "./native-account-view";
 import { moveErrorText } from "./native-thread-move";
 import type { NativeMoveThreadInput } from "./src/native-accounts.js";
@@ -17,30 +18,21 @@ const choiceFor = (chat: NativeAccountChat, accountId: string | null) => chat.ch
  * `changed` is any text that differs when the account may serve other chats than before. */
 export function NativeWaitingChats({ accountId, changed, access }: { accountId: string; changed: string; access: NativeChatsAccess }) {
   const t = useCopy(), w = t.nativeWaitingChats, tm = t.nativeThreadMove;
-  const [chats, setChats] = useState<NativeAccountChat[] | "failed" | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   /** What the owner is asked to confirm: one chat or all that can go. */
   const [asked, setAsked] = useState<string[] | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [errors, setErrors] = useState<ReadonlyMap<string, unknown>>(new Map());
-  // The page renders again on every status refresh; a new callback must not read the list again.
-  const current = useRef(access);
-  current.current = access;
-  const loadId = useRef(0);
-  const load = useCallback(async () => {
-    const id = ++loadId.current;
-    const next = await current.current.load(accountId).then(answer => answer?.chats.filter(chat => chat.closed) ?? [], () => "failed" as const);
-    if (loadId.current === id) setChats(next);
-  }, [accountId]);
-  useEffect(() => { void load(); return () => { loadId.current++; }; }, [load, changed]);
+  const { data: chats, error, staleSince, refresh } = useKeptData(async () => (await access.load(accountId))?.chats.filter(chat => chat.closed) ?? [],
+    { key: accountId, poll: false, again: changed });
   const confirmation = useRef<HTMLDivElement>(null);
   // On a phone the confirmation opens below the visible part of the page.
   useEffect(() => { if (asked) confirmation.current?.scrollIntoView?.({ block: "nearest" }); }, [asked]);
 
-  if (chats === null) return null;
-  if (chats === "failed") return <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive-text">
-    {w.failed}<Button size="sm" variant="outline" onClick={() => void load()}>{t.common.retry}</Button>
+  if (error !== null) return <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive-text">
+    {w.failed}<Button size="sm" variant="outline" onClick={() => void refresh()}>{t.common.retry}</Button>
   </p>;
+  if (chats === null) return null;
   if (!chats.length) return null;
 
   const targets = [...new Map(chats.flatMap(chat => chat.choices).map((choice): [string, Choice] => [choice.accountId, choice])).values()];
@@ -54,12 +46,12 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
     // One after another: each move may stop a process and start the message that waits.
     for (const [index, chat] of selected.entries()) {
       setProgress({ done: index, total: selected.length });
-      try { await current.current.move({ threadId: chat.id, accountId: target!.accountId, expectedAccountId: accountId, historyLoss: "accepted" }); }
+      try { await access.move({ threadId: chat.id, accountId: target!.accountId, expectedAccountId: accountId, historyLoss: "accepted" }); }
       catch (cause) { failed.set(chat.id, cause); }
     }
     setErrors(failed);
     setAsked(null);
-    await load();
+    await refresh();
     setProgress(null);
   };
   /** Why this chat stays when the others go. */
@@ -70,6 +62,7 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
     return choice?.blocked ? tm.blocked[choice.blocked] : choice ? null : tm.errors.executorDenied;
   };
   return <section aria-label={w.sectionAria} className="min-w-0 space-y-3 rounded-md border border-warning/40 p-3 text-sm">
+    <StaleNote since={staleSince} />
     <p role="status"><strong>{w.count(chats.length)}</strong> {w.help}</p>
     {target ? <label className="pool-settings-field min-w-0"><span>{w.target}</span>
       <select className="pool-settings-control pool-settings-wide min-w-0 max-w-full" value={target.accountId} disabled={moving} onChange={event => { setChosen(event.target.value); setAsked(null); setErrors(new Map()); }}>

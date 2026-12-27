@@ -102,7 +102,7 @@ describe("the Pooler page", () => {
     const data = fixture("providers");
     const call = (method: string) => () => { const error = fail[method]?.(); if (error) throw error; return (data as Record<string, any>)[method]; };
     const slot = renderSlot(app.settingsSections[0]!, {}, { rpc: Object.fromEntries(
-      ["status.get", "native.accounts", "config.get", "codexResets.status", "egress.status", "projects.list", "native.egress"].map(method => [method, call(method)])) });
+      ["status.get", "native.accounts", "config.get", "codexResets.status", "egress.status", "projects.list", "native.egress", "native.accountChats"].map(method => [method, call(method)])) });
     const google = () => within(document.getElementById("pool-provider-agy")!);
     // Ages of readings go on by themselves; everything else has to stay as it was.
     const text = () => slot.container.textContent!.replace(/через [^·]*?мин|\d+ мин назад/g, "");
@@ -152,7 +152,7 @@ describe("the Pooler page", () => {
     await wait(1);
     fireEvent.click(slot.getByRole("button", { name: "Открыть native@example.com" }));
     await wait(1);
-    for (const method of ["status.get", "native.accounts", "codexResets.status", "native.egress"]) fail[method] = gateway;
+    for (const method of ["status.get", "native.accounts", "codexResets.status", "native.egress", "native.accountChats"]) fail[method] = gateway;
     await wait(2 * MINUTE);
     expect(slot.getAllByText(/связь прерывается/)).toHaveLength(1);
     expect(slot.getByRole("region", { name: "native@example.com" })).toBeTruthy();
