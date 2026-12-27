@@ -940,9 +940,11 @@ describe("automation targets", () => {
       ["two in one value", "thr_leaf,thr_old", []],
       ["JSON with escapes", String.raw`{"text":"\nthr_leaf\tthr_old"}`, []],
       ["an encoded address", "https://bb.example/?next=%2Fthr_leaf%2Fthr_old", []],
+      ["a search pattern", String.raw`\bthr_leaf\b|\x2Fthr_old`, []],
+      ["Unicode and terminal escapes", String.raw`\u002Fthr_leaf \033[1mthr_old`, []],
+      ["the end of a word", "xthr_leaf 7thr_old", []],
       ["longer ids", "thr_leaf2 thr_older", ["thr_leaf", "thr_old"]],
-      ["other words", "xthr_leaf 7thr_old", ["thr_leaf", "thr_old"]],
-    ])("reads ids as whole words: %s", async (_name, text, left) => {
+    ])("finds ids in any surroundings: %s", async (_name, text, left) => {
       const h = quiet();
       h.overview.mockResolvedValue({ automations: [script({ env: { VALUE: text } })] });
       expect(await plan(h)).toEqual(left);
@@ -984,6 +986,54 @@ describe("automation targets", () => {
       }
       h.overview.mockResolvedValue({ automations: [script({ storedScriptPath: await stored("thr_old") })] });
       expect(await plan(h)).toEqual(["thr_leaf"]);
+    });
+
+    it("follows a script that was replaced while the list was read", async () => {
+      const h = quiet();
+      const gone = script({ env: { TARGET: "thr_leaf" }, storedScriptPath: join(dir, "before.sh") });
+      const path = await stored("thr_old", "after.sh");
+      h.overview.mockResolvedValueOnce({ automations: [gone] });
+      h.overview.mockResolvedValue({ automations: [script({ env: {}, storedScriptPath: path })] });
+      const status = await exclusionStatus(h.bb, config);
+      expect(status.reasons).toMatchObject({ automation: 1, automationsUnavailable: 0 });
+      expect(h.overview).toHaveBeenCalledTimes(2);
+      h.overview.mockResolvedValueOnce({ automations: [gone] });
+      expect(await plan(h)).toEqual(["thr_leaf"]);
+    });
+
+    it("reads the list only once more for a script that is gone", async () => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [script({ env: { TARGET: "thr_leaf" }, storedScriptPath: join(dir, "gone.sh") })] });
+      const status = await exclusionStatus(h.bb, config);
+      expect(status.reasons).toMatchObject({ automation: 1, automationsUnavailable: 0 });
+      expect(h.overview).toHaveBeenCalledTimes(2);
+    });
+
+    it("archives nothing when the replacement is missing too or the list fails", async () => {
+      const h = quiet();
+      const at = (name: string) => ({ automations: [script({ storedScriptPath: join(dir, name) })] });
+      let reads = 0;
+      h.overview.mockImplementation(async () => at(`${reads++}.sh`));
+      const status = await exclusionStatus(h.bb, config);
+      expect(status.automationsUnavailable).toBe("the script of automation auto_script changed while it was read");
+      expect(reads).toBe(2);
+      expect(await plan(h, false)).toEqual([]);
+      h.overview.mockImplementation(async () => {
+        if (reads++ % 2) throw new Error("stopped");
+        return at("gone.sh");
+      });
+      reads = 0;
+      expect((await exclusionStatus(h.bb, config)).automationsUnavailable).toBe("stopped");
+      expect(h.archive).not.toHaveBeenCalled();
+    });
+
+    it.each(["not-for-reports/run.sh", ""])("archives nothing when the path of a script is not absolute: '%s'", async (path) => {
+      const h = quiet();
+      h.overview.mockResolvedValue({ automations: [script({ storedScriptPath: path })] });
+      const r = summarize(await runOperation(h.bb, config, { now, dryRun: false }));
+      expect(r.automationsUnavailable).toBe("BB returned an unexpected script path for automation auto_script");
+      expect(r.actions).toEqual([]);
+      expect(h.archive).not.toHaveBeenCalled();
     });
 
     it.each([

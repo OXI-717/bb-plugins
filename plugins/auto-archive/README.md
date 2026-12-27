@@ -257,17 +257,21 @@ variables, the script or its path.
 
 The plugin cannot see an id that stands only in a file the script reads itself,
 that the script puts together or looks up, or that hides behind the address of
-a role. Mark such a thread as permanent. If an older BB does not report the
-environment or the stored script of an automation, only the rest is searched.
+a role. An agent automation protects only its target thread, not a thread that
+its prompt merely names. Mark such threads as permanent. If an older BB does not
+report the environment or the stored script of an automation, only the rest is
+searched.
 
 Each inventory reads the complete list with one request to BB's `automations`
 plugin, then the script of every enabled automation, and it does so again right
-before every archive. A script that no longer exists cannot run, so only its
-environment counts. If the plugin is stopped or disabled, the request fails, an
-entry is damaged or has an unexpected form, or a script cannot be read or is
-larger than 1 MiB, nothing is archived: `automationsUnavailable` in the report
-and in `status` gives the reason, and `exclusions.reasons` counts the threads.
-Only a BB without that plugin counts as having no automations.
+before every archive. If a script is missing, the list is read once more: a
+replaced script is read from its new place, and one that no longer exists cannot
+run, so only its environment counts. If the plugin is stopped or disabled, the
+request fails, an entry is damaged or has an unexpected form, or a script cannot
+be read, keeps changing or is larger than 1 MiB, nothing is archived:
+`automationsUnavailable` in the report and in `status` gives the reason, and
+`exclusions.reasons` counts the threads. Only a BB without that plugin counts as
+having no automations.
 
 ## Live and unsent work
 
