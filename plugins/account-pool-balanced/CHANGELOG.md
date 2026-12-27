@@ -4,6 +4,7 @@
 
 - **Codex through an external pool stops when the client leaves.** The pool that serves this BB is told at once and does not go on with the answer.
 - **`bb pool maintenance status --json` shows the pause without the UUID of its owner.** That UUID ends the pause; only the commands that name it get it back. `status --owner <uuid> --json` adds `owned`: whether this owner holds the pause. The journal does not show the UUID either.
+- **An update leaves less in the memory of the BB server.** The previous version is released once its last answers have ended; before, a connection of BB or a wait of up to 30 seconds could keep it. What BB itself keeps of every version it has loaded shrank from 12.9 to 11.4 MB. Only a restart of the BB server frees that part.
 
 ## 0.4.179
 
