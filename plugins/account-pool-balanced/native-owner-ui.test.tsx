@@ -575,7 +575,10 @@ describe('switching off an account with an open chat', () => {
     expect(card.queryByText(/^Ещё открыто чатов/)).toBeNull();
     fireEvent.pointerDown(card.getByRole('button', {name: 'Другие действия аккаунта'}));
     fireEvent.click(await slot.findByRole('menuitem', {name: 'Выключить'}));
-    fireEvent.click(await slot.findByRole('button', {name: 'Только выключить'}));
+    // The question opens while the page still reads the accounts again. Until then its buttons are off.
+    const only = await slot.findByRole('button', {name: 'Только выключить'});
+    await waitFor(() => expect(only).toHaveProperty('disabled', false));
+    fireEvent.click(only);
     const {closedChats} = await waitFor(async () => {
       const {accounts} = await pool.client('native.accounts', null) as {accounts: Array<{accountId: string; summary: {enabled: boolean; closedChats?: {open: number; lasting: number}}}>};
       const {summary} = accounts.find(account => account.accountId === 'subscription-one')!;

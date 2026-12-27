@@ -492,7 +492,10 @@ describe("the settings of a Google account go through the calls of the other acc
     const blocked = waiting("3", { choices: [{ ...waiting("3").choices[0]!, blocked: "launcher" }] });
     const ask = async (chats: NativeAccountChat[], extra: Record<string, unknown> = {}) => {
       const { slot } = await act("Выключить", {}, { "native.accountChats": () => ({ chats }), "native.moveThread": () => ({ currentAccountId: "second", accounts: [] }), ...extra });
-      return { slot, dialog: within(await slot.findByRole("dialog", { name: "Выключить native@example.com?" })) };
+      const dialog = within(await slot.findByRole("dialog", { name: "Выключить native@example.com?" }));
+      // It opens while the page still reads the accounts again. Until then its buttons are off.
+      await waitFor(() => expect(dialog.getByRole("button", { name: "Только выключить" })).toHaveProperty("disabled", false));
+      return { slot, dialog };
     };
     const closed = (slot: ReturnType<typeof open>["slot"]) => waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
 
