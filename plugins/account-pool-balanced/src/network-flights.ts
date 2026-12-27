@@ -33,6 +33,14 @@ export function processOpenResponses():OpenResponses {
   return scope[key]??={active:new Map(),keeper:null};
 }
 
+/** Outside the class: this wait must not keep the stopped version, only the shared list. */
+function endWithoutSuccessor(open:OpenResponses,keeper:object):void {
+  setTimeout(()=>{
+    if(open.keeper!==keeper)return;
+    for(const controller of [...open.active.keys()])controller.abort(new Error('Account Pooler stopped before the upstream response completed.'));
+  },SUCCESSOR_WAIT_MS).unref();
+}
+
 export type StreamIdentity={requestId:string;threadId:string|null};
 export type CursorStream={requestId:string;threadId:string;bytesRead:number;contentType:string};
 
@@ -41,6 +49,8 @@ export class NetworkFlights {
   private readonly cursorBodies=new Map<AbortController,CursorStream>();
   private readonly unreadableSince=new Map<PoolProvider,number>();
   private inherited:AbortController[]=[];
+  /** Stands for this version in the shared list, which outlives it. */
+  private readonly keeper={};
   cursorStreams(threadId:string):CursorStream[]{return [...this.cursorBodies.values()].filter(s=>s.threadId===threadId).map(s=>({...s}));}
   interruptCursorStream(requestId:string,threadId:string):boolean {
     for(const [owner,stream] of this.cursorBodies) if(stream.requestId===requestId&&stream.threadId===threadId&&stream.bytesRead>0){
@@ -53,16 +63,11 @@ export class NetworkFlights {
     private readonly withoutGuard:(provider:PoolProvider)=>Promise<void>=async()=>{},
     private readonly open:OpenResponses={active:new Map(),keeper:null}) {this.active=open.active;}
   /** This version checks the open responses from now on, including those of the previous one. */
-  start():void{this.open.keeper=this;this.inherited=[...this.active.keys()];}
+  start():void{this.open.keeper=this.keeper;this.inherited=[...this.active.keys()];}
   /** Ends the responses of the previous version, which the hub of this version does not know. */
   interruptInherited(reason:unknown):void{for(const controller of this.inherited.splice(0))controller.abort(reason);}
   /** Without a successor nobody would check the network for the responses that are still open. */
-  stop():void {
-    setTimeout(()=>{
-      if(this.open.keeper!==this)return;
-      for(const controller of [...this.active.keys()])controller.abort(new Error('Account Pooler stopped before the upstream response completed.'));
-    },SUCCESSOR_WAIT_MS).unref();
-  }
+  stop():void{endWithoutSuccessor(this.open,this.keeper);}
   /**
    * Null while an unanswered Guard read is still inside the grace for running responses;
    * otherwise the reason to stop them. Guard silence never suspends the pool's own

@@ -139,11 +139,13 @@ const cleanReason = (v: unknown): string | null => {
 };
 const parseProvider = (v: unknown): PoolProvider | null => providerSchema.safeParse(v).data ?? null;
 const jsonParse = (s: string | undefined): unknown => { if (!s) return undefined; try { return JSON.parse(s); } catch { return undefined; } };
+// The Russian words "изменил", "не найден", "недоступ", "только для", "не использует" as escapes: a letter beyond
+// Latin-1 in a pattern reaches the built module, and the engine then keeps its whole text at twice the size.
 const REFUSAL_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/изменил|changed|conflict|refresh the account list/, "conflict"], [/not found|does not exist|не найден|no longer exists/, "not-found"],
+  [/\u0438\u0437\u043c\u0435\u043d\u0438\u043b|changed|conflict|refresh the account list/, "conflict"], [/not found|does not exist|\u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d|no longer exists/, "not-found"],
   [/already exists|exists already|immutable|duplicate/, "already-exists"], [/retired/, "profile-retired"],
   [/enrolled/, "host-not-enrolled"], [/maintenance|not drained|not owned|busy/, "busy"],
-  [/unavailable|disabled|not supported|requires|only for|недоступ|только для|не использует/, "unsupported"],
+  [/unavailable|disabled|not supported|requires|only for|\u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f|\u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f|\u043d\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442/, "unsupported"],
 ];
 
 /** Maps any thrown error to a safe fixed reason code without echoing arbitrary text. */

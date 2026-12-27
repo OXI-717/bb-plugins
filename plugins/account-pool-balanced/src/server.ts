@@ -1,3 +1,4 @@
+import { releasedService } from './released-service.js';
 import { AdminJournal, NATIVE_MANAGEMENT_AUDIT_KEY, readLegacyNativeAudit } from "./admin-journal.js";
 import { isDeepStrictEqual } from "node:util";
 import {setTimeout as delay} from 'node:timers/promises';
@@ -493,7 +494,7 @@ export function createAccountPoolPlugin(
     nativeSessions.setQuotaSource(accountId=>nativeQuota.latest(accountId),at=>({
       restDays:config.get().restDays,offsetMinutes:-new Date(at).getTimezoneOffset()}),()=>({weeklyRule:config.get().weeklyRules?.agy,reserveDrainHours:config.get().reserveDrainHours}));
     bb.onDispose(()=>nativeQuota.close());
-    bb.background.service('native-quota',{
+    releasedService(bb,'native-quota',{
       start:signal=>nativeQuota.run(
         ()=>config.get().nativeQuotaRefreshSeconds*1000,
         signal,
@@ -626,7 +627,7 @@ export function createAccountPoolPlugin(
       try{await egress.endThread(thread.id,thread.deletedAt);}
       catch(error){routeHistory.onFailure!(error);}
     });
-    bb.background.service('egress-retention',{async start(signal){
+    releasedService(bb,'egress-retention',{async start(signal){
       while(!signal.aborted){
         await egress.expire(signal).catch(error=>{if(!signal.aborted)routeHistory.onFailure!(error);});
         await delay(3_600_000,undefined,{signal,ref:false}).catch(()=>undefined);
@@ -749,7 +750,7 @@ export function createAccountPoolPlugin(
         void transport.close().catch(() => undefined);
       });
     }
-    bb.background.service("network-policy",{async start(signal){
+    releasedService(bb,"network-policy",{async start(signal){
       while(!signal.aborted){await hub.enforceNetworkPolicy();await new Promise<void>(resolve=>{
         const done=()=>{clearTimeout(timer);signal.removeEventListener("abort",done);resolve();};
         const timer=setTimeout(done,1000);signal.addEventListener("abort",done,{once:true});if(signal.aborted)done();
@@ -883,7 +884,7 @@ export function createAccountPoolPlugin(
       onEvent:event=>bb.log[event==='restored'?'info':'warn'](`Account Pooler: the exit tunnel of an account browser was ${event}.`),
     });
     bb.onDispose(()=>{exitTunnels.dispose();localExits.dispose();});
-    bb.background.service('browser-exit',{async start(signal){
+    releasedService(bb,'browser-exit',{async start(signal){
       await exitTunnels.resume();
       if(!signal.aborted)await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
     }});
@@ -1591,11 +1592,11 @@ export function createAccountPoolPlugin(
     bb.http.route("HEAD", "/api/hello", () => helloResponse(), {
       auth: "none",
     });
-    bb.background.service("hub", {
+    releasedService(bb,"hub", {
       start: (signal) => hub.start(signal),
     });
     if (monitorCodexResets) {
-      bb.background.service("codex-reset-monitor", {
+      releasedService(bb,"codex-reset-monitor", {
         start: (signal) => codexResetMonitor.start(AbortSignal.any([signal, lifetime.signal])),
       });
     }
