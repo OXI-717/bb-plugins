@@ -666,8 +666,17 @@ every five minutes. If the state of the account cannot be read, the message is h
 A turn that was refused with this code is repeated once as soon as the account serves the chat again or the chat has been
 moved. Pooler looks at the last turn of the failed chats, stops the chat to drop the refused launch, and asks BB to retry that turn. What
 waits in the queue goes after it. A turn is left alone if somebody stopped it or sent another one, and if an automation or a
-workflow had sent it: these repeat their own work. After a start only failures of the last 24 hours count; an older one waits
-for the next change of its account. If BB does not answer, Pooler asks again for five minutes.
+workflow had sent it: these repeat their own work. If BB does not answer, Pooler asks again for five minutes.
+
+Only a turn refused within the last 24 hours is repeated, whether the account was switched on, the chat was moved or Pooler has
+started. An older one stays as it is: its work may have been done elsewhere by now. The messages that wait in the queue go out
+as usual. BB's own provider-retry may have queued the refused turn too; Pooler takes that row out of the queue by the same rule.
+
+The owner can move a chat without its refused turn: `"repeatFailedTurn": false` in `native.moveThread` (`true` if left out). Pooler
+records that in its retry journal, so the turn is not repeated later either, nor after a restart. If BB does not say which
+turn that is, or the record cannot be made, the chat is not moved. If the move itself is refused, the turn may be repeated as before. The
+page shows this as one checkbox, **Repeat the failed turn**, in every confirmation of a move, and only if one of the chats has such a
+turn. It is on by default. For several chats the answer holds for all of them.
 
 The card of the account lists the chats that wait, without archived ones, and can move one or all of them. The same list:
 
@@ -676,7 +685,7 @@ bb pool account chats [<account-id>] --json
 ```
 
 `waiting` is their number. `state` is `running`, `failed` or `idle`, `queued` counts the messages in the queue, and `choices` names the
-accounts a chat can go to, with `blocked` where it cannot go now. `native.accountChats` returns every chat of one account,
+accounts a chat can go to, with `blocked` where it cannot go now. `refusedTurn` marks a chat whose last turn would be repeated. `native.accountChats` returns every chat of one account,
 `closed` marks those that wait. Only the owner's page may call it.
 
 Before the page switches off an account that has chats, it lists them with their state, also those that go on for now, and offers

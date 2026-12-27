@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Button } from "./ui/components/ui/button";
 import { DialogFrame } from "./dialog-frame";
-import { ChatList, ChatTargetField, useChatMoves, type NativeChatsAccess } from "./native-waiting-chats";
+import { ChatList, ChatTargetField, refusedTurns, useChatMoves, type NativeChatsAccess } from "./native-waiting-chats";
+import { RepeatField } from "./native-thread-move";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
 import { useCopy } from "./use-copy";
 
@@ -52,6 +53,7 @@ export function NativeDisableAccount({ name, accountId, chats, enabled, busy, er
         {target && movable.length > 0 && <>
           <p>{moves.keepsHistory(movable) ? tm.keepsHistory : tm.losesHistory}</p>
           <p className="text-muted-foreground">{t.nativeWaitingChats.after}</p>
+          <RepeatField count={refusedTurns(movable)} of={movable.length} checked={moves.repeat} disabled={busy} onChange={moves.setRepeat} />
         </>}
       </section>
       <ChatList chats={chats} moves={moves} />

@@ -4,7 +4,8 @@
 
 **Switching off an Antigravity account no longer breaks its chats.** A chat that has begun stays with its account. When that account was off or closed to the project of the chat, the next message failed with a 403 and the turn was lost. Now the message waits in the queue of BB with the reason, and goes out by itself when the account is on again or the chat has been moved. Pooler still never moves a chat on its own.
 
-- A turn that has already failed for this reason is repeated once, before the messages that wait behind it. After this update Pooler looks for such turns of the last 24 hours whose account is available again.
+- A turn that has already failed for this reason is repeated once, before the messages that wait behind it. That holds for the last 24 hours only; an older one stays as it is, because its work may have been done elsewhere by now.
+- A chat can be moved without its failed turn: clear **Repeat the failed turn** in the confirmation, or send `"repeatFailedTurn": false` with `native.moveThread`. The turn is not repeated later either. The checkbox is shown only if there is such a turn.
 - The card of the account shows how many chats wait, with their names and state. One of them or all can be moved to another account after a warning that the agent forgets the conversation. A chat that cannot be moved now shows why.
 - `bb pool account disable` prints the chats that are left waiting. `bb pool account chats [<id>] --json` gives them to scripts.
 - The page asks before it switches off an account with chats: it names them with their state and offers to switch off only, or to switch off and move the chats to a chosen account. An account without chats is switched off at once, as before.

@@ -164,7 +164,7 @@ const accountChats = (name: string): NativeAccountChat[] => name !== "closed-cha
   ["failed", "Приёмка выпуска", "failed", 1], ["queued", "Разбор обращений", "idle", 2],
   ["old", `Сверка-${"журналов-".repeat(10)}`, "running", 0], ["unnamed", null, "idle", 0],
 ] as const).map(([id, title, state, queued]) => ({id, accountId: "example", title, project: "Витрина", state, queued, closed: false,
-  choices: threadChoices("first", id === "old").accounts.slice(1)}));
+  choices: threadChoices("first", id === "old").accounts.slice(1), ...(id === "failed" ? {refusedTurn: true as const} : {})}));
 
 /** A change with its former value, one with long names from the command line, and a refusal. */
 function journal(targetId: string | null) {

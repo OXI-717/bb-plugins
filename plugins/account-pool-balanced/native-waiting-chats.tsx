@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "./ui/components/ui/button";
 import { StaleNote, useKeptData } from "./kept-data";
 import { admissionText } from "./native-account-view";
-import { moveErrorText } from "./native-thread-move";
+import { moveErrorText, RepeatField } from "./native-thread-move";
 import type { NativeMoveThreadInput } from "./src/native-accounts.js";
 import type { NativeAccountChat, NativeAccountChats } from "./src/native-chats-wire.js";
 import { cn } from "./ui/lib/utils";
@@ -23,11 +23,12 @@ export function useChatMoves(accountId: string, chats: readonly NativeAccountCha
   const [chosen, setChosen] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [errors, setErrors] = useState(NOTHING);
+  const [repeat, setRepeat] = useState(true);
   const targets = [...new Map(chats.flatMap(chat => chat.choices).map((choice): [string, Choice] => [choice.accountId, choice])).values()];
   const target = targets.find(choice => choice.accountId === chosen) ?? targets.find(choice => choice.admission.state === "open") ?? targets[0];
   const at = (chat: NativeAccountChat) => target && choiceFor(chat, target.accountId);
   return {
-    targets, target, progress, errors,
+    targets, target, progress, errors, repeat, setRepeat,
     choose: (id: string) => { setChosen(id); setErrors(NOTHING); },
     movable: chats.filter(chat => at(chat) && at(chat)!.blocked === undefined),
     keepsHistory: (list: readonly NativeAccountChat[]) => list.every(chat => at(chat)?.keepsHistory),
@@ -41,9 +42,10 @@ export function useChatMoves(accountId: string, chats: readonly NativeAccountCha
     /** One after another: each move may stop a process and start the message that waits. Answers how many stayed. */
     run: async (list: readonly NativeAccountChat[], settled?: () => Promise<void>) => {
       const failed = new Map<string, unknown>();
+      const without = !repeat && refusedTurns(list) > 0 ? { repeatFailedTurn: false } : {};
       for (const [index, chat] of list.entries()) {
         setProgress({ done: index, total: list.length });
-        try { await move({ threadId: chat.id, accountId: target!.accountId, expectedAccountId: accountId, historyLoss: "accepted" }); }
+        try { await move({ threadId: chat.id, accountId: target!.accountId, expectedAccountId: accountId, historyLoss: "accepted", ...without }); }
         catch (cause) { failed.set(chat.id, cause); }
       }
       setErrors(failed);
@@ -53,6 +55,7 @@ export function useChatMoves(accountId: string, chats: readonly NativeAccountCha
     },
   };
 }
+export const refusedTurns = (list: readonly NativeAccountChat[]) => list.filter(chat => chat.refusedTurn).length;
 export type ChatMoves = ReturnType<typeof useChatMoves>;
 
 export function ChatTargetField({ moves, disabled, onChoose }: { moves: ChatMoves; disabled: boolean; onChoose?: () => void }) {
@@ -74,7 +77,7 @@ export function ChatList({ chats, moves, className, action }: { chats: readonly 
       return <li key={chat.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
         <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
           <p>{title}</p>
-          <p className="text-muted-foreground">{[chat.project, w.state[chat.state], chat.queued ? w.queued(chat.queued) : null].filter(Boolean).join(" · ")}</p>
+          <p className="text-muted-foreground">{[chat.project, chat.refusedTurn ? w.refused : w.state[chat.state], chat.queued ? w.queued(chat.queued) : null].filter(Boolean).join(" · ")}</p>
           {reason && <p role={refused ? "alert" : undefined} className={refused ? "text-destructive-text" : "text-warning-text"}>{reason}</p>}
         </div>
         {action?.(chat, title)}
@@ -104,21 +107,23 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
 
   const { target, movable, progress } = moves, moving = progress !== null;
   const selected = asked === null || !target ? [] : movable.filter(chat => asked.includes(chat.id));
+  const ask = (ids: string[]) => { moves.setRepeat(true); setAsked(ids); };
   const move = () => moves.run(selected, async () => { setAsked(null); await refresh(); });
   return <section aria-label={w.sectionAria} className="min-w-0 space-y-3 rounded-md border border-warning/40 p-3 text-sm">
     <StaleNote since={staleSince} />
     <p role="status"><strong>{w.count(chats.length)}</strong> {w.help}</p>
     <ChatTargetField moves={moves} disabled={moving} onChoose={() => setAsked(null)} />
     <ChatList chats={chats} moves={moves} className="max-h-[50dvh] overflow-y-auto" action={(chat, title) => target &&
-      <Button size="sm" variant="outline" aria-label={w.moveOneAria(title)} disabled={moving || !movable.includes(chat)} onClick={() => setAsked([chat.id])}>{w.moveOne}</Button>} />
+      <Button size="sm" variant="outline" aria-label={w.moveOneAria(title)} disabled={moving || !movable.includes(chat)} onClick={() => ask([chat.id])}>{w.moveOne}</Button>} />
     {target && selected.length > 0 ? <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="space-y-2 rounded-md border border-warning/40 p-3">
       <p>{w.confirm(selected.length, target.label ?? t.common.googleAccount)}</p>
       <p>{moves.keepsHistory(selected) ? tm.keepsHistory : tm.losesHistory}</p>
       <p className="text-muted-foreground">{w.after}</p>
+      <RepeatField count={refusedTurns(selected)} of={selected.length} checked={moves.repeat} disabled={moving} onChange={moves.setRepeat} />
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={moving} onClick={() => void move()}>{progress ? w.progress(progress.done + 1, progress.total) : w.confirmButton(selected.length)}</Button>
         <Button size="sm" variant="outline" disabled={moving} onClick={() => setAsked(null)}>{t.common.cancel}</Button>
       </div>
-    </div> : movable.length > 1 && <Button size="sm" variant="outline" onClick={() => setAsked(movable.map(chat => chat.id))}>{w.moveAll(movable.length)}</Button>}
+    </div> : movable.length > 1 && <Button size="sm" variant="outline" onClick={() => ask(movable.map(chat => chat.id))}>{w.moveAll(movable.length)}</Button>}
   </section>;
 }

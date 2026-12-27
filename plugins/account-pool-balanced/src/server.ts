@@ -21,7 +21,7 @@ import {PoolMaintenance} from './maintenance.js';
 import {guardDecision,serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
-import type {ChatHomes,Reopened} from "./closed-chats.js";
+import type {ChatHomes,TurnRecovery} from "./closed-chats.js";
 import {listAccountChats} from "./native-account-chats.js";
 import {MOVED_CHAT_HINT} from "./moved-chat-hint.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
@@ -396,8 +396,10 @@ export function createAccountPoolPlugin(
       bb.log.info('Account Pooler native owner action '+JSON.stringify({action:'account-add',...result}));
       return result;
     };
+    /** Set below, before any of the calls that use it can come. */
+    let recovery:TurnRecovery|null=null;
     const accountChats=async(accountId?:string)=>nativeSessions.managed()&&await routing.isProviderEnabled('agy')
-      ? listAccountChats(bb.sdk,(scopes,id)=>nativeSessions.homeChats(scopes,id),threadId=>routing.isBypassed(threadId),accountId):{chats:[]};
+      ? listAccountChats(bb.sdk,(scopes,id)=>nativeSessions.homeChats(scopes,id),threadId=>routing.isBypassed(threadId),recovery!.repeats,accountId):{chats:[]};
     const nativeOwner:NativeOwnerActions={
       accountChats:async accountId=>nativeSessions.hasAccount(accountId)?accountChats(accountId):null,
       leaseDetail:leaseId=>nativeSessions.leaseDetail(leaseId),
@@ -805,7 +807,6 @@ export function createAccountPoolPlugin(
       'acp-opencode-kimi-highspeed':'kimi',
       'acp-grok':'grok',
     };
-    let reopened: (what: Reopened) => void = () => {};
     const homes: ChatHomes = {
       closed: async scope => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
         await operations.isRoutingEnabled("agy") && (await nativeSessions.chatHome(scope))?.closed === true,
@@ -813,7 +814,7 @@ export function createAccountPoolPlugin(
         const scope = await nativeScope(threadId);
         return scope && nativeSessions.chatHome(scope);
       },
-      onReopened: listener => { reopened = listener; },
+      attach: value => { recovery = value; },
     };
     await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{
       const provider=retryProviders[providerId];
@@ -831,7 +832,7 @@ export function createAccountPoolPlugin(
     }, homes);
     // BB gives it to a new agent session only; a running one keeps what it began with.
     bb.agents.contributeInstructions(({threadId}) => nativeSessions.startsWithoutMemory(threadId) ? MOVED_CHAT_HINT : null);
-    nativeSessions.onAccessChanged = accountIds => reopened({ accountIds });
+    nativeSessions.onAccessChanged = accountIds => recovery?.reopened({ accountIds });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{
@@ -1006,13 +1007,14 @@ export function createAccountPoolPlugin(
       return {hostId,projectId:thread.projectId,threadId};
     };
     const selection={
-      async move({threadId,accountId,expectedAccountId}:NativeMoveThreadInput){
+      async move({threadId,accountId,expectedAccountId,repeatFailedTurn}:NativeMoveThreadInput){
         const scope=await nativeScope(threadId);
         if(!scope)throw Error('Тред не использует аккаунты Antigravity пула');
-        await nativeSessions.moveThread(scope,accountId,expectedAccountId);
+        const move=()=>nativeSessions.moveThread(scope,accountId,expectedAccountId);
+        await (repeatFailedTurn===false?recovery!.withoutRepeat(threadId,move):move());
         if(accountId!==expectedAccountId){
           await threadRelease.request(threadId);
-          reopened({threadId});
+          recovery?.reopened({threadId});
         }
         return nativeSessions.threadChoices(scope);
       },
@@ -1020,7 +1022,8 @@ export function createAccountPoolPlugin(
         const context=await selectionContext(threadId);
         if(!context){
           const scope=await nativeScope(threadId);
-          return {...unavailable(),...(scope?{native:await nativeSessions.threadChoices(scope)}:{})};
+          return {...unavailable(),...(scope?{native:{...await nativeSessions.threadChoices(scope),
+            ...(await recovery!.repeats(await bb.sdk.threads.get({threadId}))?{refusedTurn:true as const}:{})}}:{})};
         }
         const result=await localChoices(context);
         return (await selectionContext(threadId))?.key===context.key ? result : unavailable();

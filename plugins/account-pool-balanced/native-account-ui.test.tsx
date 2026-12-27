@@ -518,6 +518,18 @@ describe("the settings of a Google account go through the calls of the other acc
       await closed(slot);
       expect(orders(slot)).toEqual([off, moved("1"), moved("2")]);
     });
+    it("asks about a turn that would be repeated only when there is one, and passes on the answer", async () => {
+      const plain = await ask([waiting("1")]);
+      expect(plain.dialog.queryByRole("checkbox")).toBeNull();
+      cleanup();
+      const { slot, dialog } = await ask([waiting("1", { state: "failed", refusedTurn: true }), waiting("2")]);
+      const box = dialog.getByRole("checkbox", { name: "Повторить сорвавшийся ход" });
+      expect(box).toHaveProperty("checked", true);
+      fireEvent.click(box);
+      fireEvent.click(dialog.getByRole("button", { name: "Выключить и перенести чаты (2)" }));
+      await closed(slot);
+      expect(orders(slot)).toEqual([off, ...["1", "2"].map(id => ({ ...moved(id), input: { ...moved(id).input, repeatFailedTurn: false } }))]);
+    });
     it("names a chat whose move was refused, and moves the others", async () => {
       const { slot, dialog } = await ask([waiting("1"), waiting("2")], { "native.moveThread": (input: { threadId: string }) => {
         if (input.threadId === "1") throw Error("native-chat-process-unconfirmed");
@@ -739,6 +751,22 @@ describe("moving a begun chat to another account", () => {
     // The other account is offered now, so the chat can go back.
     expect(await ui.findByRole("button", { name: "first@example.com · готов" })).toBeTruthy();
     expect(moves(ui)).toEqual([{ threadId: "thread-one", accountId: "second", expectedAccountId: "first", historyLoss: "accepted" }]);
+  });
+
+  it("repeats the turn a closed account had refused unless the owner declines", async () => {
+    for (const repeat of [true, false]) {
+      const ui = show("first", undefined, { ...choices("first"), refusedTurn: true });
+      fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+      expect(ui.queryByRole("checkbox")).toBeNull();
+      fireEvent.click(await ui.findByRole("button", { name: /^second@example\.com/ }));
+      const box = ui.getByRole("checkbox", { name: "Повторить сорвавшийся ход" });
+      expect(box).toHaveProperty("checked", true);
+      if (!repeat) fireEvent.click(box);
+      fireEvent.click(ui.getByRole("button", { name: "Перенести чат" }));
+      await waitFor(() => expect(moves(ui)).toEqual([{ threadId: "thread-one", accountId: "second", expectedAccountId: "first", historyLoss: "accepted",
+        ...(repeat ? {} : { repeatFailedTurn: false }) }]));
+      cleanup();
+    }
   });
 
   it.each([

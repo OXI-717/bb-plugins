@@ -19,7 +19,7 @@ type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;arc
 /** BB 0.52 as far as a message goes: the hook, its queue, the launch of the agent, the failed turn and its repeat. */
 async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const pool=await startNativeOwnerPool(executors);
-  let host=pool.host,seq=0,silent=false,stopFails=0;
+  let host=pool.host,seq=0,silent=false,unread=false,stopFails=0;
   cleanups.push(()=>host===pool.host?pool.dispose():host.harness.lifecycle.dispose());
   const chats=new Map<string,Chat>(),stops:string[]=[],hints:Array<[string,string|null]>=[];
   const chat=(id:string)=>{
@@ -31,7 +31,7 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const thread=(id:string)=>{const c=chat(id);return makeThreadResponse({id,providerId:'acp-agy',projectId:c.projectId,status:c.status,title:c.title,
     archivedAt:c.archivedAt,updatedAt:c.updatedAt,queuedMessageCount:c.queue.length});};
   const answers=<T>(value:T)=>{if(silent)throw Error('BB does not answer');return value;};
-  const dispatch=async(id:string,message:Message,queued=false):Promise<'sent'|'queued'|'failed'>=>{
+  const dispatch=async(id:string,message:Message,queued=false):Promise<'sent'|'queued'|'failed'|'rejected'>=>{
     const c=chat(id);
     const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:Date.now(),payload:message.reason===undefined?{kind:'inline'}:
       {kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}});
@@ -42,6 +42,7 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
       if(at>=0)c.queue[at]!.waiting=answer.reason;else c.queue.push({...message,waiting:answer.reason});
       return 'queued';
     }
+    if(answer.action==='reject')return 'rejected';
     expect(answer).toEqual({action:'proceed'});
     if(at>=0)c.queue.splice(at,1);
     return launch(id,message);
@@ -88,13 +89,15 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     sdk.stub('threads.get',(async({threadId}:{threadId:string})=>answers({...thread(threadId),environment:{hostId:'host-one'}})) as never);
     sdk.stub('threads.list',(async({archived}:{archived?:boolean}={})=>answers([...chats.keys()].map(id=>({...thread(id),environmentHostId:'host-one'}))
       .filter(entry=>archived!==false||entry.archivedAt===null))) as never);
-    sdk.stub('threads.events.list',(async({threadId,types,limit}:{threadId:string;types:string[];limit:string})=>answers(chat(threadId).rows
+    sdk.stub('threads.events.list',(async({threadId,types,limit}:{threadId:string;types:string[];limit:string})=>unread?Promise.reject(Error('BB does not answer')):answers(chat(threadId).rows
       .filter(entry=>types.includes(entry.type)).reverse().slice(0,Number(limit)).map(entry=>({threadId,...entry})))) as never);
     sdk.stub('threads.queue.list',(async({threadId}:{threadId?:string}={})=>answers([...chats].filter(([id])=>threadId===undefined||id===threadId)
       .flatMap(([id,c])=>c.queue.map(message=>makeQueueEntry({id:message.id,threadId:id,waitingOn:{kind:'plugin',pluginId:'account-pool',reason:message.waiting},
         payload:message.reason===undefined?{kind:'inline'}:{kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}}))))) as never);
     sdk.stub('threads.stop',(async({threadId}:{threadId:string})=>{if(stopFails-->0)throw Error('Host is not connected');stops.push(threadId);return {ok:true};}) as never);
     sdk.stub('threads.retry',retry as never);
+    sdk.stub('threads.queuedMessages.delete',(async({threadId,queuedMessageId}:{threadId:string;queuedMessageId:string})=>{
+      chat(threadId).queue=chat(threadId).queue.filter(message=>message.id!==queuedMessageId);return {ok:true};}) as never);
     (host.bb.experimental_hooks as {recheck:unknown}).recheck=recheck;
   };
   connect();
@@ -112,12 +115,26 @@ async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     waiting:(id:string)=>chat(id).queue.map(message=>[message.text,message.waiting]),
     failure:(id:string)=>chat(id).rows.filter(entry=>entry.type==='system/error').at(-1)?.data.detail,
     disable:(id=EXECUTOR.accountId)=>cli('account','disable',id),enable:(id=EXECUTOR.accountId)=>cli('account','enable',id),
-    move:(id:string,accountId=OTHER.accountId,expectedAccountId=EXECUTOR.accountId)=>
-      pool.client('native.moveThread',{threadId:id,accountId,expectedAccountId,historyLoss:'accepted'}),
+    move:(id:string,accountId=OTHER.accountId,expectedAccountId=EXECUTOR.accountId,more:{repeatFailedTurn?:boolean}={})=>
+      pool.client('native.moveThread',{threadId:id,accountId,expectedAccountId,historyLoss:'accepted',...more}),
+    /** What the header of the chat offers. */
+    choices:async(id:string)=>(await pool.client('thread.accountChoices',{threadId:id}) as {native:{refusedTurn?:true}}).native,
+    /** As if everything in this chat had happened that long ago. */
+    age:(id:string,ms:number)=>{for(const entry of chat(id).rows)entry.createdAt-=ms;},
+    /** BB's own provider-retry takes the refusal for an outage and queues the turn once more. */
+    providerRetry:(id:string)=>{
+      const last=chat(id).rows.filter(entry=>entry.type==='client/turn/requested').at(-1)!;
+      const message={id:randomUUID(),text:last.data.text as string,retryOf:last.data.requestId as string,reason:'Provider unavailable'};
+      // It asks for a later time, so there is a row before the hook is asked.
+      chat(id).queue.push({...message,waiting:''});
+      return dispatch(id,message,true);
+    },
     list:async(accountId=EXECUTOR.accountId)=>(await pool.client('native.accountChats',{accountId}) as NativeAccountChats).chats,
     /** The next stop is refused, before anything has been sent. */
     failStop:()=>{stopFails=1;},
     silence:(value:boolean)=>{silent=value;},
+    /** Only the log of the chat cannot be read. */
+    hideLog:(value:boolean)=>{unread=value;},
     async restart(){host=await host.harness.lifecycle.reload(createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');}}));connect();
       cleanups.push(stopService(host.harness.behavior.runService('lost-turn-recovery')));},
     start:()=>host.harness.behavior.runService('refused-turn-recovery').done,
@@ -294,6 +311,96 @@ describe('a turn that a closed account has refused',()=>{
     other.chat('one').rows.at(-1)!.data.detail='exited unexpectedly (code 1)';
     await other.enable();await settle();
     expect(other.retry).not.toHaveBeenCalled();
+  });
+});
+
+describe('a refused turn that must not be repeated',()=>{
+  const HOUR=3_600_000,texts=(f:Awaited<ReturnType<typeof bb>>)=>f.chat('one').delivered.map(text=>text.split(' ')[0]);
+  async function refused(ageMs=0){
+    const f=await bb();
+    await f.send('one','first');await f.disable();await f.past('one','lost');
+    f.age('one',ageMs);
+    return f;
+  }
+  for(const [name,open] of [
+    ['the account is switched on',f=>f.enable()],
+    ['the chat is moved',f=>f.move('one')],
+    ['the plugin starts',async f=>{f.silence(true);await f.enable();await settle();f.silence(false);await f.restart();await f.start();}],
+  ] as Array<[string,(f:Awaited<ReturnType<typeof bb>>)=>Promise<unknown>]>){
+    it(`is one of more than 24 hours ago when ${name}; what waits in the queue goes out`,async()=>{
+      const f=await refused(25*HOUR);
+      expect(await f.providerRetry('one')).toBe('queued');
+      expect(await f.send('one','later')).toBe('queued');
+      await open(f);
+      await vi.waitFor(()=>expect(texts(f)).toEqual(['first','later']),4_000);
+      await settle();
+      expect(f.retry).not.toHaveBeenCalled();
+      expect(f.waiting('one')).toEqual([]);
+    });
+    it(`is repeated when it was refused 23 hours ago and ${name}`,async()=>{
+      const f=await refused(23*HOUR);
+      await open(f);
+      await vi.waitFor(()=>expect(texts(f)).toEqual(['first','lost']),4_000);
+    });
+  }
+  it('is one the owner has declined: not at the move, not after another change, not after a restart',async()=>{
+    const f=await refused();
+    expect(await f.providerRetry('one')).toBe('queued');
+    await f.move('one',OTHER.accountId,EXECUTOR.accountId,{repeatFailedTurn:false});
+    await vi.waitFor(()=>expect(f.waiting('one')).toEqual([]),4_000);
+    await f.enable();await f.disable(OTHER.accountId);await f.enable(OTHER.accountId);await settle();
+    await f.restart();await f.start();
+    expect(texts(f)).toEqual(['first']);
+    expect(f.retry).not.toHaveBeenCalled();
+    await f.send('one','new');
+    expect(texts(f)).toEqual(['first','new']);
+  });
+  it('is not sent either when BB queues it only after the change',async()=>{
+    const declined=await refused();
+    await declined.move('one',OTHER.accountId,EXECUTOR.accountId,{repeatFailedTurn:false});
+    const old=await refused(25*HOUR);
+    await old.enable();await settle();
+    for(const f of [declined,old]){
+      await vi.waitFor(async()=>expect(await f.providerRetry('one')).toBe('rejected'),4_000);
+      expect(texts(f)).toEqual(['first']);
+    }
+  });
+  it('leaves its place to the messages that wait behind it',async()=>{
+    const f=await refused();
+    await f.send('one','later');
+    await f.move('one',OTHER.accountId,EXECUTOR.accountId,{repeatFailedTurn:false});
+    await vi.waitFor(()=>expect(f.chat('one').delivered).toEqual([`first @ ${EXECUTOR.id}`,`later @ ${OTHER.id}`]),4_000);
+    expect(f.retry).not.toHaveBeenCalled();
+  });
+  it('is repeated after all when the move did not happen, and when the owner agreed to it',async()=>{
+    const f=await refused();
+    await expect(f.move('one','unknown',EXECUTOR.accountId,{repeatFailedTurn:false})).rejects.toThrow();
+    await f.enable();
+    await vi.waitFor(()=>expect(texts(f)).toEqual(['first','lost']),4_000);
+    const agreed=await refused();
+    await agreed.move('one',OTHER.accountId,EXECUTOR.accountId,{repeatFailedTurn:true});
+    await vi.waitFor(()=>expect(texts(agreed)).toEqual(['first','lost']),4_000);
+  });
+  it('keeps the chat where it is when BB cannot say which turn that was',async()=>{
+    const f=await refused();
+    f.hideLog(true);
+    await expect(f.move('one',OTHER.accountId,EXECUTOR.accountId,{repeatFailedTurn:false})).rejects.toThrow('BB does not answer');
+    f.hideLog(false);
+    expect((await f.list()).map(chat=>chat.id)).toEqual(['one']);
+  });
+  it('is named to the page only while Pooler would repeat it',async()=>{
+    const f=await refused();
+    expect(await f.list()).toMatchObject([{id:'one',refusedTurn:true}]);
+    expect((await f.choices('one')).refusedTurn).toBe(true);
+    f.age('one',25*HOUR);
+    expect((await f.list())[0]).not.toHaveProperty('refusedTurn');
+    expect(await f.choices('one')).not.toHaveProperty('refusedTurn');
+    const declined=await refused();
+    await declined.move('one',OTHER.accountId,EXECUTOR.accountId,{repeatFailedTurn:false});
+    expect((await declined.list(OTHER.accountId))[0]).not.toHaveProperty('refusedTurn');
+    const other=await bb();
+    await other.send('one','first');
+    expect((await other.list())[0]).not.toHaveProperty('refusedTurn');
   });
 });
 

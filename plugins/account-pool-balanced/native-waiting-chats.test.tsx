@@ -61,6 +61,26 @@ describe("the chats that wait for a closed account", () => {
     expect(move.mock.calls.map(([input]) => input.threadId)).toEqual(["1", "2", "5"]);
     expect(page.getByRole("alert").textContent).toContain("Pooler ещё не знает, работает ли прежний процесс чата");
   });
+  it("ask whether to repeat a refused turn only where one is, for one chat and for all", async () => {
+    const { page, move } = pool([chat("1"), chat("2", { state: "failed", refusedTurn: true }), chat("3"), chat("4")]);
+    expect(await page.findByText("Витрина · последнее сообщение не дошло до агента")).toBeTruthy();
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 1»" }));
+    expect(page.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(page.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 2»" }));
+    expect(page.getByText(/^Последнее сообщение чата не дошло/)).toBeTruthy();
+    fireEvent.click(page.getByRole("checkbox", { name: "Повторить сорвавшийся ход" }));
+    fireEvent.click(page.getByRole("button", { name: "Отмена" }));
+    // Another question begins with the usual answer.
+    fireEvent.click(page.getByRole("button", { name: "Перенести все (4)" }));
+    const box = page.getByRole("checkbox", { name: "Повторить сорвавшийся ход" });
+    expect(box).toHaveProperty("checked", true);
+    expect(page.getByText(/^Чатов, где последнее сообщение не дошло до агента из-за закрытого аккаунта: 1\./)).toBeTruthy();
+    fireEvent.click(box);
+    fireEvent.click(page.getByRole("button", { name: "Перенести чаты (4)" }));
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(4));
+    expect(move.mock.calls.every(([input]) => (input as { repeatFailedTurn?: boolean }).repeatFailedTurn === false)).toBe(true);
+  });
   it("promise nothing to lose when a chat goes back to its memory, and say so when there is nowhere to go", async () => {
     const back = pool([chat("1", { choices: [target("second", { keepsHistory: true })] })]);
     fireEvent.click(await back.page.findByRole("button", { name: "Перенести чат «Чат 1»" }));

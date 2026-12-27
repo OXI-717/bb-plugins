@@ -379,6 +379,7 @@ export async function checks(page, {name, expect}, check) {
     // One of them has a process that cannot be asked to stop.
     await waiting.getByRole('button', {name: 'Перенести все (3)', exact: true}).click();
     await visible(waiting.getByText(forgets, {exact: true}));
+    await waiting.getByRole('checkbox', {name: 'Повторить сорвавшийся ход', exact: true}).uncheck();
     await waiting.getByRole('button', {name: 'Перенести чаты (3)', exact: true}).click();
     await visible(waiting.getByText('Чатов ждут: 1.', {exact: true}));
     return;

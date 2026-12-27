@@ -17,6 +17,7 @@ export const nativeAccountChatSchema=z.object({
   closed:z.boolean(),
   /** Where the chat can go on without its memory. */
   choices:nativeThreadChoicesSchema.shape.accounts,
+  refusedTurn:nativeThreadChoicesSchema.shape.refusedTurn,
 }).strict();
 export type NativeAccountChat=z.infer<typeof nativeAccountChatSchema>;
 /** The latest first. Archived chats are left out. */

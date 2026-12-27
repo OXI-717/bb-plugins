@@ -1,5 +1,5 @@
 import type {BbPluginApi} from '@get-bb/plugin-sdk';
-import {HOME_PROVIDER} from './closed-chats.js';
+import {HOME_PROVIDER,type TurnRecovery} from './closed-chats.js';
 import {isOvertaken} from './quota-wake.js';
 import type {NativeAccountChat,NativeAccountChats} from './native-chats-wire.js';
 import {readNames} from './native-priority-threads.js';
@@ -10,7 +10,7 @@ const TIMEOUT_MS=10_000;
 
 /** The chats that stay with this account, or with any account when none is named, as BB names them now. */
 export async function listAccountChats(sdk:Sdk,homes:(scopes:NativeThreadScope[],accountId?:string)=>Promise<NativeHomeChat[]>,
-  bypassed:(threadId:string)=>boolean|Promise<boolean>,accountId?:string):Promise<NativeAccountChats>{
+  bypassed:(threadId:string)=>boolean|Promise<boolean>,repeats:TurnRecovery['repeats'],accountId?:string):Promise<NativeAccountChats>{
   const signal=AbortSignal.timeout(TIMEOUT_MS);
   const [threads,waiting,projects]=await Promise.all([
     sdk.threads.list({archived:false,includeHidden:true,signal}),
@@ -26,7 +26,7 @@ export async function listAccountChats(sdk:Sdk,homes:(scopes:NativeThreadScope[]
     if(!home||await bypassed(thread.id))return null;
     return {id:thread.id,accountId:home.accountId,title:(thread.title??thread.titleFallback)?.trim()||null,project:projects.get(thread.projectId)||null,
       state:thread.status==='error'?'failed':thread.status==='idle'?'idle':'running',queued:waiting.filter(row=>row.threadId===thread.id&&!isOvertaken(row)).length,
-      closed:home.closed,choices:home.accounts};
+      closed:home.closed,choices:home.accounts,...(await repeats(thread,signal)?{refusedTurn:true}:{})};
   }));
   return {chats:chats.filter(chat=>chat!==null)};
 }
