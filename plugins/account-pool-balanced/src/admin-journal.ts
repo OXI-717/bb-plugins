@@ -60,7 +60,7 @@ const cleanUrl = z.string().refine(v => sanitizeUrl(v) !== undefined, "Invalid U
 const cleanHost = z.string().refine(v => v.length > 0 && v.length <= 160 && !/[@/?#]/.test(v), "Unsafe host");
 const UPSTREAM_URLS = [
   "anthropicUpstreamBaseUrl", "codexUpstreamBaseUrl", "kimiUpstreamBaseUrl", "zaiUpstreamBaseUrl",
-  "opencodeGoUpstreamBaseUrl", "opencodeFreeUpstreamBaseUrl", "neuraldeepUpstreamBaseUrl",
+  "opencodeGoUpstreamBaseUrl", "opencodeFreeUpstreamBaseUrl", "opendesignUpstreamBaseUrl", "neuraldeepUpstreamBaseUrl",
   "cursorUpstreamBaseUrl", "devinUpstreamBaseUrl", "grokUpstreamBaseUrl",
 ] as const;
 

@@ -107,6 +107,7 @@ const own: Record<PoolProvider, [secret: AccountSecret, added: Record<string, st
     kimi: [[key, { "x-api-key": "account-key" }]],
     zai: [[key, keyed]],
     "opencode-go": [[key, { ...keyed, "x-api-key": "account-key" }]],
+    opendesign: [[key, { ...keyed, "x-api-key": "account-key" }]],
     neuraldeep: [[key, keyed]],
     agy: [[{ ...oauth, agy: { clientId: "client", clientSecret: "secret", projectId: "project", endpoint: AGY_CONSUMER_ENDPOINT } } as AccountSecret, bearer]],
     cursor: [[oauth, bearer]],

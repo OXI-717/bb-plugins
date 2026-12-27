@@ -93,8 +93,10 @@ export function createClaudeAdapter(options: {
       const headers = forwardRequestHeaders(inbound, { rewritten: true });
       if (secret.kind === "oauth") {
         headers.set("authorization", `Bearer ${secret.accessToken}`);
-      } else {
+      } else if (secret.kind === "api-key") {
         headers.set("x-api-key", secret.apiKey);
+      } else {
+        throw new Error("Claude requires an OAuth or API-key secret.");
       }
       return headers;
     },

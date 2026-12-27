@@ -218,3 +218,11 @@ it('bounds probe inputs and does not change policy or access a provider',async()
  expect(result).toMatchObject({allowed:false,code:'VPN_GUARD_BLOCKED'});
  expect(a.decision).toHaveBeenCalledTimes(1);
 });
+
+it('judges OpenDesign through the OpenCode Go guard name the same way as Kimi and Z.ai', async () => {
+  const a = access(), check = createGuardNetworkCheck(serverGuardRead(a));
+  expect(await check('opendesign')).toBe('direct');
+  expect(a.decision).toHaveBeenLastCalledWith(host, 'opencode-go', expect.any(AbortSignal));
+  expect(await check('kimi')).toBe('direct');
+  expect(a.decision).toHaveBeenLastCalledWith(host, 'opencode-go', expect.any(AbortSignal));
+});

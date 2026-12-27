@@ -91,6 +91,7 @@ describe("model rules", () => {
       kimi: createKimiAdapter({ usagesUrl: "https://upstream.invalid/usages" }),
       zai: compatible("zai", "zai/"),
       "opencode-go": compatible("opencode-go", "opencode-go/"),
+      opendesign: compatible("opendesign", "opendesign/"),
       neuraldeep: compatible("neuraldeep", "neuraldeep/"),
       cursor: createCursorAdapter({ exchangeUrl: "https://upstream.invalid/exchange", usageUrl: "https://upstream.invalid/usage" }),
       devin: createDevinAdapter(),

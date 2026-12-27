@@ -27,6 +27,7 @@ import type {
 import type { ClaudeOAuthAccount } from "./oauth-login.js";
 import type { CodexDeviceAccount } from "./codex-device-login.js";
 import type { GrokSubscriptionCredentials } from "./grok-credentials.js";
+import type { OpenDesignConnectionCredentials } from "./opendesign-login.js";
 
 interface PoolHost {
   id: string;
@@ -257,6 +258,42 @@ export class PoolOperations {
     return summary;
   }
 
+  async addOpenDesignConnection(
+    credentials: OpenDesignConnectionCredentials,
+    targetAccountId?: string,
+  ): Promise<AccountSummary> {
+    const email = credentials.email;
+    const label = (credentials.name?.trim() || email || "OpenDesign").slice(0, 120);
+    const secret: AccountSecret = {
+      kind: "opendesign",
+      runtimeKey: credentials.runtimeKey,
+      controlKey: credentials.controlKey,
+      controlKeyId: credentials.controlKeyId,
+      workspaceId: credentials.workspaceId,
+      workspaceName: credentials.workspaceName,
+      apiUrl: credentials.apiUrl,
+      linkUrl: credentials.linkUrl,
+      userId: credentials.userId,
+    };
+    const account = targetAccountId === undefined
+      ? await this.accounts.add({
+          provider: "opendesign", kind: "oauth", label, email,
+          accountUuid: null, subscriptionType: null, rateLimitTier: null,
+          enabled: true, priority: 100,
+        }, secret)
+      : await this.hub.replaceAccountAuthorization(targetAccountId,
+          () => this.accounts.replaceOpenDesignAuthorization(targetAccountId, email, secret));
+    if (targetAccountId !== undefined) {
+      const quota = this.quotas.get(account.id);
+      this.quotas.put({ ...quota, error: null, heldUntil: null });
+    }
+    this.onAccountsChanged();
+    if (account.enabled) await this.onAccountEnabled(account.id);
+    const summary = (await this.list()).find(item => item.id === account.id);
+    if (summary === undefined) throw new Error("OpenDesign account could not be read back.");
+    return summary;
+  }
+
   async addAgyOAuth(authenticated:AgyAuthorization):Promise<Account> {
     const account=await this.accounts.add({provider:'agy',kind:'oauth',label:authenticated.label,
       email:authenticated.email,accountUuid:null,subscriptionType:authenticated.subscriptionType,
@@ -482,12 +519,13 @@ export class PoolOperations {
     ]);
     const history=this.hub.trafficHistory(0,1);
     const hostNames = new Map(hosts.map((host) => [host.id, host.name]));
-    const [claude, codex, kimi, zai, opencodeGo, neuraldeep, agy, cursor, devin, grok] = await Promise.all([
+    const [claude, codex, kimi, zai, opencodeGo, opendesign, neuraldeep, agy, cursor, devin, grok] = await Promise.all([
       this.routing.isProviderEnabled("claude"),
       this.routing.isProviderEnabled("codex"),
       this.routing.isProviderEnabled("kimi"),
       this.routing.isProviderEnabled("zai"),
       this.routing.isProviderEnabled("opencode-go"),
+      this.routing.isProviderEnabled("opendesign"),
       this.routing.isProviderEnabled("neuraldeep"),
       this.routing.isProviderEnabled("agy"),
       this.routing.isProviderEnabled("cursor"),
@@ -516,6 +554,7 @@ export class PoolOperations {
         kimi,
         zai,
         "opencode-go": opencodeGo,
+        opendesign,
         neuraldeep,
         agy,
         cursor,

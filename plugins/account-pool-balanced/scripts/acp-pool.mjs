@@ -14,6 +14,7 @@ const chat = ['chat/completions', 'responses', 'models'];
 const routes = new Map([
   ['grok', ['grok', 'GROK_CLI_CHAT_PROXY_BASE_URL', 'XAI_API_KEY', [...chat, 'settings', 'feedback/config', 'user']]],
   ['opencode-go', ['opencode-go', 'OXI_OPENCODE_GO_BASE_URL', 'OPENCODE_API_KEY', [...chat, 'messages']]],
+  ['opencode-opendesign', ['opendesign', 'OXI_OPENDESIGN_BASE_URL', 'OPENDESIGN_API_KEY', [...chat, 'messages']]],
   ['opencode-zai', ['zai', 'OXI_ZAI_BASE_URL', 'ZAI_API_KEY', chat]],
   ['opencode-neuraldeep', ['neuraldeep', 'OXI_NEURALDEEP_BASE_URL', 'NEURALDEEP_API_KEY', ['chat/completions', 'models']]],
   ['opencode-kimi', kimi],

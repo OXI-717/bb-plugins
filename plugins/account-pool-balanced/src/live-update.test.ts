@@ -18,7 +18,7 @@ async function pool(fetch: typeof globalThis.fetch, secret: AccountSecret = { ki
   const accounts = new AccountStore(host.bb.storage.kv, path.join(dir, "secrets"));
   const db = host.bb.storage.database();
   for (const sql of QUOTA_MIGRATIONS) db.exec(sql);
-  const account = await accounts.add({ provider: "claude", kind: secret.kind, label: "Fixture", email: null, accountUuid: null,
+  const account = await accounts.add({ provider: "claude", kind: secret.kind === "oauth" ? "oauth" : "api-key", label: "Fixture", email: null, accountUuid: null,
     subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100 }, secret);
   const settings = accountPoolConfigSchema.parse({ vpnOnlyProviders: [] });
   const quotas = new QuotaStore(db, Date.now);

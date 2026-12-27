@@ -14,7 +14,7 @@ const JOURNAL_TEXTS = { ru: copy.ru.journal, en: copy.en.journal };
 
 const PROVIDERS: Record<PoolProvider, string> = {
   claude: "Claude", codex: "Codex", kimi: "Kimi", zai: "Z.ai", "opencode-go": "OpenCode Go",
-  neuraldeep: "NeuralDeep", agy: "Antigravity", cursor: "Cursor", devin: "Devin", grok: "Grok",
+  opendesign: "OpenDesign", neuraldeep: "NeuralDeep", agy: "Antigravity", cursor: "Cursor", devin: "Devin", grok: "Grok",
 };
 
 export interface JournalNamedAccount { id: string; label?: string; email?: string | null; provider?: PoolProvider }

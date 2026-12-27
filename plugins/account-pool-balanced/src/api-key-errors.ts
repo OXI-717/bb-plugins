@@ -56,3 +56,12 @@ export async function apiKeyFailure(response: Response): Promise<ApiKeyRejectedE
     void reader?.cancel().catch(() => undefined);
   }
 }
+
+export class OpenDesignConnectionRejectedError extends AccountAuthorizationRequiredError {
+  constructor() {
+    super("OpenDesign account connection was rejected.");
+  }
+  override get accountMessage(): string {
+    return "[OPENDESIGN_REAUTH_REQUIRED] Подключение аккаунта OpenDesign отклонено. Подключите аккаунт заново. / OpenDesign account connection was rejected. Connect the account again.";
+  }
+}

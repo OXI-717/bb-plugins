@@ -89,6 +89,7 @@ import {
   OPENCODE_GO_MOUNT_PREFIX,
   ZAI_MOUNT_PREFIX,
 } from "./openai-compatible-adapter.js";
+import { OPENDESIGN_MOUNT_PREFIX } from "./opendesign-adapter.js";
 import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
@@ -100,6 +101,7 @@ import {createBrowserRouter,browserHostContract} from "./browser-host.js";
 import { ClaudeOAuthLogin } from "./oauth-login.js";
 import { CodexDeviceLogin } from "./codex-device-login.js";
 import { GrokDeviceLogin } from "./grok-device-login.js";
+import { OpenDesignDeviceLogin } from "./opendesign-login.js";
 import {
   ACCOUNT_POOL_ACCOUNTS_CHANGED,
   ACCOUNT_POOL_CONFIG_CHANGED,
@@ -793,7 +795,7 @@ export function createAccountPoolPlugin(
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
-      'acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi',
+      'acp-agy':'agy','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-opendesign':'opendesign','acp-opencode-go':'opencode-go','acp-opencode-kimi':'kimi',
       'acp-opencode-kimi-highspeed':'kimi',
       'acp-grok':'grok',
     };
@@ -867,6 +869,16 @@ export function createAccountPoolPlugin(
       args: options.grokLoginArgs,
       assertTarget: async accountId => { grokSignInEmail(await accounts.get(accountId)); },
       addAccount: (credentials, accountId) => operations.addGrokOAuth(credentials, accountId),
+    });
+    const openDesignLogin = new OpenDesignDeviceLogin({
+      fetch: hub.outboundFetch("opendesign"),
+      beforeStart: () => hub.assertLoginAllowed("opendesign"),
+      now,
+      assertTarget: async accountId => {
+        const account = await accounts.get(accountId);
+        if (account?.provider !== "opendesign" || account.kind !== "oauth") throw new Error("OpenDesign account no longer exists.");
+      },
+      addAccount: (credentials, accountId) => operations.addOpenDesignConnection(credentials, accountId),
     });
     if (!subscription?.engaged() && (await accounts.list()).every((account) => !account.enabled)) {
       bb.status.needsConfiguration(
@@ -942,7 +954,7 @@ export function createAccountPoolPlugin(
     // Only the existing local HTTP routes support manual selection.
     const pickerProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor','acp-oxi-devin-pool':'devin',
-      'acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-go':'opencode-go',
+      'acp-opencode-zai':'zai','acp-opencode-neuraldeep':'neuraldeep','acp-opencode-opendesign':'opendesign','acp-opencode-go':'opencode-go',
       'acp-opencode-kimi':'kimi','acp-opencode-kimi-highspeed':'kimi',
     };
     const observedProviders:Readonly<Record<string,PoolProvider>>={...pickerProviders,'acp-agy':'agy','acp-grok':'grok'};
@@ -1081,7 +1093,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal,openDesignLogin),
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
@@ -1112,7 +1124,7 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal);
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,openDesignLogin);
     registerUsageSource(bb, hub, false, nativeQuota);
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);
@@ -1307,6 +1319,13 @@ export function createAccountPoolPlugin(
         baseUrlEnv: "OXI_NEURALDEEP_BASE_URL",
       },
       {
+        provider: "opendesign",
+        mountPrefix: OPENDESIGN_MOUNT_PREFIX,
+        providerId: "acp-opencode-opendesign",
+        keyEnv: "OPENDESIGN_API_KEY",
+        baseUrlEnv: "OXI_OPENDESIGN_BASE_URL",
+      },
+      {
         provider: "opencode-go",
         mountPrefix: OPENCODE_GO_MOUNT_PREFIX,
         providerId: "acp-opencode-go",
@@ -1414,9 +1433,9 @@ export function createAccountPoolPlugin(
       // Go and Z.ai clients under the same token and project admission.
       bb.http.route("GET", `/${entry.mountPrefix}v1/models`,
         context => hub.handle(context.req.raw, entry.provider), { auth: "none" });
-      // OpenCode Go multiplexes Anthropic Messages next to Chat Completions
-      // and Responses on the same base URL — route all three wires through.
-      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : ["chat/completions", "responses", "models"])) {
+      // OpenCode Go and OpenDesign multiplex Anthropic Messages next to Chat
+      // Completions and Responses on the same base URL — route all three wires through.
+      for (const route of (entry.provider === "neuraldeep" ? ["chat/completions"] : entry.provider === "opencode-go" ? ["chat/completions", "responses", "messages", "models"] : entry.provider === "opendesign" ? ["chat/completions", "responses", "messages"] : ["chat/completions", "responses", "models"])) {
         bb.http.route(
           "POST",
           `/${entry.mountPrefix}v1/${route}`,
@@ -1489,6 +1508,7 @@ export function createAccountPoolPlugin(
       agyLogin.dispose();
       codexLogin.dispose();
       grokLogin.dispose();
+      openDesignLogin.dispose();
       let timer: ReturnType<typeof setTimeout> | null = null;
       try {
         const inspection = inspectDisableState(bb, operations);

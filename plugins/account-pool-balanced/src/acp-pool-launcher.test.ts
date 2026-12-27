@@ -12,6 +12,7 @@ const token = 'P'.repeat(43);
 const routes = [
   ['grok', 'grok', 'GROK_CLI_CHAT_PROXY_BASE_URL', 'XAI_API_KEY', 'responses'],
   ['opencode-go', 'opencode-go', 'OXI_OPENCODE_GO_BASE_URL', 'OPENCODE_API_KEY', 'chat/completions'],
+  ['opencode-opendesign', 'opendesign', 'OXI_OPENDESIGN_BASE_URL', 'OPENDESIGN_API_KEY', 'chat/completions'],
   ['opencode-zai', 'zai', 'OXI_ZAI_BASE_URL', 'ZAI_API_KEY', 'chat/completions'],
   ['opencode-neuraldeep', 'neuraldeep', 'OXI_NEURALDEEP_BASE_URL', 'NEURALDEEP_API_KEY', 'chat/completions'],
   ['opencode-kimi', 'kimi', 'OXI_KIMI_BASE_URL', 'KIMI_API_KEY', 'messages'],

@@ -38,6 +38,7 @@ const PROVIDER_TITLE: Readonly<Record<string, string>> = {
   kimi: "Kimi",
   zai: "Z.ai",
   "opencode-go": "OpenCode Go",
+  opendesign: "OpenDesign",
   cursor: "Cursor",
   devin: "Devin",
   grok: "Grok",

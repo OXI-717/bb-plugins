@@ -33,10 +33,10 @@ type GuardServerStage='server-host'|'guard-rpc'|'server-host-recheck';
 type BeforeGuardStage=(stage:GuardServerStage,signal:AbortSignal,attempt:1|2)=>Promise<void>|undefined;
 const absent=z.object({status:z.union([z.literal(404),z.literal(410)])});
 /**
- * Guard has no name for Kimi and Z.ai. For OpenCode Go it judges the machine alone, without the pool's
+ * Guard has no name for Kimi, Z.ai and OpenDesign. For OpenCode Go it judges the machine alone, without the pool's
  * list of VPN-only providers, and the pool applies that list itself after the answer.
  */
-const guardName=(provider:PoolProvider):PoolProvider=>provider==='kimi'||provider==='zai'?'opencode-go':provider;
+const guardName=(provider:PoolProvider):PoolProvider=>provider==='kimi'||provider==='zai'||provider==='opendesign'?'opencode-go':provider;
 export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuardStage):GuardRead {
   // A routing hint only. The authoritative read still happens after each
   // decision, even on a direct host, and no permission is cached here.

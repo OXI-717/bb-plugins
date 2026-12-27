@@ -22,7 +22,7 @@ const leases: NativeLeaseDetail[] = [
 const callers: NativeExecutorCallers = {accountId: 'example-subscription', executorId: 'example-server', hostId: 'example-host',
   callerIds: ['example-laptop', 'example-host', 'external_example-launcher'], catalogCallerIds: ['example-host'],
   leases: scenario === 'callers-busy' ? {active: 1, queued: 2, uncertain: 0} : {active: 0, queued: 0, uncertain: 0}, revision: revision('c')};
-const providers = ['claude', 'codex', 'kimi', 'zai', 'opencode-go', 'neuraldeep', 'agy', 'cursor', 'devin', 'grok'] as const;
+const providers = ['claude', 'codex', 'kimi', 'zai', 'opencode-go', 'opendesign', 'neuraldeep', 'agy', 'cursor', 'devin', 'grok'] as const;
 const status = () => ({
   route: '/api/v1/plugins/account-pool/http', enabledAccountCount: 0, inFlight: 0, accepting: true,
   hosts: [{hostId: 'example-host', hostName: 'Пример сервера', mintedAt: 1, lastUsedAt: 2},
