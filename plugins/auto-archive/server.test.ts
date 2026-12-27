@@ -36,7 +36,7 @@ it("starts observation-only and preserves install timestamp across reloads", asy
         },
       },
     },
-    background: { service },
+    background: { service }, onDispose: vi.fn(),
     cli: { register },
   } as unknown as BbPluginApi;
   await plugin(bb);
@@ -104,7 +104,7 @@ it("status returns fresh exclusion counts and preserves existing settings and in
   const bb = {
     settings: { define: () => ({ get: async () => saved }) },
     storage: { kv: { get: async (key: string) => data.get(key), set } },
-    background: { service: vi.fn() },
+    background: { service: vi.fn() }, onDispose: vi.fn(),
     cli: { register },
     sdk: { plugins,
       threads: {
@@ -218,7 +218,7 @@ it("status reads plannedBranches and timestamp from the last full plan without p
       }),
     },
     storage: { kv: { get: async (key: string) => data.get(key), set: vi.fn(async () => {}) } },
-    background: { service: vi.fn() },
+    background: { service: vi.fn() }, onDispose: vi.fn(),
     cli: { register },
     sdk: { plugins,
       threads: {
@@ -356,7 +356,7 @@ it("records thread.unarchived events and exposes retention --dry-run CLI command
         listeners.set(name, fn);
       },
     },
-    background: { service: vi.fn() },
+    background: { service: vi.fn() }, onDispose: vi.fn(),
     cli: { register },
     sdk: { plugins,
       threads: {
@@ -425,7 +425,7 @@ it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour 
       experimental_listPluginMetadata: async () => ({ threads: [{ threadId: "permanent", metadata: { permanent: true } }] }),
     } },
     storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => data.set(k, v) } },
-    cli: { register }, background: { service }, log: { info: vi.fn(), error },
+    cli: { register }, background: { service }, onDispose: vi.fn(), log: { info: vi.fn(), error },
   } as unknown as BbPluginApi;
   let controller = new AbortController();
   let running: Promise<void> | undefined;
@@ -518,7 +518,7 @@ function sweepHost(initial: [string, unknown][] = [], settings: Record<string, u
       get: async () => ({ ...Object.fromEntries(Object.entries(defs).map(([k, v]) => [k, v.default])), ...settings }),
     }) },
     storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => { data.set(k, v); } } },
-    background: { service }, cli: { register }, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    background: { service }, onDispose: vi.fn(), cli: { register }, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     sdk: { plugins, threads: {
       list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
         rows.filter((r) => archived === undefined || archived === (r.archivedAt !== null)).slice(offset, offset + limit),
@@ -639,7 +639,7 @@ it("manages permanent metadata through the registered CLI without changing other
     settings: { define: (defaults: Record<string, { default: unknown }>) => ({
       get: async () => Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, v.default])),
     }) },
-    storage: { kv: { get: async () => 1 } }, background: { service: vi.fn() }, cli: { register },
+    storage: { kv: { get: async () => 1 } }, background: { service: vi.fn() }, onDispose: vi.fn(), cli: { register },
     sdk: { plugins, threads: {
       list: async ({ offset, limit, archived }: { offset: number; limit: number; archived: boolean }) =>
         archived ? [] : rows.slice(offset, offset + limit),
@@ -698,7 +698,7 @@ it("carries deferred active storage over to the next retention run", async () =>
         }),
       }) },
       storage: { kv: { get: async () => 1, set: async () => {} } },
-      background: { service: vi.fn() }, cli: { register },
+      background: { service: vi.fn() }, onDispose: vi.fn(), cli: { register },
       sdk: { plugins, threads: {
         list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
           archived === false ? [] : rows.slice(offset, offset + limit),
@@ -744,7 +744,7 @@ function makeHost(options: {
       }),
     }) },
     storage: { kv: { get: async () => 1, set: async () => {} } },
-    background: { service }, cli: { register }, log,
+    background: { service }, onDispose: vi.fn(), cli: { register }, log,
     sdk: { plugins, threads: {
       list: async ({ archived, offset, limit }: { archived?: boolean; offset: number; limit: number }) =>
         archived === false ? [] : rows.slice(offset, offset + limit),
