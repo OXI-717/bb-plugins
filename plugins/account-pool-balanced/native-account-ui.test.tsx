@@ -541,7 +541,7 @@ describe("the settings of a Google account go through the calls of the other acc
       const { slot, dialog } = await ask([waiting("1", { state: "running" }), waiting("2", { queued: 2 }), blocked]);
       expect(dialog.getByText("Чатов на этом аккаунте: 3.")).toBeTruthy();
       expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Чат 1Витрина · идёт ответ"),
-        expect.stringContaining("Чат 2Витрина · без дела · в очереди сообщений: 2"), expect.stringContaining("не умеет останавливаться по просьбе Pooler")]);
+        expect.stringContaining("Чат 2Витрина · без дела · в очереди сообщений: 2"), expect.stringContaining("прежний процесс чата ещё открыт")]);
       expect(dialog.getByText("Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.")).toBeTruthy();
       expect(dialog.getByText("Идущий ответ сначала закончится на прежнем аккаунте.")).toBeTruthy();
       fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
@@ -595,7 +595,7 @@ describe("the settings of a Google account go through the calls of the other acc
       expect(dialog.getByText("Сами перейдут на second@example.com со следующим сообщением: 2.")).toBeTruthy();
       expect(dialog.getByText("Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.")).toBeTruthy();
       expect(dialog.getByText("Останутся ждать этот аккаунт: 1.")).toBeTruthy();
-      expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringMatching(/^Чат 3.*Pooler сам попробует снова(?!.*не умеет останавливаться)/)]);
+      expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringMatching(/^Чат 3.*Pooler сам попробует снова(?!.*Дождитесь конца ответа)/)]);
       expect(dialog.queryByRole("combobox")).toBeNull();
       expect(dialog.queryByRole("button", { name: /перенести/i })).toBeNull();
       const off_ = dialog.getByRole("button", { name: "Выключить" });
@@ -791,7 +791,7 @@ describe("a Google account in the thread header", () => {
     [{ autoMove: { because: "quota", to: { label: "second@example.com" } }, refused: { reason: "exhausted", opensAt: null, at: PREVIEW_NOW } }, "лимит исчерпан, чат перейдёт сам", /Чат сам перейдёт на second@example\.com/, false],
     [{ closed: "off", autoMove: { because: "closed", blocked: "no-target", until: PREVIEW_NOW + 3_600_000 } }, "аккаунт выключен, чат ждёт", /Перейти чату некуда.* Не раньше 16:00\./, true],
     [{ closed: "off", autoMove: { because: "closed", blocked: "cooldown", until: null } }, "аккаунт выключен, чат ждёт", /Чат недавно уже переходил сам/, true],
-    // The advice to update the launcher is for a move by hand: here Pooler goes on trying.
+    // The advice to try again is for a move by hand: here Pooler goes on trying.
     [{ closed: "off", autoMove: { because: "closed", blocked: "launcher" } }, "аккаунт выключен, чат ждёт", /Pooler сам попробует снова в течение минуты\./, true],
   ] as Array<[Partial<NativeThreadAccount>, string, RegExp, boolean]>)("says where Pooler takes the chat or why it waits: %o", async (native, state, details, warns) => {
     const ui = show({ pinned: true, ...native });
@@ -893,7 +893,7 @@ describe("moving a begun chat to another account", () => {
   });
 
   it.each([
-    ["launcher", /не умеет останавливаться по просьбе Pooler.*Обновите программу запуска Antigravity.*или остановите чат в BB\./],
+    ["launcher", /прежний процесс чата ещё открыт\. Дождитесь конца ответа/],
     ["unconfirmed", /ещё не знает, работает ли прежний процесс чата/],
   ] as const)("is not available and says why: %s", async (blocked, text) => {
     const native = choices("first");
@@ -919,7 +919,7 @@ describe("moving a begun chat to another account", () => {
   });
 
   it.each([
-    ["native-chat-launcher-outdated", /не умеет останавливаться/], ["native-chat-process-unconfirmed", /ещё не знает/],
+    ["native-chat-launcher-outdated", /прежний процесс чата ещё открыт/], ["native-chat-process-unconfirmed", /ещё не знает/],
     ["native-chat-account-changed", /уже сменился/], ["native-executor-denied", /закрыт для проекта/], ["boom", /Повторите попытку/],
   ])("explains a refusal: %s", async (code, text) => {
     const ui = show("first", () => { throw Error(code); });
@@ -1015,7 +1015,7 @@ describe("a chat whose account is closed", () => {
 
   it.each([
     ["there is no other account", [], /Перенести сейчас некуда/],
-    ["the old process cannot be stopped", [{ ...second, blocked: "launcher" }], /не умеет останавливаться по просьбе Pooler/],
+    ["the old process cannot be stopped", [{ ...second, blocked: "launcher" }], /прежний процесс чата ещё открыт/],
   ] as Array<[string, Choice[], RegExp]>)("says why nothing can be done: %s", async (_name, accounts, text) => {
     // Nobody is asked to move a chat that has nowhere to go.
     const reason = accounts.length ? "Аккаунт закрыт для этого чата. Чтобы чат продолжил, перенесите его." : "Аккаунт закрыт для этого чата.";

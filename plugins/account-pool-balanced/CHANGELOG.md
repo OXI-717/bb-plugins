@@ -16,6 +16,8 @@
 - The header and the window say **account is off, the chat waits**, in the colour of a warning. The same holds for an account that is closed to the project or machine of the chat.
 - The window of such a chat begins with the reason and one button, **Move to** the account that can take the chat. With several accounts there is a choice above it. The warning that the agent forgets the conversation and **Repeat the failed turn** are visible before the click. If no account can take the chat, the window says so.
 - For a chat on a working account the move still takes two steps. After the choice the window says **Not moved yet** next to the button, and the button stays in sight.
+- An idle process that cannot be asked to stop, as on a Mac, no longer blocks a move by hand: Pooler ends it through BB first. While an answer runs, nothing is stopped.
+- Each place names the loss of the memory in one sentence, and a running reply only where there is one.
 - After the move the window confirms it and the header changes at once. An error is shown at the button.
 - **The closed row of a Google account says how many chats wait for it.** Before, only the open card did. The page asks once for all accounts.
 

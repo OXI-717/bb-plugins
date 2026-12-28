@@ -474,7 +474,7 @@ const ru = {
   },
   nativeThreadMove: {
     blocked: {
-      launcher: 'Сейчас перенести нельзя: прежний процесс чата ещё открыт, а его программа запуска не умеет останавливаться по просьбе Pooler. Следующее сообщение ушло бы на прежний аккаунт. Обновите программу запуска Antigravity на машине чата или остановите чат в BB.',
+      launcher: 'Сейчас перенести нельзя: прежний процесс чата ещё открыт. Дождитесь конца ответа и повторите. Если ответа нет, остановите чат в BB.',
       unconfirmed: 'Сейчас перенести нельзя: Pooler ещё не знает, работает ли прежний процесс чата. Обычно это проясняется за несколько секунд.',
     },
     errors: {
@@ -1979,7 +1979,7 @@ const en: Copy = {
   },
   nativeThreadMove: {
     blocked: {
-      launcher: 'Cannot move now: the previous chat process is still open, and its launcher cannot stop on Pooler request. The next message would go to the old account. Update the Antigravity launcher on the chat machine or stop the chat in BB.',
+      launcher: 'Cannot move now: the previous process of the chat is still open. Wait for the end of the reply and try again. If there is no reply, stop the chat in BB.',
       unconfirmed: 'Cannot move now: Pooler does not know yet whether the previous chat process is still running. This usually clears in a few seconds.',
     },
     errors: {

@@ -75,7 +75,7 @@ describe("the chats that wait for a closed account", () => {
     const { page, move } = pool([chat("1"), chat("2"), chat("3", { choices: [target("second", { blocked: "launcher" })] }), chat("4", { choices: [target("third")] }), chat("5")],
       { 2: "native-chat-process-unconfirmed" });
     await page.findByText("Чатов ждут: 5.");
-    expect(page.getByText(/не умеет останавливаться по просьбе Pooler/)).toBeTruthy();
+    expect(page.getByText(/прежний процесс чата ещё открыт/)).toBeTruthy();
     expect(page.getByText("Этот аккаунт выключен или закрыт для проекта чата.")).toBeTruthy();
     expect(page.getByRole("button", { name: "Перенести чат «Чат 3»" })).toHaveProperty("disabled", true);
     fireEvent.click(page.getByRole("button", { name: "Перенести все (3)" }));
