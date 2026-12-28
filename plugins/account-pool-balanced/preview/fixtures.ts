@@ -103,7 +103,7 @@ export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
 function nativeAccounts(name: string): Google[] {
   const state = (admission: NativeAdmissionState, index: number) => googleAccount({ accountId: admission, label: `${admission}@example.com`, priority: index, ...googleStates[admission] });
   switch (name) {
-    case "fresh": case "status-fail": return [googleAccount()];
+    case "fresh": case "status-fail": case "google-ultra": return [googleAccount()];
     // A prepared account that has never signed in.
     case "google-exit": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null }, quotaStatus: { observedAt: null, stale: false, error: null },
       executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] })];
@@ -241,7 +241,12 @@ export function fixture(name: string) {
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),
     }),
-    "projects.list": rpc["projects.list"].output.parse([]),
+    "projects.list": rpc["projects.list"].output.parse(name === "google-ultra" ? [{id: "project-one", name: "Example project"},
+      {id: "project-two", name: `Example project with a long name ${"and-more-".repeat(8)}`}] : []),
+    "googleUltra.status": rpc["googleUltra.status"].output.parse({unanswered: false, machines: name === "google-ultra"
+      ? [{hostId: "host_example1", name: "example-server", info: {login: null, projects: []}}] : []}),
+    "googleUltra.loginStart": rpc["googleUltra.loginStart"].output.parse({state: "started", loginId: "11111111-1111-4111-8111-111111111111",
+      authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${"example".repeat(12)}`, takes: "address", expiresAt: now + hour}),
     "journal.list": rpc["journal.list"].output.parse(journal(name === "english" ? accounts[0]!.id : null)),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
     "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),

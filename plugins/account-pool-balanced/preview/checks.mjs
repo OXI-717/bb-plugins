@@ -369,6 +369,27 @@ export async function checks(page, {name, expect}, check) {
     await picker.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }
+  if (name === 'google-ultra') {
+    const plan = page.getByRole('region', {name: 'Google AI Ultra'}), dialog = page.getByRole('dialog');
+    await visible(plan.getByText('Не подключён', {exact: true}));
+    await plan.getByRole('button', {name: 'Войти', exact: true}).click();
+    await visible(dialog.getByLabel('Ссылка авторизации Google AI Ultra'));
+    const address = dialog.getByLabel(/^2\. Вставьте адрес страницы/), finish = dialog.getByRole('button', {name: 'Завершить вход', exact: true});
+    await address.fill('http://127.0.0.1:41234/');
+    await finish.click();
+    await visible(dialog.getByRole('alert').filter({hasText: 'Это не адрес страницы после входа.'}));
+    check(await address.inputValue() === '', 'the address stays in the field');
+    await address.fill('http://127.0.0.1:41234/oauth2callback?state=example&code=example');
+    await finish.click();
+    await visible(dialog.getByRole('heading', {name: 'Вход выполнен'}));
+    await dialog.getByRole('button', {name: 'Готово', exact: true}).click();
+    await visible(plan.getByText(expect));
+    await plan.getByRole('button', {name: 'Разрешённые проекты: 0', exact: true}).click();
+    await plan.getByRole('switch', {name: 'Разрешить Google AI Ultra в проекте Example project', exact: true}).click();
+    await visible(plan.getByRole('button', {name: 'Разрешённые проекты: 1', exact: true}));
+    await plan.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'closed-chats') {
     await agy.getByRole('button', {name: 'Действия: native@example.com', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Выключить', exact: true}).click();

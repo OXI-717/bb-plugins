@@ -113,6 +113,7 @@ import {
   modelFamilySchema,
   statusSchema,
 } from "./src/contracts.js";
+import { GoogleUltraSection } from "./google-ultra-section";
 import { DialogFrame } from "./dialog-frame";
 import { NativeDisableAccount } from "./native-disable-account";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
@@ -1756,6 +1757,18 @@ function AccountPoolSettings() {
     onDragEnd: ({ active }: DragEndEvent) => t.account.dragEnd(dragged(active)),
     onDragCancel: ({ active }: DragCancelEvent) => t.account.dragCancel(dragged(active)),
   } };
+  const ultra = <GoogleUltraSection time={at => t.time.zoned(moment(at))}
+    link={url => <AuthorizationUrlRow name="Google AI Ultra" url={url} openUrl={target => navigate.openUrl(target)} />}
+    rpc={{
+      status: () => rpc.call("googleUltra.status", null),
+      projects: () => rpc.call("projects.list", null),
+      start: hostId => rpc.call("googleUltra.loginStart", { hostId }),
+      progress: login => rpc.call("googleUltra.loginProgress", login),
+      submit: input => rpc.call("googleUltra.loginSubmit", input),
+      cancel: login => rpc.call("googleUltra.loginCancel", login),
+      setProject: input => rpc.call("googleUltra.setProject", input),
+      logout: hostId => rpc.call("googleUltra.logout", { hostId }),
+    }} />;
   return (
     <div className="w-full space-y-6 pool-overview-root">
       <div className="flex flex-wrap items-center gap-x-4 text-xs text-muted-foreground">
@@ -2052,6 +2065,7 @@ function AccountPoolSettings() {
               </DndContext>
             )}
           </SettingsSection>
+          {provider.id === "agy" && <div className="mt-6">{ultra}</div>}
           </div>
         );
       })}
