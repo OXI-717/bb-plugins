@@ -38,7 +38,7 @@ const OWN_FIELD: Partial<Record<AdminJournalAction, Field>> = {
   "client.quota-policy": "quotaException", "client.scope-policy": "accountScope", "client.limits-policy": "clientLimits",
   "remote.codex-set": "remoteUrl", "remote.subscription-set": "remoteUrl", "native.set-projects": "projects",
   "native.work-gateway": "workGateway", "native.set-egress": "egressRef", "native.move-thread": "selectedAccountId",
-  "native.executor-enabled": "enabled", "native.executor-autopilot": "autopilotAllowed",
+  "native.executor-enabled": "enabled", "native.executor-autopilot": "autopilotAllowed", "google-ultra.project": "projectId",
 };
 
 type Formatters = { [F in Field]?: (value: NonNullable<AdminJournalState[F]>) => string };

@@ -39,6 +39,7 @@ export const adminJournalActionSchema = z.enum([
   "native.add-account", "native.update-account", "native.set-projects", "native.prefer", "native.configure", "native.mode",
   "native.work-gateway", "native.attest-stopped", "native.release-uncertain", "native.update-callers",
   "native.update-priority-reserve", "native.set-egress", "native.move-thread", "native.executor-enabled", "native.executor-autopilot",
+  "google-ultra.login", "google-ultra.logout", "google-ultra.project",
 ]);
 export type AdminJournalAction = z.infer<typeof adminJournalActionSchema>;
 
