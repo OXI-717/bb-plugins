@@ -12,6 +12,7 @@ import { CodexHealth, type HealthOutcome } from './codex-health.js';
 import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { clientHash, inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
+import { followSignals, linkSignals, withSignals } from './linked-signal.js';
 import {GuardRequiredError} from './network-errors.js';
 import { headerReadings, reserveRefusal, savedReadings } from "./account-remaining.js";
 import { isLimitedClient, type ClientLimitEvent, type ClientLimitReason } from "./client-limits.js";
@@ -777,7 +778,7 @@ export class AccountPoolHub {
     if (context === null || context.hostId === null) {
       return this.errorResponse(adapter, request, 401, "Invalid Account Pooler bearer token.");
     }
-    const admissionSignal = AbortSignal.any([request.signal, this.stopped.signal, ...(maintenanceSignal ? [maintenanceSignal] : [])]);
+    const { signal: admissionSignal, release: admissionOver } = linkSignals(request.signal, this.stopped.signal, maintenanceSignal);
     const maintenanceRefusal = () => this.errorResponse(adapter, request, 503,
       "Account Pooler is paused for maintenance.", {"x-bb-pool-error":"POOL_MAINTENANCE","retry-after":"30"});
     try {
@@ -787,7 +788,7 @@ export class AccountPoolHub {
     } catch (error) {
       if (error instanceof PoolMaintenanceError) return maintenanceRefusal();
       if (!admissionSignal.aborted) throw error;
-    }
+    } finally { admissionOver(); }
     if (request.signal.aborted)
       return this.errorResponse(adapter, request, 499, "Account Pooler request was canceled.", {"x-bb-pool-error":"POOL_REQUEST_CANCELED"});
     if (maintenanceSignal?.aborted || this.options.maintenance?.status().lease) return maintenanceRefusal();
@@ -1217,7 +1218,8 @@ export class AccountPoolHub {
         },
         accounts: this.options.accounts,
         quotas: this.options.quotas,
-        fetch: (input, init) => this.accountFetch(account, route, beforeSend)(input, { ...init, signal: AbortSignal.any([this.stopped.signal, ...(init?.signal ? [init.signal] : [])]) }),
+        // A stop ends this request at once: see StopRule.
+        fetch: (input, init) => this.accountFetch(account, route, beforeSend)(input, init),
         now: this.options.now,
       })
       .then(result => {
@@ -1484,9 +1486,6 @@ export class AccountPoolHub {
           !this.options.getSettings().codexHostCatalogs?.some(row => row.hostId === hostId && row.projectId === projectId)))
         throw new ClientPolicyDenied();
     };
-    const parentLifetime = AbortSignal.any([request.signal,...(maintenanceSignal?[maintenanceSignal]:[])]);
-    let requestLifetime = parentLifetime;
-    let signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
     const deliveryDeadline = performance.now() + 30_000;
     const deliveryTimeout = new AbortController();
     let deliveryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1584,6 +1583,10 @@ export class AccountPoolHub {
       }
       rulePinned = accounts.filter(account => outcome.pinned.includes(account.id));
     }
+    // What ends an open response: the client, a pause, or the limit for its delivery. A stop of the pool ends only the search for one.
+    const lifetimes = [request.signal, ...(maintenanceSignal ? [maintenanceSignal] : []), deliveryTimeout.signal];
+    const { signal: requestLifetime, release: requestOver } = linkSignals(...lifetimes);
+    const { signal, release: attemptsOver } = linkSignals(...lifetimes, this.stopped.signal);
     try {
       if (checkEnrollment) await checkEnrollment();
       // A manual choice of an account this caller can no longer use (removed, other scope) is ignored.
@@ -1880,8 +1883,6 @@ export class AccountPoolHub {
             const remaining = deliveryDeadline - performance.now();
             if (remaining <= 0) deliveryTimeout.abort();
             else deliveryTimer = setTimeout(() => deliveryTimeout.abort(), remaining);
-            requestLifetime = AbortSignal.any([parentLifetime, deliveryTimeout.signal]);
-            signal = AbortSignal.any([requestLifetime, this.stopped.signal]);
             signal.throwIfAborted();
           }
           try {
@@ -1910,7 +1911,7 @@ export class AccountPoolHub {
                 distinctAccounts.add(selected.account.id);
                 client?.lease?.sent();
               }},
-              signal, requestLifetime,
+              signal, lifetimes,
               replayWindow > 0 ? { deadline: Math.min(deliveryDeadline, attemptStartedMonotonic + peekDuration(replayWindow)) } :
                 replayTarget !== null ? { deadline: performance.now() } : undefined,
             );
@@ -2240,7 +2241,7 @@ export class AccountPoolHub {
     } catch (error) {
       if (maintenanceSignal?.aborted) return result(this.errorResponse(adapter,request,503,"Account Pooler is paused for maintenance.",{"x-bb-pool-error":"POOL_MAINTENANCE","retry-after":"30"}));
       if (error instanceof PoolMaintenanceError) return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code,"retry-after":"30"}));
-      if (deliveryTimeout.signal.aborted && !parentLifetime.aborted)
+      if (deliveryTimeout.signal.aborted && !request.signal.aborted)
         return result(this.errorResponse(adapter, request, 504, 'Codex response delivery deadline expired.', {'x-bb-pool-error':'POOL_CODEX_DELIVERY_TIMEOUT'}));
       if (error instanceof ModelRulesChanged) {
         if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, discovery ? null : projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace, client, entryCheck);
@@ -2281,6 +2282,8 @@ export class AccountPoolHub {
       ));
     } finally {
       clearTimeout(deliveryTimer);
+      requestOver();
+      attemptsOver();
     }
   }
 
@@ -3004,6 +3007,7 @@ export class AccountPoolHub {
             }
             let refreshStarted = false;
             let refreshStatus: number | null = null;
+            const refreshLinks: (() => void)[] = [];
             const refreshStartedAt = this.options.now();
             const refreshTrace = {...newTrace(account.provider,"",null,null,null,"other"),clientHash:null};
             const refreshObserved = (authOutcome: Observation['authOutcome'], oauthCode: unknown = null) => {
@@ -3023,7 +3027,9 @@ export class AccountPoolHub {
                   // Do not spend the refresh token during a stop: the next version can do it in peace.
                   if (!refreshStarted) this.stopped.signal.throwIfAborted();
                   refreshStarted = true;
-                  const response = await this.accountFetch(account, route, beforeSend, 'never')(input, { ...init, signal: AbortSignal.any([this.refreshStop.signal, ...(init?.signal ? [init.signal] : [])]) });
+                  const { signal, release } = linkSignals(this.refreshStop.signal, init?.signal);
+                  refreshLinks.push(release);
+                  const response = await this.accountFetch(account, route, beforeSend, 'never')(input, { ...init, signal });
                   refreshStatus = response.status;
                   return response;
                 },
@@ -3076,6 +3082,8 @@ export class AccountPoolHub {
                 return secret;
               }
               throw error;
+            } finally {
+              for (const release of refreshLinks) release();
             }
           })
           .finally(() => {
@@ -3096,7 +3104,7 @@ export class AccountPoolHub {
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
     admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
-    signal: AbortSignal, requestLifetime: AbortSignal,
+    signal: AbortSignal, lifetimes: readonly AbortSignal[],
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
     const {catalog, background, catalogTrace} = admission;
@@ -3141,7 +3149,7 @@ export class AccountPoolHub {
     catalogTrace?.mark('guard');
     if (waiting) this.observe(trace,{event:'queue-wait',attempt,accountId:account.id,durationMs:Math.max(0,this.options.now()-queuedAt)});
     const controller = new AbortController();
-    const abortFromRequest = () => controller.abort(requestLifetime.reason);
+    let requestOver = () => {};
     this.activeControllers.add(controller);
     this.increment(account.id);
     const releaseClient = admission.client?.lease?.hold();
@@ -3157,7 +3165,7 @@ export class AccountPoolHub {
     const release = (outcome: "complete"|"error"|"canceled" = "complete") => {
       if (released) return;
       released = true;
-      requestLifetime.removeEventListener("abort", abortFromRequest);
+      requestOver();
       controller.signal.removeEventListener("abort", abortRelease);
       this.activeControllers.delete(controller);
       this.decrement(account.id);
@@ -3174,7 +3182,7 @@ export class AccountPoolHub {
       slotRelease();
       // A request held back by the recovery cap can start now.
       if (upstreamStarted && this.recoveryEndsAt(account.id) !== null) this.admissionLimitsChanged();
-      const canceled = (requestLifetime.aborted || controller.signal.aborted) && admission.retry.reason !== 'retry_scheduled';
+      const canceled = (lifetimes.some(source => source.aborted) || controller.signal.aborted) && admission.retry.reason !== 'retry_scheduled';
       const successful = completed && !canceled && !metrics.codexFailureEvent && !codexSseOverload && outcome==='complete';
       if (successful) this.options.quotas.recordSuccessfulRequest(account.id);
       if (finishHealth?.(successful ? 'completed' : canceled || !codexSseOverload ? 'neutral' : early ? 'early' : 'late')) {
@@ -3191,8 +3199,8 @@ export class AccountPoolHub {
     // Abort is terminal even when nobody reads or cancels the response body.
     const abortRelease=()=>release("canceled");
     controller.signal.addEventListener("abort", abortRelease, { once: true });
-    if (requestLifetime.aborted) abortFromRequest();
-    else requestLifetime.addEventListener("abort", abortFromRequest, { once: true });
+    // Until release(), so also while the client reads the body.
+    requestOver = followSignals(controller, lifetimes);
     try {
       // Every attempt sends the same bytes: nothing on the way changes them, so none needs its own copy.
       const upstreamBody = body.buffer instanceof ArrayBuffer && body.byteLength === body.buffer.byteLength
@@ -3243,7 +3251,7 @@ export class AccountPoolHub {
       const admitOnce = async (send:()=>Promise<Response>, delivery: boolean) => {
           let queuedForFill = false;
           while (true) {
-            const waited = await gate.waitCooldown(AbortSignal.any([lifetime, this.stopped.signal]), cooldown, deadline);
+            const waited = await withSignals([lifetime, this.stopped.signal], either => gate.waitCooldown(either, cooldown, deadline));
             if (waited) {const previous=phase;phase='cooldown';try{await check();}finally{phase=previous;}}
             if (catalog && !delivery) {
               const latest = await this.options.accounts.readSecret(account.id).catch(() => null);
@@ -3321,7 +3329,7 @@ export class AccountPoolHub {
               // Every access check above, Guard included, runs again after this wait.
               queuedForFill = true;
               catalogTrace?.mark('queue');
-              fillSlot = await this.catalogFills.acquire(account.id, AbortSignal.any([lifetime, this.stopped.signal]), () => null, deadline, background);
+              fillSlot = await withSignals([lifetime, this.stopped.signal], either => this.catalogFills.acquire(account.id, either, () => null, deadline, background));
               catalogTrace?.mark('guard');
             }
           }

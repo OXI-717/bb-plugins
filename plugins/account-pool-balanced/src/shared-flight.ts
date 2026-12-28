@@ -42,7 +42,8 @@ export function sharedFlight<K,T>(
     // Extra time lets a caller that joins inside the window keep its own full limit.
     const timeoutMs=request.timeoutMs===undefined?undefined:request.timeoutMs+joinWindowMs;
     const lifetime=options.lifetime;
-    const signal=lifetime?AbortSignal.any([lifetime,controller.signal]):controller.signal;
+    // The end of the plugin reaches the read through `onLifetime` below.
+    const {signal}=controller;
     let end:(error:Error)=>void=()=>{};
     const ended=new Promise<never>((_,reject)=>{end=reject;});
     ended.catch(()=>undefined);

@@ -47,7 +47,8 @@ export function sharedFlight<K,T>(
       if(!flights.size)generations.delete(request.generation);
     };
     const lifetime=options.lifetime;
-    const signal=lifetime?AbortSignal.any([lifetime,controller.signal]):controller.signal;
+    // The end of the plugin reaches the read through `onLifetime` below.
+    const {signal}=controller;
     let resolveRead!:(value:T)=>void;
     let rejectRead!:(error:unknown)=>void;
     const promise=new Promise<T>((resolve,reject)=>{resolveRead=resolve;rejectRead=reject;});
