@@ -32,7 +32,7 @@ export function DialogFrame({
       </DialogHeader>
       <div className="min-h-0 space-y-5 overflow-y-auto">{children}</div>
       {footer === null ? null : (
-        <DialogFooter className="pool-settings-footer flex-row items-center gap-2 sm:space-x-0">
+        <DialogFooter className="pool-settings-footer flex-row flex-wrap items-center justify-end gap-2 sm:space-x-0">
           {footer}
         </DialogFooter>
       )}

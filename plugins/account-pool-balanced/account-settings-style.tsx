@@ -1,19 +1,19 @@
 /** Shared account-card layout; colours follow the host's light/dark theme. */
 export const accountSettingsCss = `
-.pool-settings { --pool-control:32px; --pool-field:224px; --pool-number:112px; font-size:14px; line-height:1.5; }
+.pool-settings { --pool-control:32px; --pool-field:420px; --pool-number:112px; font-size:14px; line-height:1.5; }
 .pool-subscription { --pool-control:36px; }
 .pool-subscription .pool-settings-field { font-size:13px; }
-.pool-settings-section { border-top:1px solid var(--border,#ddd); padding-top:16px; display:grid; gap:12px; min-width:0; }
+.pool-settings-section { border-top:1px solid var(--border,#ddd); padding-top:16px; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; min-width:0; }
 .pool-settings-heading { margin:0; font-size:14px; line-height:20px; font-weight:600; }
 .pool-settings-help { margin:0; color:var(--muted-foreground,#666); font-size:12px; line-height:18px; }
-.pool-settings-field { display:grid; gap:6px; min-width:0; font-size:14px; }
+.pool-settings-field { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; min-width:0; font-size:14px; }
 .pool-settings-control { box-sizing:border-box; width:100%; min-width:0; height:var(--pool-control); border:1px solid var(--input,#ddd); border-radius:6px; background:var(--background,white); color:inherit; padding:6px 10px; font:inherit; font-size:14px; }
 /* WebKit counts the clipped label of a select as page overflow and ignores overflow:hidden on it. */
 select.pool-settings-control { contain:paint; }
 .pool-settings-control.pool-settings-wide { width:100%; max-width:420px; }
 .pool-settings-control:focus-visible { outline:2px solid var(--ring,#888); outline-offset:2px; }
 .pool-settings-control:disabled, fieldset:disabled .pool-settings-control { opacity:.5; cursor:not-allowed; }
-.pool-settings-fields { display:grid; gap:12px; border:0; margin:0; padding:0; min-width:0; }
+.pool-settings-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; border:0; margin:0; padding:0; min-width:0; }
 .pool-settings-inline, .pool-settings-project { display:grid; grid-template-columns:minmax(0,1fr) var(--pool-field) 36px; align-items:center; gap:6px 8px; }
 .pool-settings-project { padding:8px 0; border-bottom:1px solid var(--border,#ddd); }
 .pool-settings-project-name { overflow-wrap:anywhere; font-size:14px; line-height:20px; }
@@ -48,28 +48,32 @@ select.pool-settings-control { contain:paint; }
 .pool-settings button.pool-settings-link:disabled { opacity:.5; }
 .pool-account-card { border:1px solid var(--border,#ddd); border-radius:8px; padding:12px; min-width:0; background:var(--card,var(--background,white)); }
 .pool-account-card details { border-top:1px solid var(--border,#ddd); }
-.pool-account-card summary { cursor:pointer; padding:10px 0; }
-.pool-account-card summary span { display:inline-block; margin-inline-start:8px; font-size:12px; color:var(--muted-foreground,#666); overflow-wrap:anywhere; }
+.pool-account-card > details { margin-block:0; }
+.pool-account-card > :not(details) + details { margin-top:12px; }
+.pool-account-card summary { cursor:pointer; padding:12px 0; }
+.pool-account-card summary span { display:inline-block; margin-inline-start:15px; font-size:12px; color:var(--muted-foreground,#666); overflow-wrap:anywhere; }
 .pool-weekly-step { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; align-items:end; gap:8px; max-width:420px; }
 .pool-weekly-step .pool-settings-control { width:100%; }
 .pool-browser-section { display:grid; gap:8px; min-width:0; }
 .pool-browser-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
 .pool-browser-link { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:8px; }
 .pool-browser-link .pool-settings-control { width:100%; }
+/* The words under a checkbox belong to it. */
+.pool-settings-toggle + .pool-settings-help { margin-top:-12px; padding-inline-start:24px; }
 /* All setting labels and controls share the same left edge at every width. */
 .pool-settings-inline { grid-template-columns:minmax(0,1fr); justify-items:start; }
 .pool-settings-inline > .pool-settings-control { grid-column:1; }
 .pool-settings-control { width:var(--pool-field); max-width:100%; }
 .pool-settings-project { grid-template-columns:minmax(0,var(--pool-field)) 36px; justify-content:start; }
 .pool-settings-project-name { grid-column:1/-1; }
-.pool-settings-project-add > .pool-settings-control { grid-column:1; width:calc(var(--pool-field) + 44px); }
+.pool-settings-project-add > .pool-settings-control { grid-column:1; }
 .pool-settings-days, .pool-settings-times { grid-column:1; min-width:0; }
 .pool-settings-days { display:flex; flex-wrap:wrap; gap:8px 16px; }
 .pool-settings-times { display:flex; flex-wrap:wrap; gap:12px; }
 .pool-settings-times .pool-settings-control { width:var(--pool-number); }
 .pool-settings-times .pool-settings-field { min-width:0; }
 .pool-settings-schedule-fields .pool-settings-control { width:100%; }
-.pool-settings-project { grid-template-columns:minmax(0,1fr) 36px; min-width:0; }
+.pool-settings-project { grid-template-columns:minmax(0,376px) 36px; min-width:0; }
 .pool-settings-project-name { min-width:0; }
 .pool-settings-toggle { min-width:0; }
 .pool-settings-project > .pool-settings-control { width:100%; }
@@ -79,7 +83,7 @@ select.pool-settings-control { contain:paint; }
 .pool-settings-rule-main .pool-settings-project-name { grid-column:auto; }
 .pool-settings-rule-mode { display:inline-flex; align-items:center; padding:1px 6px; border:1px solid var(--border,#ddd); border-radius:4px; font-size:12px; line-height:18px; color:var(--muted-foreground,#666); white-space:nowrap; }
 .pool-settings-rule-fallback { grid-column:1/-1; font-size:12px; line-height:16px; min-height:24px; color:var(--muted-foreground,#666); }
-.pool-settings-inline:not(.pool-settings-number) > .pool-settings-control { width:100%; }
+.pool-settings-inline:not(.pool-settings-number) > .pool-settings-control { width:100%; max-width:var(--pool-field); }
 .pool-settings-interval { display:grid; width:100%; min-width:0; grid-template-columns:minmax(0,1fr) 96px 12px 96px 36px; align-items:center; gap:8px; }
 .pool-settings-time-separator { text-align:center; }
 @media(max-width:400px) {

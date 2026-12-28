@@ -23,7 +23,10 @@ if (scenario.startsWith("__canary_")) {
     "thread.account": () => {
       const {native, ...rest} = data["thread.account"];
       if (!native || choices.available !== false || choices.native?.currentAccountId !== "second") return data["thread.account"];
-      return {...rest, native: {...native, pinned: false, historyLost: {reason: "moved" as const, at: Date.now(), pending: true, to: "second@example.com"}}};
+      const lost = {reason: "moved" as const, at: Date.now(), pending: true};
+      const {closed, ...open} = native;
+      if (closed) return {...rest, native: {...open, historyLost: lost, account: {...native.account!, label: "second@example.com"}}};
+      return {...rest, native: {...native, pinned: false, historyLost: {...lost, to: "second@example.com"}}};
     },
     "thread.accountChoices": () => choices,
     "native.moveThread": () => {
@@ -75,6 +78,10 @@ if (scenario.startsWith("__canary_")) {
       "native.egress": () => bound?.ref ? {...data["native.egress"], ref: bound.ref, port: 18460, listening: true} : data["native.egress"],
       "native.priorityReserve": () => data["native.priorityReserve"],
       "native.priorityThreads": () => data["native.priorityThreads"],
+      "native.waitingChats": () => {
+        const left = data["native.accountChats"].chats.filter(chat => !movedChats.has(chat.id)).length;
+        return {waiting: switchedOff && left > 0 ? {example: left} : {}};
+      },
       "native.accountChats": () => ({chats: data["native.accountChats"].chats.filter(chat => !movedChats.has(chat.id))
         .map(chat => ({...chat, closed: chat.closed || switchedOff}))}),
       "native.moveThread": input => { movedChats.add((input as {threadId: string}).threadId); return data["native.moveThread"]; },

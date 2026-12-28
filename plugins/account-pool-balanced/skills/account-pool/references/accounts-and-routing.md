@@ -37,10 +37,14 @@ weekly window. A refused launch reports `native-quota-reserved` (cap reached, on
 priority threads start), `native-quota-exhausted` or `native-chat-account-unavailable`
 (the account that holds the history of this chat is off).
 
-A message to a chat whose Antigravity account is off waits in the queue of BB and
-goes out when the account is enabled or the owner moves the chat. `account disable`
-prints the chats left waiting, `account chats --json` lists them. Never move a chat
-yourself: it loses the memory of the agent, so only the owner decides.
+With `pinnedFailover` on, a begun Antigravity chat whose account is off or has reached
+its limit goes to another permitted account with its next message. The agent then starts
+without its memory of the chat and gets a hint how to restore the context. If no other
+account can take the chat, the message waits in the queue of BB with the reason and the
+time. With `pinnedFailover` off it always waits until the account is enabled or
+the owner moves the chat. `account disable` prints which chats move and which wait,
+`account chats --json` lists them (`autoMove`), and `bb pool journal` shows the moves
+made by `pooler`. Never move a chat yourself: that is up to the owner and Pooler.
 
 Claude `--login` starts a PKCE session, prints a browser URL and session ID,
 then exits. Pipe the manual callback code to `account login-complete` with that

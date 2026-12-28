@@ -1,5 +1,5 @@
 import { EMPTY_FAMILY_WEEKLY, type AccountSummary } from "./src/contracts.js";
-import type { NativeAccounts, NativeAccountUpdate, NativeThreadAccount, NativeUnavailable } from "./src/native-accounts.js";
+import type { NativeAccounts, NativeAutoMove, NativeAccountUpdate, NativeThreadAccount, NativeUnavailable } from "./src/native-accounts.js";
 import type { QuotaThresholds } from "./src/account-policy.js";
 import type { NativeAccountAdmission } from "./src/native-quota-wire.js";
 import { copy, type Copy } from "./copy";
@@ -142,29 +142,45 @@ export function knownUpdateError(cause: unknown, t?: Copy): string | null {
 }
 
 /** The agent never loses its memory of a chat without a word about it. */
-function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["historyLost"]>, running: boolean, t: Copy) {
+function lostText({ reason, at, pending, to, by, because, from }: NonNullable<NativeThreadAccount["historyLost"]>, running: boolean, t: Copy) {
   const hl = t.nativeView.historyLost;
+  const formatted = clock(at, Date.now(), t.locale);
+  if (by === "pool" && because) return pending ? hl.byPoolPending(from ?? hl.previous, hl.causes[because]) : hl.byPool(from ?? hl.previous, hl.causes[because], formatted);
   const target = to ? hl.targetNamed(to) : reason === "moved" ? hl.targetThis : hl.targetOther;
   if (pending && running && to) return hl.pendingRunning(target);
   if (pending) return reason === "moved" ? hl.pendingMoved(target) : hl.pendingDeleted(target);
-  const formatted = clock(at, Date.now(), t.locale);
   return reason === "moved" ? hl.movedDone(formatted) : hl.deletedDone(formatted);
 }
 
+/** Where a chat goes by itself with its next message, or why it stays. */
+export function autoMoveText({ to, blocked, until }: NativeAutoMove, t?: Copy): string {
+  const resolved = activeCopy(t), th = resolved.nativeView.thread;
+  if (to) return `${th.autoWill(to.label ?? resolved.common.googleAccount)} ${resolved.nativeThreadMove.losesHistory}`;
+  if (blocked === "unconfirmed") return resolved.nativeThreadMove.blocked[blocked];
+  return th.autoStays[blocked!](until ? th.autoFrom(clock(until, Date.now(), resolved.locale)) : "");
+}
+
 /** The account of one thread: its name, whether it is available and why the thread waits. */
-export function nativeThreadView({ phase, waitReason, since, account, refused, pinned, historyLost }: NativeThreadAccount, t?: Copy) {
+export function nativeThreadView({ phase, waitReason, since, account, refused, closed, autoMove, pinned, historyLost }: NativeThreadAccount, t?: Copy) {
   const resolved = activeCopy(t);
   const th = resolved.nativeView.thread;
   const name = account ? account.label ?? resolved.common.googleAccount
     // A thread refused before its first session never had an account.
     : refused && refused.reason !== "account-unavailable" ? "Antigravity" : th.deletedAccount;
   const at = clock(since, Date.now(), resolved.locale);
-  const rule = historyLost ? "" : pinned && !refused ? th.pinnedRule
+  const rule = historyLost || closed || autoMove ? "" : pinned && !refused ? th.pinnedRule
     : phase === "ended" ? th.endedRule : "";
   const open = account ? th.openSessions(account.used, account.capacity) : "";
-  const view = (state: string, details: string) => ({
+  const rest = `${rule}${open}${historyLost ? ` ${lostText(historyLost, phase === "active", resolved)}` : ""}`;
+  const view = (state: string, details: string, short = state) => ({
     name, state, account,
-    details: `${details}${rule}${open}${historyLost ? ` ${lostText(historyLost, phase === "active", resolved)}` : ""}`,
+    /** The header has 256 px for the name and the state together. */
+    short,
+    /** Nothing goes on here until somebody does something. */
+    waits: closed !== undefined && !autoMove?.to,
+    details: `${details}${rest}`,
+    /** The same without what the window about the move says itself. */
+    rest: rest.trim(),
     summary: account && buildNativeSummary({
       accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,
       active: account.used, queued: 0, uncertain: 0,
@@ -172,6 +188,12 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
     }, resolved),
   });
   const available = account?.admission ? admissionText(account.admission, undefined, resolved) : account ? th.available : th.unavailableNow;
+  // First of all: whatever the quota says, nothing starts here.
+  if (autoMove?.to) return view(`${autoMove.because === "closed" ? th.closedState[closed ?? "off"] : autoMove.because === "quota" ? th.refusedExhaustedState : th.refusedScheduleState}, ${th.autoState}`, autoMoveText(autoMove, resolved), th.autoState);
+  const closedShort = closed === "denied" ? th.deniedShort : undefined;
+  if (closed && autoMove) return view(th.closedWaits(th.closedState[closed]), autoMoveText(autoMove, resolved), closedShort);
+  if (closed) return view(phase === "active" ? th.closedState[closed] : th.closedWaits(th.closedState[closed]), th.closedDetails[closed], phase === "active" ? undefined : closedShort);
+  if (historyLost?.pending && historyLost.to) return view(th.movingState, phase === "active" ? th.activeDetails(name, at) : "");
   if (refused) {
     const from = refused.opensAt === null ? "" : th.newSessionFrom(clock(refused.opensAt, Date.now(), resolved.locale));
     const last = th.lastRunFailed(clock(refused.at, Date.now(), resolved.locale));

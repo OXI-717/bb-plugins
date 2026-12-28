@@ -5,6 +5,7 @@ import { Button } from "./ui/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/components/ui/collapsible";
 import { Icon } from "./ui/components/ui/icon";
 import { copy } from "./copy";
+import { cn } from "./ui/lib/utils";
 import type { UiLanguage } from "./ui-language";
 import { useUiLanguage } from "./use-copy";
 
@@ -70,6 +71,7 @@ function formatters(names: JournalNameLookup, lang: JournalLocale): Formatters {
     modelRules: value => list(value.map(r => `${t.modelModes[r.mode]} ${r.pattern}${r.fallback ? ` (${t.modelFallback})` : ""}`)),
     order: value => value.map(account).join(" → "),
     selectedAccountId: account,
+    moveReason: value => t.moveReasons[value],
     egressRef: exit,
     vpnOnlyProviders: value => list(value.map(id => PROVIDERS[id])),
     switchThreshold: percent, fiveHourSwitchThreshold: percent, weeklySwitchThreshold: percent,
@@ -111,7 +113,7 @@ export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNam
     if (JSON.stringify(prev) === JSON.stringify(next)) continue;
     const is = formatValue(key, next, texts, lang), was = prev === undefined ? is : formatValue(key, prev, texts, lang);
     // Entries of older versions do not hold the account that a chat was moved from.
-    const change = was !== is ? `${was} → ${is}` : entry.action === "native.move-thread" && prev === undefined ? `→ ${is}` : is;
+    const change = key === "moveReason" ? is : was !== is ? `${was} → ${is}` : entry.action === "native.move-thread" && prev === undefined ? `→ ${is}` : is;
     parts.push(`${OWN_FIELD[entry.action] === key ? "" : `${fields[key]} `}${change}`);
   }
   // A chat gets an account: the value names it already.
@@ -120,7 +122,7 @@ export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNam
 }
 
 export function formatJournalSource(entry: AdminJournalEntry, lang: JournalLocale = "ru"): string {
-  const origin = entry.origin === "bb-client" ? JOURNAL_TEXTS[lang].sourceClient : JOURNAL_TEXTS[lang].sourceCli;
+  const t = JOURNAL_TEXTS[lang], origin = { "bb-client": t.sourceClient, "operator-cli": t.sourceCli, pooler: t.sourcePooler }[entry.origin];
   return entry.threadId ? `${origin} · ${entry.threadId}` : origin;
 }
 
@@ -197,14 +199,14 @@ export function AccountJournal({ load, loadProjects, accounts = [], projects = [
       <CollapsibleContent className="border-t border-border py-3 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
           {!provider && (
-            <select aria-label={t.providerFilterLabel} className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground" value={providerFilter}
+            <select aria-label={t.providerFilterLabel} className="h-7 min-w-0 max-w-full rounded border border-input bg-background px-2 text-xs text-foreground sm:max-w-80" value={providerFilter}
               onChange={e => { setProviderFilter(e.target.value as PoolProvider | ""); setAccountFilter(""); }}>
               <option value="">{t.allProviders}</option>
               {providersInList.map(p => <option key={p} value={p}>{PROVIDERS[p]}</option>)}
             </select>
           )}
           {!accountId && accounts.length > 0 && (
-            <select aria-label={t.accountFilterLabel} className="h-7 rounded border border-input bg-background px-2 text-xs text-foreground" value={accountFilter}
+            <select aria-label={t.accountFilterLabel} className="h-7 min-w-0 max-w-full rounded border border-input bg-background px-2 text-xs text-foreground sm:max-w-80" value={accountFilter}
               onChange={e => setAccountFilter(e.target.value)}>
               <option value="">{t.allAccounts}</option>
               {accounts.filter(a => !effectiveProvider || a.provider === effectiveProvider).map(a => <option key={a.id} value={a.id}>{accountName(a)}</option>)}
@@ -218,10 +220,10 @@ export function AccountJournal({ load, loadProjects, accounts = [], projects = [
         {entries.length > 0 && (
           <ul className="divide-y divide-border text-xs">
             {entries.map(entry => (
-              <li key={entry.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5">
-                <div className="flex min-w-0 items-baseline gap-2">
+              <li key={entry.id} className="flex flex-col gap-x-3 gap-y-0.5 py-1.5 sm:flex-row sm:items-baseline sm:justify-between">
+                <div className="flex min-w-0 flex-col gap-x-2 sm:flex-row sm:items-baseline">
                   <span className="shrink-0 tabular-nums text-muted-foreground">{formatJournalTime(entry.at, lang)}</span>
-                  <span className={entry.outcome === "refused" ? "text-destructive" : "text-foreground"}>{describeJournalEntry(entry, names, lang)}</span>
+                  <span className={cn("min-w-0 [overflow-wrap:anywhere]", entry.outcome === "refused" ? "text-destructive" : "text-foreground")}>{describeJournalEntry(entry, names, lang)}</span>
                 </div>
                 <span className="shrink-0 text-muted-foreground">{formatJournalSource(entry, lang)}</span>
               </li>

@@ -106,11 +106,11 @@ export function ProxyControl({pending,scope='conversation',save}:{pending:boolea
  const [url,setUrl]=useState('');
  return <form className="pool-settings-section" onSubmit={async event=>{event.preventDefault();try{await save(url);}finally{setUrl('');}}}>
    <label className="pool-settings-field"><span>{t.proxyLabel}</span>
-     <input className="pool-settings-control" style={{width:'100%'}} maxLength={4096} type="password" autoComplete="new-password" aria-label={t.proxyAria}
+     <input className="pool-settings-control" maxLength={4096} type="password" autoComplete="new-password" aria-label={t.proxyAria}
        placeholder="http://user:password@proxy.example:8080" value={url} disabled={pending} onChange={event=>setUrl(event.target.value)}/>
    </label>
    <p className="pool-settings-help">{t.proxyHelpPrefix} {scope==='account'?t.proxyScopeAccount:t.proxyScopeConversation}</p>
-   <Button size="sm" type="submit" disabled={pending||!url.trim()}>{t.saveProxy}</Button>
+   <Button size="sm" variant="outline" type="submit" disabled={pending||!url.trim()}>{t.saveProxy}</Button>
  </form>;
 }
 export function AccountEgressForm({accountId,provider,unavailable,scope,hosts,saved}:{accountId:string;provider:PoolProvider;unavailable?:string|null;scope?:EgressScope;hosts:Hosts;saved?:()=>void}){

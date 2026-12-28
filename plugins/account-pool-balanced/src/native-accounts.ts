@@ -98,6 +98,26 @@ export type NativeAccounts = z.infer<typeof nativeAccountsSchema>;
 
 /** Header view of one thread in managed mode. No account, lease or executor
  * identifier and nothing about another thread; the slot count is a bare number. */
+/** Why the account of a chat does not serve it: `off` is switched off, `denied` is closed to its project or machine. */
+const nativeClosedSchema = z.enum(['off', 'denied']);
+/** Why Pooler moves a begun chat itself. `closed`: its account is off, on this machine too, or closed to its project.
+ * `quota`: five hours, the week or a cap of the owner. `schedule`: outside the hours of the account. */
+export const nativeMoveCauseSchema = z.enum(['closed', 'quota', 'schedule']);
+export type NativeMoveCause = z.infer<typeof nativeMoveCauseSchema>;
+/** What happens to the next message of a chat whose account does not take it. Absent: Pooler does not move this chat itself. */
+export const nativeAutoMoveSchema = z.object({
+  because: nativeMoveCauseSchema,
+  /** The account it goes to, as chosen now. The header gives no account identifier. */
+  to: z.object({accountId: z.string().optional(), label: z.string().optional()}).strict().optional(),
+  /** Not before this moment: a short switch-off must not cost the chat its memory. Only with `to`. */
+  at: z.number().int().nonnegative().optional(),
+  /** Why it stays and waits instead. `no-target`: no other account can take it now. `cooldown`: it was moved a short time ago.
+   * `launcher`: its process is still open after BB has stopped the chat. `unconfirmed` as in the list of accounts. */
+  blocked: z.enum(['no-target', 'launcher', 'unconfirmed', 'cooldown']).optional(),
+  /** When that changes by the clock; null if no time is known. Only with `no-target` and `cooldown`. */
+  until: z.number().int().positive().nullable().optional(),
+}).strict().refine(value => (value.to === undefined) !== (value.blocked === undefined));
+export type NativeAutoMove = z.infer<typeof nativeAutoMoveSchema>;
 export const nativeThreadAccountSchema = z.object({
   phase: z.enum(['active', 'queued', 'uncertain', 'ended']),
   waitReason: nativeWaitReasonSchema.optional(),
@@ -112,7 +132,11 @@ export const nativeThreadAccountSchema = z.object({
     opensAt: nativeAccountAdmissionSchema.shape.opensAt,
     at: z.number().int().nonnegative(),
   }).strict().optional(),
-  /** The chat has begun, and its history is on this account: it does not move to another one. */
+  /** The next message waits: this account has the chat and does not serve it. A running answer is finished. */
+  closed: nativeClosedSchema.optional(),
+  /** The next message does not start on this account: where it goes, or why it waits. */
+  autoMove: nativeAutoMoveSchema.optional(),
+  /** The chat has begun, and its history is on this account. */
   pinned: z.boolean().optional(),
   /** The agent does not remember the chat before `at`: the owner moved it to another account,
    * or its account was removed. `pending`: that comes with the next message; `to` is the new
@@ -122,6 +146,10 @@ export const nativeThreadAccountSchema = z.object({
     at: z.number().int().nonnegative(),
     pending: z.boolean(),
     to: z.string().optional(),
+    /** Pooler moved it, not the owner, for this reason and from the account with this name. */
+    by: z.literal('pool').optional(),
+    because: nativeMoveCauseSchema.optional(),
+    from: z.string().optional(),
   }).strict().optional(),
   /** Null when the last account is no longer configured. */
   account: z.object({
@@ -145,6 +173,8 @@ const nativeAccountIdSchema = nativeAccountUpdateSchema.shape.accountId;
 export const nativeThreadChoicesSchema = z.object({
   /** Where the next message goes. Null while the chat has no account: it has not begun, or the account was removed. */
   currentAccountId: nativeAccountIdSchema.nullable(),
+  /** The current account does not serve this chat, so it is not among `accounts`. */
+  closed: nativeClosedSchema.optional(),
   accounts: z.array(z.object({
     accountId: nativeAccountIdSchema,
     label: z.string().optional(),
@@ -163,7 +193,7 @@ export const nativeThreadChoicesSchema = z.object({
 }).strict();
 export type NativeThreadChoices = z.infer<typeof nativeThreadChoicesSchema>;
 export type NativeMoveBlock = NonNullable<NativeThreadChoices['accounts'][number]['blocked']>;
-/** Only the owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
+/** The owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
 export const nativeMoveThreadInputSchema = z.object({
   threadId: z.string().min(1).max(256),
   accountId: nativeAccountIdSchema,

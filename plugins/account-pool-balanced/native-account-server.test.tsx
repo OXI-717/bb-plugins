@@ -54,13 +54,13 @@ describe("the page and the server of Google accounts together", () => {
       fireEvent.pointerDown(slot.getByRole("button", { name: "Действия: main@example.com" }));
       fireEvent.click(await slot.findByText("Задать плавный недельный потолок…"));
       const dialog = within(await slot.findByRole("dialog"));
-      if (early) for (const label of ["Потолок в начале недели", "Потолок к сбросу"])
+      if (early) for (const label of ["В начале недели, %", "К сбросу, %"])
         fireEvent.change(dialog.getByLabelText(label), { target: { value: early } });
       fireEvent.click(dialog.getByRole("button", { name: press }));
       await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
     };
     fireEvent.click(await row("main"));
-    await change("Сохранить", "0.5");
+    await change("Сохранить", "50");
     await waitFor(async () => expect((await row("main")).textContent).toMatch(/Потолок · сброс/));
     expect(await server.start("main", "thread-new")).toBe(409);
     await change("Убрать потолок");
@@ -70,6 +70,6 @@ describe("the page and the server of Google accounts together", () => {
     vi.setSystemTime(PREVIEW_NOW + 3 * 60_000);
     await server.setUsed("main", null);
     await slot.emitRealtime(ACCOUNT_POOL_NATIVE_CHANGED, {});
-    await waitFor(async () => expect((await row("main")).textContent).toContain("5Ч · устарело"));
+    await waitFor(async () => expect(slot.getByRole("region", { name: "main@example.com" }).textContent).toContain("5 часов · устарело"));
   });
 });

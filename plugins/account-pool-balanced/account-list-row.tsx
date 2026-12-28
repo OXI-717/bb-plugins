@@ -51,12 +51,11 @@ export function AccountListRow({
     <div className="flex items-start gap-2 text-sm">
       {leading ?? <span aria-hidden="true" className="w-8 shrink-0" />}
       <div data-reset-tone={resetBadge?.tone} className={cn(
-        "group -ml-2 flex min-w-0 flex-1 items-start gap-2 rounded-md pl-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
-        !enabled && "opacity-55",
+        "group relative -ml-2 flex min-w-0 flex-1 items-start gap-2 rounded-md pl-2 py-2.5 transition-colors hover:bg-state-hover focus-within:bg-state-hover",
       )}>
         <button
           type="button"
-          className="grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn("grid min-w-0 flex-1 grid-cols-1 items-center gap-y-1.5 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring", !enabled && "opacity-55")}
           aria-label={t.openAccount(name)}
           aria-describedby={resetBadge ? resetId : undefined}
           aria-expanded={expanded}
@@ -65,7 +64,7 @@ export function AccountListRow({
         >
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="w-full min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere] sm:w-auto">
+              <span className="w-full min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere] pr-28 sm:w-auto sm:pr-0">
                 {name}
               </span>
               {badges}
@@ -80,10 +79,12 @@ export function AccountListRow({
             {metrics}
           </div>
         </button>
+        <div className="absolute right-0 top-1.5 flex items-center gap-2 sm:static">
         {actions}
         <button type="button" className="shrink-0 rounded-md px-1.5 py-1 text-xs hover:bg-muted" aria-label={expanded ? t.collapseCard(name) : t.openCard(name)} aria-expanded={expanded} aria-controls={controls} onClick={onOpen}>
           {expanded === undefined ? <ResourceRowDetailChevron /> : expanded ? t.collapse : t.details}
         </button>
+        </div>
       </div>
     </div>
   );
@@ -96,8 +97,8 @@ export function QuotaEmpty({ state, failure }: { state: "error" | "no-data" | "p
 
 export function AccountRowStatus({ label, dot }: { label: string; dot: string }) {
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} />
+    <span className="inline-flex items-start gap-1.5">
+      <span aria-hidden="true" className={cn("mt-[calc(0.5lh-3px)] size-1.5 shrink-0 rounded-full", dot)} />
       {label}
     </span>
   );

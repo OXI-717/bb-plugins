@@ -578,7 +578,7 @@ function QuotaValue({
       </div>
       <div className="text-xs font-semibold">
         <span className={tone}>{percent(expired ? null : slot.utilization)}</span>
-        {slot.weekly && <>{q.ceiling(percent(slot.limit))}{ratio === null ? "" : q.ofCeiling(ratio)}</>}
+        {slot.weekly && slot.limit < 1 && <>{q.ceiling(percent(slot.limit))}{ratio === null ? "" : q.ofCeiling(ratio)}</>}
         {exhausted && <span className="ml-1">{q.limitReached}</span>}
         {blocked && !exhausted && <span className="ml-1">{q.ceilingReached}</span>}
       </div>
@@ -654,6 +654,7 @@ function AccountRow({
   current,
   pending,
   refreshing,
+  waitingChats,
   quotaCheck,
   onAction,
   onOpen,
@@ -667,6 +668,8 @@ function AccountRow({
   current: boolean;
   pending: boolean;
   refreshing: boolean;
+  /** Chats that wait because this account is closed to them. The open card names them. */
+  waitingChats: number;
   /** The last finished check of this account. The closed row says its result, the open card does it by the button. */
   quotaCheck: QuotaCheck | null;
   onAction: (action: AccountAction) => void;
@@ -703,7 +706,8 @@ function AccountRow({
       <AccountListRow
         name={name}
         resetBadge={resetBadge}
-        enabled={account.enabled}
+        // A row that is off is dimmed. Not while chats wait for it: that is what the owner should notice.
+        enabled={account.enabled || waitingChats > 0}
         onOpen={onOpen}
         expanded={expanded}
         controls={expanded ? `pool-account-${account.id}` : undefined}
@@ -722,7 +726,8 @@ function AccountRow({
             <Icon name="DragDropVertical" aria-hidden="true" />
           </Button>
         }
-        badges={
+        // The open card says all this, so the row is only its title.
+        badges={expanded ? null :
           <>
             <SettingsBadge>{tier(account)}</SettingsBadge>
             <SettingsBadge>{weeklyModeLabel(account)}</SettingsBadge>
@@ -745,12 +750,13 @@ function AccountRow({
               <span>{a.used(relative(account.lastUsedAt))}</span>
             )}
             {cap === null ? null : <span>{cap}</span>}
+            {waitingChats > 0 && !expanded && <span className="text-warning-text">{t.nativeWaitingChats.inRow(waitingChats)}</span>}
             {collection === null && cooldown > 0 && <span>{a.collectionPause(cooldown)}</span>}
             {refreshing ? <span role="status">{a.refreshingLower}</span> : null}
             {checked && <span role="status" className={cn("[overflow-wrap:anywhere]", checked.failed && "text-destructive-text")}>{checked.text}</span>}
           </>
         }
-        metrics={collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} />
+        metrics={expanded ? null : collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} />
           : slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={refreshing} />)}
         actions={
           <DropdownMenu>
@@ -952,8 +958,9 @@ function QuotaDetail({
           {percent(utilization)}
           {utilization !== null ? q.leftAfter(remainingQuota(utilization)!) : ""}
           {" · "}<ResetTime timestamp={resetAt} now={now} />
-          {q.ceiling(percent(limit))}
-          {utilization !== null && limit > 0 ? q.ofCeiling(percent(utilization / limit)) : ""}
+          {/* A ceiling of 100 % is no ceiling. */}
+          {limit < 1 && q.ceiling(percent(limit))}
+          {utilization !== null && limit > 0 && limit < 1 ? q.ofCeiling(percent(utilization / limit)) : ""}
         </div>
       </div>
     </div>
@@ -1123,12 +1130,18 @@ function ConfigFieldRow({
 /** Links in the first line of the page; a finger gets 44 px. */
 const pageTopLink = "inline-flex min-h-8 items-center whitespace-nowrap rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 pointer-coarse:min-h-11";
 
+/** Differs when a Google account may serve other chats than before. */
+const nativeChatsRevision = (native: NativeAccounts | null) => JSON.stringify([native?.selectionRevision, native?.accounts.map(({ admission, summary }) =>
+  [admission?.state, summary?.drainAllProjects, summary?.closedChats])]);
+
 function AccountPoolSettings() {
   const t = useCopy(), p = t.page, d = t.dialogs;
   const rpc = useRpc<typeof accountPoolRpcContract>();
   const navigate = useBbNavigate();
   const statusRead = useKeptData<PoolStatus & { remoteCodex?: RemoteCodexStatus; remoteSubscription?: RemoteSubscriptionStatus }>(() => rpc.call("status.get", null));
   const nativeRead = useKeptData<NativeAccounts>(() => rpc.call("native.accounts", null));
+  // One question for all Google accounts: BB knows about chats that were archived or moved elsewhere, this page does not.
+  const waitingRead = useKeptData(() => rpc.call("native.waitingChats", null), { key: nativeRead.data?.accounts.length ? "" : null, every: 60_000, again: nativeChatsRevision(nativeRead.data) });
   const configRead = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { poll: false });
   const { data: status, refresh } = statusRead, { data: nativeAccounts, refresh: refreshNative } = nativeRead;
   const { data: config, refresh: refreshConfig, set: applyConfig } = configRead;
@@ -1552,7 +1565,9 @@ function AccountPoolSettings() {
     }
     if (action === "cap") {
       const curve = account.cap ?? DEFAULT_RESERVE_CAP;
-      setCapDraft({ early: String(curve.early), late: String(curve.late) });
+      // In percent, as everywhere on the page, and with the digits the saved value has.
+      const percentOf = (share: number) => String(Math.round(share * 10_000) / 100);
+      setCapDraft({ early: percentOf(curve.early), late: percentOf(curve.late) });
       setDialog({ kind: "cap", accountId: account.id });
       return;
     }
@@ -1685,8 +1700,7 @@ function AccountPoolSettings() {
   const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
     check={leaseId => void checkNativeStopped(leaseId)}
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
-  const chatsChanged = JSON.stringify([nativeAccounts?.selectionRevision, nativeAccounts?.accounts.map(({ admission, summary }) =>
-    [admission?.state, summary?.drainAllProjects, summary?.closedChats])]);
+  const chatsChanged = nativeChatsRevision(nativeAccounts);
   /** What stands in the common blocks of the card where the official Google client needs a control of its own. */
   const cardParts = (account: PoolAccount): AccountCardParts => account.native ? nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
@@ -1711,6 +1725,7 @@ function AccountPoolSettings() {
     chats: {
       load: accountId => rpc.call("native.accountChats", { accountId }),
       move: input => rpc.call("native.moveThread", input),
+      moved: () => void waitingRead.refresh(),
     },
     chatsChanged,
   }) : {};
@@ -1938,6 +1953,7 @@ function AccountPoolSettings() {
                         refreshing={
                           pending === `refresh-${account.id}`
                         }
+                        waitingChats={waitingRead.data?.waiting[account.id] ?? 0}
                         quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
                         reorderDisabled={providerAccounts.length < 2}
                         onAction={(action) =>
@@ -2002,7 +2018,6 @@ function AccountPoolSettings() {
                               config?.reserveDrainHours ??
                               DEFAULT_ACCOUNT_POOL_CONFIG.reserveDrainHours
                             }
-                            close={() => toggleAccountDetails(account.id)}
                             pending={pending !== null}
                             refreshing={pending === `refresh-${account.id}`}
                             quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
@@ -2364,7 +2379,7 @@ function AccountPoolSettings() {
       >
         {dialog?.kind === "priority" && selectedAccount !== null ? (
           <DialogFrame
-            title={d.priority}
+            title={`${d.priority} · ${accountFullName(selectedAccount)}`}
             footer={
               <>
                 <span className="flex-1" />
@@ -2402,7 +2417,7 @@ function AccountPoolSettings() {
         ) : null}
         {dialog?.kind === "role" && selectedAccount !== null ? (
           <DialogFrame
-            title={d.role}
+            title={`${d.role} · ${accountFullName(selectedAccount)}`}
             footer={
               <>
                 <span className="flex-1" />
@@ -2444,7 +2459,7 @@ function AccountPoolSettings() {
         ) : null}
         {dialog?.kind === "cap" && selectedAccount !== null ? (
           <DialogFrame
-            title={d.cap}
+            title={`${d.cap} · ${accountFullName(selectedAccount)}`}
             footer={
               <>
                 <Button
@@ -2461,30 +2476,33 @@ function AccountPoolSettings() {
                   {d.capRemove}
                 </Button>
                 <span className="flex-1" />
-                <Button variant="outline" onClick={closeDialog}>
-                  {t.common.cancel}
-                </Button>
-                <Button
-                  disabled={
-                    pending !== null ||
-                    capDraft.early.trim() === "" ||
-                    capDraft.late.trim() === "" ||
-                    !Number.isFinite(Number(capDraft.early)) ||
-                    !Number.isFinite(Number(capDraft.late))
-                  }
-                  onClick={() =>
-                    void run(`cap-${selectedAccount.id}`, async () => {
-                      const change = { accountId: selectedAccount.id, cap: {
-                        early: Number(capDraft.early),
-                        late: Number(capDraft.late),
-                      } };
-                      await rpc.call("account.setCap", change);
-                      setDialog(null);
-                    })
-                  }
-                >
-                  {t.common.save}
-                </Button>
+                {/* On a phone the two go to the next line together. */}
+                <span className="flex gap-2">
+                  <Button variant="outline" onClick={closeDialog}>
+                    {t.common.cancel}
+                  </Button>
+                  <Button
+                    disabled={
+                      pending !== null ||
+                      capDraft.early.trim() === "" ||
+                      capDraft.late.trim() === "" ||
+                      !Number.isFinite(Number(capDraft.early)) ||
+                      !Number.isFinite(Number(capDraft.late))
+                    }
+                    onClick={() =>
+                      void run(`cap-${selectedAccount.id}`, async () => {
+                        const change = { accountId: selectedAccount.id, cap: {
+                          early: Number(capDraft.early) / 100,
+                          late: Number(capDraft.late) / 100,
+                        } };
+                        await rpc.call("account.setCap", change);
+                        setDialog(null);
+                      })
+                    }
+                  >
+                    {t.common.save}
+                  </Button>
+                </span>
               </>
             }
           >
@@ -2498,12 +2516,11 @@ function AccountPoolSettings() {
               {selectedAccount.capsBothWindows ? d.capBoth : ""}
             </p>
             <div className="grid grid-cols-2 gap-2">
-              <Input
+              <label className="grid gap-1.5 text-sm">{d.capEarlyAria}<Input
                 type="number"
                 min="0"
-                max="1"
-                step="0.01"
-                aria-label={d.capEarlyAria}
+                max="100"
+                step="any"
                 value={capDraft.early}
                 onChange={(event) =>
                   setCapDraft((current) => ({
@@ -2511,13 +2528,12 @@ function AccountPoolSettings() {
                     early: event.target.value,
                   }))
                 }
-              />
-              <Input
+              /></label>
+              <label className="grid gap-1.5 text-sm">{d.capLateAria}<Input
                 type="number"
                 min="0"
-                max="1"
-                step="0.01"
-                aria-label={d.capLateAria}
+                max="100"
+                step="any"
                 value={capDraft.late}
                 onChange={(event) =>
                   setCapDraft((current) => ({
@@ -2525,7 +2541,7 @@ function AccountPoolSettings() {
                     late: event.target.value,
                   }))
                 }
-              />
+              /></label>
             </div>
           </DialogFrame>
         ) : null}
@@ -2586,6 +2602,7 @@ function AccountPoolSettings() {
           disable={then => run(`toggle-${selectedAccount.id}`, async () => {
             await rpc.call("account.disable", { id: selectedAccount.id });
             await then?.();
+            void waitingRead.refresh();
           })} /> : null}
         {dialog?.kind === "remove" && selectedAccount !== null ? (
           <DialogFrame
@@ -2811,7 +2828,6 @@ function AccountCard({
   threshold,
   current,
   drainHours,
-  close,
   act,
   pending,
   refreshing,
@@ -2837,7 +2853,6 @@ function AccountCard({
   threshold: PoolThresholdConfig;
   current: boolean;
   drainHours: number;
-  close: () => void;
   act: (action: "toggle" | "refresh" | "remove" | "drain" | "lend" | "role" | "priority" | "cap") => void;
   pending: boolean;
   refreshing: boolean;
@@ -2871,10 +2886,6 @@ function AccountCard({
   const checked = quotaCheck && !refreshing ? quotaCheckText(account, quotaCheck, { shownAbove: storedError }) : null;
   return (
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="pool-settings-heading [overflow-wrap:anywhere]">{accountFullName(account)}</h3>
-        <Button size="sm" variant="ghost" className="pool-settings-link" onClick={close}>{t.listRow.collapse}</Button>
-      </div>
       {storedError && <p role="alert" className="text-sm text-destructive-text">{storedError}</p>}
       {[account.notice, checked?.failed ? undefined : account.quotaReason].map(text => text && <p key={text} role="alert" className="text-sm text-destructive-text">{serverText(t, text)}</p>)}
       {refreshText !== null && refreshText !== storedError ? <p role="alert" className="text-sm text-destructive-text">{refreshText}</p> : null}
@@ -2897,7 +2908,7 @@ function AccountCard({
         <summary>{c.access} <span>{role} · {projectAccess}</span></summary>
         <div className="space-y-3 pb-3">
           <div className="flex flex-wrap items-center gap-2">
-            <span>{c.rolePriority(role, account.priority)}</span>
+            <span className="basis-full sm:basis-auto">{c.rolePriority(role, account.priority)}</span>
             <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("role")}>{c.changeRole}</Button>
             <Button size="sm" variant="outline" disabled={pending || projectsUnsaved || rulesUnsaved || quotaUnsaved || emailUnsaved} onClick={() => act("priority")}>{c.changePriority}</Button>
           </div>
@@ -3281,8 +3292,8 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       data-compact={compact ? "true" : undefined}
       className={
         compact
-          ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
-          : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
+          ? cn("inline-flex size-7 shrink-0 items-center justify-center rounded hover:bg-muted", native?.waits ? "text-warning-text" : "text-muted-foreground")
+          : cn("flex shrink min-w-0 text-xs", status?.native?.closed || status?.native?.autoMove ? "max-w-64" : "max-w-60", native?.waits ? "text-warning-text" : "text-muted-foreground")
       }
       title={stale ? `${details} ${stale}.` : details}
       aria-label={th.aria(label)}
@@ -3306,20 +3317,27 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
         </svg>
       ) : <>
         <span className="min-w-0 truncate">{heading}</span>
-        {state && <span className="shrink-0 whitespace-pre"> · {state}</span>}
+        {state && <span className="shrink-0 whitespace-pre"> · {native ? native.short : state}</span>}
       </>}
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogFrame title={th.title} footer={<Button onClick={() => setOpen(false)}>{t.common.close}</Button>}>
-        <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
-        <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
-        {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
-        {native && nativeChoices && <NativeThreadMove key={nativeChoices.currentAccountId} threadId={threadId} choices={nativeChoices} phase={status?.native?.phase ?? "ended"}
+      <DialogFrame title={th.title} footer={<Button variant="outline" onClick={() => setOpen(false)}>{t.common.close}</Button>}>
+        <p className={cn("break-words", native?.waits && "text-warning-text")}>{label}</p>
+        {native && nativeChoices && <NativeThreadMove threadId={threadId} choices={nativeChoices} phase={status?.native?.phase ?? "ended"} autoMove={status?.native?.autoMove}
           move={input=>rpc.call('native.moveThread',input)}
           moved={result=>{
             picker.set({available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],native:result});
+            // Until the server is read again, the header must not go on about the account the chat has left.
+            const target=result.accounts.find(item=>item.accountId===result.currentAccountId);
+            if(status?.native&&target&&!target.keepsHistory){
+              const {closed:_closed,refused:_refused,autoMove:_autoMove,...left}=status.native;
+              statusRead.set({...status,native:{...left,historyLost:{reason:'moved',at:Date.now(),pending:true,to:target.label??t.common.googleAccount}}});
+            }
             void statusRead.refresh();
           }} />}
+        <p className="text-sm text-muted-foreground">{native && status?.native?.autoMove && nativeChoices?.currentAccountId ? native.rest : details}</p>
+        <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
+        {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label={th.choiceAria} className="min-w-0 space-y-2">
           <p className="text-sm">{th.account}{choices ? (choices.mode==='manual'?th.manual:th.automatic) : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}

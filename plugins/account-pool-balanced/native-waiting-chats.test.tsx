@@ -36,9 +36,11 @@ describe("the chats that wait for a closed account", () => {
     const { page, move } = pool([chat("1"), chat("2")]);
     fireEvent.change(await page.findByLabelText("Куда перенести"), { target: { value: "third" } });
     fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 1»" }));
-    const question = within(page.getByRole("group", { name: "Подтверждение переноса" }));
-    expect(question.getByText("Чатов к переносу: 1. Новый аккаунт: third@example.com.")).toBeTruthy();
-    expect(question.getByText(/Агент забудет переписку/)).toBeTruthy();
+    const group = page.getByRole("group", { name: "Подтверждение переноса" }), question = within(group);
+    // Among several chats the question stands under the one it is about.
+    expect(group.closest("li")!.textContent).toContain("Чат 1");
+    expect(question.getByText("Новый аккаунт: third@example.com.")).toBeTruthy();
+    expect(question.getAllByText(/./, { selector: "p" }).map(line => line.textContent)).toEqual(["Новый аккаунт: third@example.com.", "Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата."]);
     expect(move).not.toHaveBeenCalled();
     fireEvent.click(question.getByRole("button", { name: "Отмена" }));
     expect(move).not.toHaveBeenCalled();
@@ -46,12 +48,34 @@ describe("the chats that wait for a closed account", () => {
     fireEvent.click(page.getByRole("button", { name: "Перенести чат" }));
     await page.findByText("Чатов ждут: 1.");
     expect(move.mock.calls).toEqual([[{ threadId: "1", accountId: "third", expectedAccountId: "old", historyLoss: "accepted" }]]);
+    expect(page.getByText("Перенесено чатов: 1. Новый аккаунт: third@example.com. Следующие сообщения пойдут туда.")).toBeTruthy();
+  });
+  it("say what came of the move even when no chat is left", async () => {
+    const { page } = pool([chat("1")]);
+    fireEvent.click(await page.findByRole("button", { name: "Перенести чат «Чат 1»" }));
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат" }));
+    expect(await page.findByText(/^Перенесено чатов: 1\./)).toBeTruthy();
+    await waitFor(() => expect(page.queryByRole("listitem")).toBeNull());
+    expect(page.getByRole("status").textContent).toMatch(/^Перенесено чатов: 1\./);
+  });
+  it("that Pooler moves itself are not counted as waiting, and those that stay say why and until when", async () => {
+    const { page } = pool([chat("1", { autoMove: { because: "closed", to: { accountId: "second", label: "second@example.com" } } }),
+      chat("2", { choices: [], autoMove: { because: "closed", blocked: "no-target", until: Date.now() + 60_000 } }),
+      chat("3", { autoMove: { because: "closed", blocked: "cooldown", until: null } })]);
+    await page.findByText("Чатов ждут: 2.");
+    const [goes, nowhere, moved] = page.getAllByRole("listitem");
+    expect(page.getByText(/^Сами перейдут/).textContent).toContain("1");
+    expect(goes!.textContent).toContain("second@example.com");
+    expect(nowhere!.textContent).toMatch(/Перейти чату некуда.* Не раньше .*\d\d:\d\d/);
+    expect(moved!.textContent).toContain("Чат недавно уже переходил сам");
+    // The owner may still move by hand.
+    expect(page.getByRole("button", { name: "Перенести чат «Чат 1»" })).toHaveProperty("disabled", false);
   });
   it("move all together, and those that cannot go stay with the reason", async () => {
     const { page, move } = pool([chat("1"), chat("2"), chat("3", { choices: [target("second", { blocked: "launcher" })] }), chat("4", { choices: [target("third")] }), chat("5")],
       { 2: "native-chat-process-unconfirmed" });
     await page.findByText("Чатов ждут: 5.");
-    expect(page.getByText(/не умеет останавливаться по просьбе Pooler/)).toBeTruthy();
+    expect(page.getByText(/прежний процесс чата ещё открыт/)).toBeTruthy();
     expect(page.getByText("Этот аккаунт выключен или закрыт для проекта чата.")).toBeTruthy();
     expect(page.getByRole("button", { name: "Перенести чат «Чат 3»" })).toHaveProperty("disabled", true);
     fireEvent.click(page.getByRole("button", { name: "Перенести все (3)" }));
@@ -61,6 +85,15 @@ describe("the chats that wait for a closed account", () => {
     expect(move.mock.calls.map(([input]) => input.threadId)).toEqual(["1", "2", "5"]);
     expect(page.getByRole("alert").textContent).toContain("Pooler ещё не знает, работает ли прежний процесс чата");
   });
+  it("name a running reply only when one of the chosen chats is answering", async () => {
+    const { page } = pool([chat("1", { state: "running" }), chat("2"), chat("3")]);
+    const running = "Идущий ответ сначала закончится на прежнем аккаунте.";
+    for (const [name, says] of [["Перенести чат «Чат 2»", false], ["Перенести чат «Чат 1»", true], ["Перенести все (3)", true]] as const) {
+      fireEvent.click(await page.findByRole("button", { name }));
+      expect(page.queryByText(running) !== null).toBe(says);
+      fireEvent.click(page.getByRole("button", { name: "Отмена" }));
+    }
+  });
   it("ask whether to repeat a refused turn only where one is, for one chat and for all", async () => {
     const { page, move } = pool([chat("1"), chat("2", { state: "failed", refusedTurn: true }), chat("3"), chat("4")]);
     expect(await page.findByText("Витрина · последнее сообщение не дошло до агента")).toBeTruthy();
@@ -68,14 +101,14 @@ describe("the chats that wait for a closed account", () => {
     expect(page.queryByRole("checkbox")).toBeNull();
     fireEvent.click(page.getByRole("button", { name: "Отмена" }));
     fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 2»" }));
-    expect(page.getByText(/^Последнее сообщение чата не дошло/)).toBeTruthy();
+    expect(page.getByText("Снимите галочку, если эта работа уже сделана в другом чате.")).toBeTruthy();
     fireEvent.click(page.getByRole("checkbox", { name: "Повторить сорвавшийся ход" }));
     fireEvent.click(page.getByRole("button", { name: "Отмена" }));
     // Another question begins with the usual answer.
     fireEvent.click(page.getByRole("button", { name: "Перенести все (4)" }));
     const box = page.getByRole("checkbox", { name: "Повторить сорвавшийся ход" });
     expect(box).toHaveProperty("checked", true);
-    expect(page.getByText(/^Чатов, где последнее сообщение не дошло до агента из-за закрытого аккаунта: 1\./)).toBeTruthy();
+    expect(page.getByText("Снимите галочку, если эта работа уже сделана в другом чате.")).toBeTruthy();
     fireEvent.click(box);
     fireEvent.click(page.getByRole("button", { name: "Перенести чаты (4)" }));
     await waitFor(() => expect(move).toHaveBeenCalledTimes(4));

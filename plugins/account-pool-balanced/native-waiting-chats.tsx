@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "./ui/components/ui/button";
 import { StaleNote, useKeptData } from "./kept-data";
-import { admissionText } from "./native-account-view";
+import { admissionText, autoMoveText } from "./native-account-view";
 import { moveErrorText, RepeatField } from "./native-thread-move";
 import type { NativeMoveThreadInput } from "./src/native-accounts.js";
 import type { NativeAccountChat, NativeAccountChats } from "./src/native-chats-wire.js";
@@ -11,6 +11,8 @@ import { useCopy } from "./use-copy";
 export interface NativeChatsAccess {
   load: (accountId: string) => Promise<NativeAccountChats | null>;
   move: (input: NativeMoveThreadInput) => Promise<unknown>;
+  /** Chats have been moved from the card. */
+  moved?: () => void;
 }
 type Choice = NativeAccountChat["choices"][number];
 const choiceFor = (chat: NativeAccountChat, accountId: string | null) => chat.choices.find(choice => choice.accountId === accountId);
@@ -68,19 +70,24 @@ export function ChatTargetField({ moves, disabled, onChoose }: { moves: ChatMove
   </label> : <p className="text-muted-foreground">{w.noTarget}</p>;
 }
 
-export function ChatList({ chats, moves, className, action }: { chats: readonly NativeAccountChat[]; moves: ChatMoves; className?: string;
-  action?: (chat: NativeAccountChat, title: string) => ReactNode }) {
+export function ChatList({ chats, moves, className, action, below }: { chats: readonly NativeAccountChat[]; moves: ChatMoves; className?: string;
+  action?: (chat: NativeAccountChat, title: string) => ReactNode;
+  /** Under one chat, over the whole width. */
+  below?: (chat: NativeAccountChat) => ReactNode }) {
   const t = useCopy(), w = t.nativeWaitingChats;
   return <ul className={cn("space-y-2", className)}>
     {chats.map(chat => {
       const reason = moves.obstacle(chat), refused = moves.errors.has(chat.id), title = chat.title ?? t.nativePriorityThreads.untitled;
+      const { to, blocked } = chat.autoMove ?? {}, stays = blocked !== undefined && blocked !== "unconfirmed";
       return <li key={chat.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
         <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
           <p>{title}</p>
-          <p className="text-muted-foreground">{[chat.project, chat.refusedTurn ? w.refused : w.state[chat.state], chat.queued ? w.queued(chat.queued) : null].filter(Boolean).join(" · ")}</p>
-          {reason && <p role={refused ? "alert" : undefined} className={refused ? "text-destructive-text" : "text-warning-text"}>{reason}</p>}
+          <p className="text-muted-foreground">{[chat.project, chat.refusedTurn ? w.refused : w.state[chat.state], chat.queued ? w.queued(chat.queued) : null, to ? w.goesTo(to.label ?? t.common.googleAccount) : null].filter(Boolean).join(" · ")}</p>
+          {stays && <p className="text-warning-text">{autoMoveText(chat.autoMove!, t)}</p>}
+          {reason && !(stays && !refused && (blocked === "launcher" || !moves.targets.length)) && <p role={refused ? "alert" : undefined} className={refused ? "text-destructive-text" : "text-warning-text"}>{reason}</p>}
         </div>
         {action?.(chat, title)}
+        {below?.(chat)}
       </li>;
     })}
   </ul>;
@@ -92,6 +99,8 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
   const t = useCopy(), w = t.nativeWaitingChats, tm = t.nativeThreadMove;
   /** What the owner is asked to confirm: one chat or all that can go. */
   const [asked, setAsked] = useState<string[] | null>(null);
+  /** What the last move came to. It outlives the list. */
+  const [note, setNote] = useState<string | null>(null);
   const { data: chats, error, staleSince, refresh } = useKeptData(async () => (await access.load(accountId))?.chats.filter(chat => chat.closed) ?? [],
     { key: accountId, poll: false, again: changed });
   const confirmation = useRef<HTMLDivElement>(null);
@@ -102,28 +111,38 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
   if (error !== null) return <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive-text">
     {w.failed}<Button size="sm" variant="outline" onClick={() => void refresh()}>{t.common.retry}</Button>
   </p>;
-  if (chats === null) return null;
-  if (!chats.length) return null;
+  const noteLine = note && <p role="status" className="rounded-md border p-3 text-sm font-medium">{note}</p>;
+  if (chats === null || !chats.length) return noteLine;
 
   const { target, movable, progress } = moves, moving = progress !== null;
   const selected = asked === null || !target ? [] : movable.filter(chat => asked.includes(chat.id));
-  const ask = (ids: string[]) => { moves.setRepeat(true); setAsked(ids); };
-  const move = () => moves.run(selected, async () => { setAsked(null); await refresh(); });
-  return <section aria-label={w.sectionAria} className="min-w-0 space-y-3 rounded-md border border-warning/40 p-3 text-sm">
+  const waiting = chats.filter(chat => !chat.autoMove?.to).length, leaving = chats.length - waiting;
+  const ask = (ids: string[]) => { setNote(null); moves.setRepeat(true); setAsked(ids); };
+  const move = async () => {
+    const all = selected.length, account = target!.label ?? t.common.googleAccount;
+    const stayed = await moves.run(selected, async () => { setAsked(null); access.moved?.(); await refresh(); });
+    if (stayed < all) setNote(w.moved(all - stayed, account));
+  };
+  const single = selected.length === 1 && chats.length > 1 ? selected[0]!.id : null;
+  const question = target && selected.length > 0 && <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="w-full space-y-2 rounded-md bg-muted/40 p-3">
+    <p>{single ? w.confirmOne(target.label ?? t.common.googleAccount) : w.confirm(selected.length, target.label ?? t.common.googleAccount)}</p>
+    <p>{moves.keepsHistory(selected) ? tm.keepsHistory : tm.losesHistory}</p>
+    {selected.some(chat => chat.state === "running") && <p className="text-muted-foreground">{w.after}</p>}
+    <RepeatField asks={refusedTurns(selected) > 0} checked={moves.repeat} disabled={moving} onChange={moves.setRepeat} />
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={moving} onClick={() => void move()}>{progress ? w.progress(progress.done + 1, progress.total) : w.confirmButton(selected.length)}</Button>
+      <Button size="sm" variant="outline" disabled={moving} onClick={() => setAsked(null)}>{t.common.cancel}</Button>
+    </div>
+  </div>;
+  return <section aria-label={w.sectionAria} className={cn("min-w-0 space-y-3 rounded-md border p-3 text-sm", waiting > 0 && "border-warning/40")}>
     <StaleNote since={staleSince} />
-    <p role="status"><strong>{w.count(chats.length)}</strong> {w.help}</p>
+    {noteLine}
+    {waiting > 0 && <p role="status"><strong>{w.count(waiting)}</strong> {w.help}</p>}
+    {leaving > 0 && <p role="status">{w.auto(leaving)}</p>}
     <ChatTargetField moves={moves} disabled={moving} onChoose={() => setAsked(null)} />
-    <ChatList chats={chats} moves={moves} className="max-h-[50dvh] overflow-y-auto" action={(chat, title) => target &&
+    <ChatList chats={chats} moves={moves} below={chat => chat.id === single && question} action={(chat, title) => target &&
       <Button size="sm" variant="outline" aria-label={w.moveOneAria(title)} disabled={moving || !movable.includes(chat)} onClick={() => ask([chat.id])}>{w.moveOne}</Button>} />
-    {target && selected.length > 0 ? <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="space-y-2 rounded-md border border-warning/40 p-3">
-      <p>{w.confirm(selected.length, target.label ?? t.common.googleAccount)}</p>
-      <p>{moves.keepsHistory(selected) ? tm.keepsHistory : tm.losesHistory}</p>
-      <p className="text-muted-foreground">{w.after}</p>
-      <RepeatField count={refusedTurns(selected)} of={selected.length} checked={moves.repeat} disabled={moving} onChange={moves.setRepeat} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={moving} onClick={() => void move()}>{progress ? w.progress(progress.done + 1, progress.total) : w.confirmButton(selected.length)}</Button>
-        <Button size="sm" variant="outline" disabled={moving} onClick={() => setAsked(null)}>{t.common.cancel}</Button>
-      </div>
-    </div> : movable.length > 1 && <Button size="sm" variant="outline" onClick={() => ask(movable.map(chat => chat.id))}>{w.moveAll(movable.length)}</Button>}
+    {single === null && question}
+    {selected.length === 0 && movable.length > 1 && <Button size="sm" variant="outline" onClick={() => ask(movable.map(chat => chat.id))}>{w.moveAll(movable.length)}</Button>}
   </section>;
 }

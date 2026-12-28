@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.181
+
+**A begun Antigravity chat goes on by itself when its account is off or out of quota.** This needs `pinnedFailover` (**Переход между выходами** on the page); with it off such a chat waits, as in 0.4.180.
+
+- With its next message, or with one that already waits, the chat goes to the account that a new chat of the same project and machine would get. The agent does not remember the earlier conversation there; it is told once to read the log and the files of the thread.
+- Reasons are an account that is off or closed to the project, a used up quota or cap, and the hours of the account. After a switch-off Pooler waits ten seconds. A running answer is always finished. An idle process that cannot be asked to stop is ended through BB before the move.
+- A chat does not go back by itself. For quota or hours it moves again after six hours at the earliest.
+- If no other account can take the chat, it waits, and the queue of BB and the page give the reason and the time.
+- A turn refused before its start is repeated once on the new account. A turn that Google broke off half way is not repeated.
+- The question before switching off says how many chats go and where, and which ones stay. `bb pool journal` shows every such move with the source `pooler`, the reason and both accounts; `bb pool account chats` and `account disable` tell the chats that move from those that wait. See [moves that Pooler makes itself](docs/native-agy.md#moves-that-pooler-makes-itself).
+
+**The chat window of an Antigravity account says when the account is off, and moves the chat with one button.** The header called such an account ready by its quota, although nothing could start there. Choosing another account in the list only opened a second step below, which was easy to miss.
+
+- The header and the window say **account is off, the chat waits**, in the colour of a warning. The same holds for an account that is closed to the project or machine of the chat.
+- The window of such a chat begins with the reason and one button, **Move to** the account that can take the chat. With several accounts there is a choice above it. The warning that the agent forgets the conversation and **Repeat the failed turn** are visible before the click. If no account can take the chat, the window says so.
+- For a chat on a working account the move still takes two steps. After the choice the window says **Not moved yet** next to the button, and the button stays in sight.
+- An idle process that cannot be asked to stop, as on a Mac, no longer blocks a move by hand: Pooler ends it through BB first. While an answer runs, nothing is stopped.
+- Each place names the loss of the memory in one sentence, and a running reply only where there is one.
+- After the move the window confirms it and the header changes at once. An error is shown at the button.
+- **The closed row of a Google account says how many chats wait for it.** Before, only the open card did. The page asks once for all accounts.
+
+**The account page reads better on a wide screen and on a phone.**
+
+- An open account is named once and has one **Collapse** button. Its row shows only the state; the quotas are in the card below.
+- On a phone a row uses the full width, and no field is wider than the screen.
+- When an account is switched off, only its data is dimmed, not its buttons.
+- The role, priority and ceiling dialogs name the account. The ceiling is entered in percent, with a label for each field. A ceiling of 100 % is not repeated next to every quota.
+- The question at switching off is shorter and keeps its buttons in one line; on a phone they stand below one another. After **Disable and move** the window says how many chats went where.
+- The confirmation for one waiting chat opens under that chat. After a move the card says how many chats went where.
+- Settings in the card line up: fields have one width, a help text stands right under its checkbox, and buttons of one form stand in one row.
+- The journal of changes fits the screen of a phone.
+
 ## 0.4.180
 
 **Switching off an Antigravity account no longer breaks its chats.** A chat that has begun stays with its account. When that account was off or closed to the project of the chat, the next message failed with a 403 and the turn was lost. Now the message waits in the queue of BB with the reason, and goes out by itself when the account is on again or the chat has been moved. Pooler still never moves a chat on its own.

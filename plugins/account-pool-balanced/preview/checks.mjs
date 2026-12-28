@@ -10,26 +10,37 @@ async function threadChecks(page, {name, expect}, check) {
   // It stays in the page under the open dialog.
   await page.locator('.pool-overview-root button').evaluateAll(all => all.forEach(element => { element.style.visibility = 'hidden'; }));
   const second = move.getByRole('button', {name: /^second@example\.com/});
+  const confirm = move.getByRole('group', {name: 'Подтверждение переноса'});
+  const inSight = async button => check(await button.evaluate(element => {
+    const {top, bottom, left, width} = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(left + width / 2, (top + bottom) / 2));
+  }), 'the button of the move is out of sight');
+  // The account of this chat is off: the window begins with that and offers the move at once.
+  if (name === 'thread-back') {
+    await visible(move.getByText('Аккаунт выключен. Чтобы чат продолжил, перенесите его.', {exact: true}));
+    // The open window hides the header from a search by role.
+    check(await page.locator('button[aria-label="Подписка треда: first@example.com · аккаунт выключен, чат ждёт"]').count() === 1, 'the header calls a closed account ready');
+    await visible(confirm.getByText(expect));
+    await visible(confirm.getByRole('checkbox', {name: 'Повторить сорвавшийся ход', exact: true}));
+    const go = confirm.getByRole('button', {name: 'Перенести на second@example.com', exact: true});
+    await inSight(go);
+    await go.click();
+    await visible(move.getByText('Чат перенесён. Следующее сообщение пойдёт на новый аккаунт. Сорвавшийся ход повторится сам.', {exact: true}));
+    await page.locator('button[aria-label="Подписка треда: second@example.com · готов"]').waitFor({state: 'attached'});
+    await move.getByRole('button', {name: /^first@example\.com/}).click();
+    await visible(confirm.getByText('Чат вернётся на аккаунт, где хранится память агента. Ничего не потеряется.'));
+    check(!(await confirm.innerText()).includes('помнить не будет'), 'going back threatens a loss');
+    return;
+  }
   if (name === 'thread-old-launcher') {
     check(await second.isDisabled() && await move.getByRole('button', {name: /^third-/}).isDisabled(), 'a move is offered to an old launcher');
     await visible(move.getByText(expect));
     return;
   }
   await second.click();
-  const confirm = move.getByRole('group', {name: 'Подтверждение переноса'});
   await visible(confirm.getByText(expect));
-  if (name === 'thread-move') {
-    check(await confirm.getByRole('button', {name: 'Перенести чат', exact: true}).evaluate(button => {
-      const {top, bottom, left, width} = button.getBoundingClientRect();
-      return button.contains(document.elementFromPoint(left + width / 2, (top + bottom) / 2));
-    }), 'the confirmation opens out of sight');
-    return;
-  }
-  await confirm.getByRole('button', {name: 'Перенести чат', exact: true}).click();
-  await visible(page.getByText(/Чат переносят на аккаунт «second@example\.com»/).last());
-  await move.getByRole('button', {name: /^first@example\.com/}).click();
-  await visible(confirm.getByText('Чат вернётся на аккаунт, где хранится память агента. Ничего не потеряется.'));
-  check(!(await confirm.innerText()).includes('Агент забудет'), 'going back threatens a loss');
+  await visible(confirm.getByText('Ещё не перенесено.', {exact: true}));
+  await inSight(confirm.getByRole('button', {name: 'Перенести чат', exact: true}));
 }
 
 // The first line of the page: seen without scrolling, reachable by keyboard, large enough for a finger.
@@ -361,16 +372,17 @@ export async function checks(page, {name, expect}, check) {
   if (name === 'closed-chats') {
     await agy.getByRole('button', {name: 'Действия: native@example.com', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Выключить', exact: true}).click();
-    const forgets = 'Агент забудет переписку: она хранится на прежнем аккаунте. Сообщения в BB останутся: на новом аккаунте агент сначала прочитает ленту и файлы чата.';
+    const forgets = 'Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.';
     const question = page.getByRole('dialog', {name: 'Выключить native@example.com?'});
     await visible(question.getByText('Чатов на этом аккаунте: 4.', {exact: true}));
     check(await question.getByRole('listitem').count() === 4, 'a chat is not named');
     await visible(question.getByText(forgets, {exact: true}));
     // The buttons are off while the page reads the accounts again.
-    await visible(question.locator('button:enabled').filter({hasText: 'Выключить и перенести чаты (3)'}));
+    await visible(question.locator('button:enabled').filter({hasText: 'Выключить и перенести'}));
     await question.getByRole('button', {name: 'Только выключить', exact: true}).click();
     await visible(row.getByText('Выключен', {exact: true}));
     check(await question.count() === 0, 'the question stays after its answer');
+    await visible(row.getByText('Чатов ждут: 4', {exact: true}));
     // On a phone BB keeps a closed menu inert below the screen. The runner would measure it as a part of the page.
     await page.evaluate(() => document.querySelectorAll('[data-persistent-drawer-content][inert]').forEach(menu => menu.remove()));
     await row.click();
@@ -383,6 +395,9 @@ export async function checks(page, {name, expect}, check) {
     await waiting.getByRole('checkbox', {name: 'Повторить сорвавшийся ход', exact: true}).uncheck();
     await waiting.getByRole('button', {name: 'Перенести чаты (3)', exact: true}).click();
     await visible(waiting.getByText('Чатов ждут: 1.', {exact: true}));
+    await visible(waiting.getByText(/^Перенесено чатов: 3\./));
+    await agy.getByRole('button', {name: 'Свернуть карточку: native@example.com', exact: true}).click();
+    await visible(row.getByText('Чатов ждут: 1', {exact: true}));
     return;
   }
   if (name === 'priority-threads') {

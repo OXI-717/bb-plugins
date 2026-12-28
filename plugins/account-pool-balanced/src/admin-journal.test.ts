@@ -223,7 +223,7 @@ describe("Contract completeness via registerManagementRpc", () => {
       "account.list", "account.refreshUsage", "browser.open", "codexResets.status", "config.get",
       "egress.status", "journal.list", "maintenance.status", "native.accounts", "native.checkStopped",
       "native.egress", "native.executorCallers", "native.leaseDetail", "native.priorityReserve",
-      "native.priorityThreads", "native.accountChats", "native.probe", "projects.list", "remoteSubscription.refresh",
+      "native.priorityThreads", "native.accountChats", "native.waitingChats", "native.probe", "projects.list", "remoteSubscription.refresh",
       "status.get", "status.routedThreads", "thread.account", "thread.accountChoices", "vpnPolicy.get",
     ]);
     const expectedSession = new Set([

@@ -1,147 +1,10 @@
-import {randomUUID} from 'node:crypto';
-import {makeMessageDispatchHookContext,makeQueueEntry,makeThreadResponse,makeTurnFailedEvent} from '@get-bb/plugin-sdk/testing';
-import {afterEach,describe,expect,it,vi} from 'vitest';
+import {makeMessageDispatchHookContext} from '@get-bb/plugin-sdk/testing';
+import {describe,expect,it,vi} from 'vitest';
 import {CLOSED_REASON,REPEAT_REASON,UNSURE_REASON} from './closed-chats.js';
-import type {NativeAccountChats} from './native-chats-wire.js';
-import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
+import {bb,OTHER} from './closed-chats-test-fixture.js';
+import {EXECUTOR} from './native-owner-test-fixture.js';
 import {MOVED_CHAT_HINT} from './moved-chat-hint.js';
-import {createAccountPoolPlugin} from './server.js';
 
-const OTHER={...EXECUTOR,id:'executor-other',accountId:'subscription-other',label:'Other Google'};
-const cleanups:Array<()=>Promise<unknown>>=[];
-afterEach(async()=>{vi.useRealTimers();for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
-
-type Row={type:string;seq:number;createdAt:number;data:Record<string,unknown>};
-type Message={id:string;text:string;by?:string;retryOf?:string;reason?:string};
-type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;archivedAt:number|null;updatedAt:number;rows:Row[];
-  queue:Array<Message&{waiting:string}>;delivered:string[]};
-
-/** BB 0.52 as far as a message goes: the hook, its queue, the launch of the agent, the failed turn and its repeat. */
-async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
-  const pool=await startNativeOwnerPool(executors);
-  let host=pool.host,seq=0,silent=false,unread=false,stopFails=0;
-  cleanups.push(()=>host===pool.host?pool.dispose():host.harness.lifecycle.dispose());
-  const chats=new Map<string,Chat>(),stops:string[]=[],hints:Array<[string,string|null]>=[];
-  const chat=(id:string)=>{
-    let found=chats.get(id);
-    if(!found)chats.set(id,found={status:'idle',title:`Chat ${id}`,projectId:'project-one',archivedAt:null,updatedAt:Date.now(),rows:[],queue:[],delivered:[]});
-    return found;
-  };
-  const row=(id:string,type:string,data:Record<string,unknown>)=>{const c=chat(id);c.updatedAt=Date.now();c.rows.push({type,seq:++seq,createdAt:Date.now(),data});};
-  const thread=(id:string)=>{const c=chat(id);return makeThreadResponse({id,providerId:'acp-agy',projectId:c.projectId,status:c.status,title:c.title,
-    archivedAt:c.archivedAt,updatedAt:c.updatedAt,queuedMessageCount:c.queue.length});};
-  const answers=<T>(value:T)=>{if(silent)throw Error('BB does not answer');return value;};
-  const dispatch=async(id:string,message:Message,queued=false):Promise<'sent'|'queued'|'failed'|'rejected'>=>{
-    const c=chat(id);
-    const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:Date.now(),payload:message.reason===undefined?{kind:'inline'}:
-      {kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}});
-    const answer=await host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
-      project:{id:c.projectId},host:{id:'host-one'},requestedExecution:{providerId:'acp-agy'},attempt:'start-turn',queuedMessages:queued?[entry]:[]} as never));
-    const at=c.queue.findIndex(waiting=>waiting.id===message.id);
-    if(answer.action==='wait'){
-      if(at>=0)c.queue[at]!.waiting=answer.reason;else c.queue.push({...message,waiting:answer.reason});
-      return 'queued';
-    }
-    if(answer.action==='reject')return 'rejected';
-    expect(answer).toEqual({action:'proceed'});
-    if(at>=0)c.queue.splice(at,1);
-    return launch(id,message);
-  };
-  const launch=async(id:string,message:Message):Promise<'sent'|'failed'>=>{
-    const c=chat(id),requestId=randomUUID();
-    row(id,'client/turn/requested',{requestId,...(message.retryOf?{retryOfRequestId:message.retryOf}:{}),originPluginId:message.by??null,text:message.text});
-    c.status='active';
-    // BB resolves the instructions before it starts the agent.
-    const hint=host.harness.registrations.instructionProvider!({threadId:id,projectId:c.projectId});
-    const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:c.projectId,threadId:id});
-    const value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
-    const send=async(body:object)=>{
-      const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{'x-bb-account-pool-token':value('OXI_AGY_NATIVE_TOKEN')},body:JSON.stringify(body)});
-      return {code:response.status,...await response.json() as {leaseId?:string}};
-    };
-    const reply=await send({action:'acquire',executorId:value('OXI_AGY_NATIVE_EXECUTOR'),sessionId:randomUUID()});
-    if(reply.code!==200){
-      const code=/native-[a-z-]+/.exec(JSON.stringify(reply))![0];
-      row(id,'system/error',{code:'thread_command_failed',message:'Command turn.submit failed',detail:`agy: pool refused the session, httpStatus=${reply.code} code=${code}`});
-      c.status='error';
-      const {behavior}=host.harness;
-      await behavior.emitThreadEvent('thread.failed',{thread:thread(id),error:null} as never);
-      await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId:id,requestId,attemptNumber:1,errorInfo:null}));
-      return 'failed';
-    }
-    hints.push([message.text,hint]);
-    c.delivered.push(`${message.text} @ ${value('OXI_AGY_NATIVE_EXECUTOR')}`);
-    await send({action:'release',leaseId:reply.leaseId,stopped:true});
-    c.status='idle';
-    await host.harness.behavior.emitThreadEvent('thread.idle',{thread:thread(id),lastAssistantText:null} as never);
-    return 'sent';
-  };
-  /** BB asks the hook again for every held message, in their order. */
-  const recheck=async()=>{for(const [id,c] of chats)for(const message of [...c.queue])if(c.queue.includes(message))await dispatch(id,message,true);};
-  const retry=vi.fn(async({threadId,turnRequestId,reason}:{threadId:string;turnRequestId:string;reason:string})=>{
-    const c=chat(threadId),last=c.rows.filter(entry=>entry.type==='client/turn/requested').at(-1)!;
-    if(c.status!=='error'||last.data.requestId!==turnRequestId)throw Error('no_failed_turn');
-    const original=(last.data.retryOfRequestId??turnRequestId) as string,message={id:randomUUID(),text:last.data.text as string,retryOf:original,reason};
-    return await dispatch(threadId,message)==='queued'?{ok:true,delivery:'queued',queuedMessageId:message.id}:{ok:true,delivery:'sent'};
-  });
-  const connect=()=>{
-    const {sdk}=host.harness;
-    sdk.stub('threads.get',(async({threadId}:{threadId:string})=>answers({...thread(threadId),environment:{hostId:'host-one'}})) as never);
-    sdk.stub('threads.list',(async({archived}:{archived?:boolean}={})=>answers([...chats.keys()].map(id=>({...thread(id),environmentHostId:'host-one'}))
-      .filter(entry=>archived!==false||entry.archivedAt===null))) as never);
-    sdk.stub('threads.events.list',(async({threadId,types,limit}:{threadId:string;types:string[];limit:string})=>unread?Promise.reject(Error('BB does not answer')):answers(chat(threadId).rows
-      .filter(entry=>types.includes(entry.type)).reverse().slice(0,Number(limit)).map(entry=>({threadId,...entry})))) as never);
-    sdk.stub('threads.queue.list',(async({threadId}:{threadId?:string}={})=>answers([...chats].filter(([id])=>threadId===undefined||id===threadId)
-      .flatMap(([id,c])=>c.queue.map(message=>makeQueueEntry({id:message.id,threadId:id,waitingOn:{kind:'plugin',pluginId:'account-pool',reason:message.waiting},
-        payload:message.reason===undefined?{kind:'inline'}:{kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}}))))) as never);
-    sdk.stub('threads.stop',(async({threadId}:{threadId:string})=>{if(stopFails-->0)throw Error('Host is not connected');stops.push(threadId);return {ok:true};}) as never);
-    sdk.stub('threads.retry',retry as never);
-    sdk.stub('threads.queuedMessages.delete',(async({threadId,queuedMessageId}:{threadId:string;queuedMessageId:string})=>{
-      chat(threadId).queue=chat(threadId).queue.filter(message=>message.id!==queuedMessageId);return {ok:true};}) as never);
-    (host.bb.experimental_hooks as {recheck:unknown}).recheck=recheck;
-  };
-  connect();
-  const cli=(...args:string[])=>host.harness.behavior.runCli(args);
-  return {pool,chats,chat,stops,hints,retry,recheck,cli,
-    send:(id:string,text:string,by?:string)=>dispatch(id,{id:randomUUID(),text,...(by?{by}:{})}),
-    /** "Send now" of BB goes past the hook, and so did every message before this release. */
-    past:(id:string,text:string,by?:string)=>launch(id,{id:randomUUID(),text,...(by?{by}:{})}),
-    /** BB starts a turn while there is no plugin to ask. */
-    blind:(id:string,text:string)=>{
-      row(id,'client/turn/requested',{requestId:randomUUID(),originPluginId:null,text});
-      row(id,'system/error',{code:'thread_command_failed',message:'Command turn.submit failed',detail:'This BB thread was started without its Account Pooler context.'});
-      chat(id).status='error';
-    },
-    waiting:(id:string)=>chat(id).queue.map(message=>[message.text,message.waiting]),
-    failure:(id:string)=>chat(id).rows.filter(entry=>entry.type==='system/error').at(-1)?.data.detail,
-    disable:(id=EXECUTOR.accountId)=>cli('account','disable',id),enable:(id=EXECUTOR.accountId)=>cli('account','enable',id),
-    move:(id:string,accountId=OTHER.accountId,expectedAccountId=EXECUTOR.accountId,more:{repeatFailedTurn?:boolean}={})=>
-      pool.client('native.moveThread',{threadId:id,accountId,expectedAccountId,historyLoss:'accepted',...more}),
-    /** What the header of the chat offers. */
-    choices:async(id:string)=>(await pool.client('thread.accountChoices',{threadId:id}) as {native:{refusedTurn?:true}}).native,
-    /** As if everything in this chat had happened that long ago. */
-    age:(id:string,ms:number)=>{for(const entry of chat(id).rows)entry.createdAt-=ms;},
-    /** BB's own provider-retry takes the refusal for an outage and queues the turn once more. */
-    providerRetry:(id:string,reason='Provider unavailable')=>{
-      const last=chat(id).rows.filter(entry=>entry.type==='client/turn/requested').at(-1)!;
-      const message={id:randomUUID(),text:last.data.text as string,retryOf:last.data.requestId as string,reason};
-      // It asks for a later time, so there is a row before the hook is asked.
-      chat(id).queue.push({...message,waiting:''});
-      return dispatch(id,message,true);
-    },
-    list:async(accountId=EXECUTOR.accountId)=>(await pool.client('native.accountChats',{accountId}) as NativeAccountChats).chats,
-    /** The next stop is refused, before anything has been sent. */
-    failStop:()=>{stopFails=1;},
-    silence:(value:boolean)=>{silent=value;},
-    /** Only the log of the chat cannot be read. */
-    hideLog:(value:boolean)=>{unread=value;},
-    async restart(){host=await host.harness.lifecycle.reload(createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');}}));connect();
-      cleanups.push(stopService(host.harness.behavior.runService('lost-turn-recovery')));},
-    start:()=>host.harness.behavior.runService('refused-turn-recovery').done,
-    logs:()=>JSON.stringify(host.harness.inspection.logEntries)};
-}
-/** It runs as long as the plugin does. */
-const stopService=(run:{controller:AbortController;done:Promise<unknown>})=>async()=>{run.controller.abort();await run.done;};
 /** Gives what must not happen the time to happen. */
 const settle=()=>new Promise(resolve=>setTimeout(resolve,50));
 
@@ -405,6 +268,39 @@ describe('a refused turn that must not be repeated',()=>{
   });
 });
 
+describe('the header of a chat whose account is closed',()=>{
+  const header=async(f:Awaited<ReturnType<typeof bb>>)=>{
+    const {native}=await f.pool.client('thread.account',{threadId:'one'}) as {native:{closed?:string;account:{label:string}}};
+    const choices=await f.choices('one') as {closed?:string;currentAccountId:string;accounts:Array<{accountId:string}>};
+    expect(choices.closed).toBe(native.closed);
+    return [native.account.label,native.closed,choices.currentAccountId,choices.accounts.map(account=>account.accountId)];
+  };
+  it('says so until the account is on again or the chat has been moved, also after a restart',async()=>{
+    const f=await bb();
+    await f.send('one','first');
+    const open=[EXECUTOR.label,undefined,EXECUTOR.accountId,[EXECUTOR.accountId,OTHER.accountId]];
+    expect(await header(f)).toEqual(open);
+    await f.disable();
+    const off=[EXECUTOR.label,'off',EXECUTOR.accountId,[OTHER.accountId]];
+    expect(await header(f)).toEqual(off);
+    await f.restart();
+    expect(await header(f)).toEqual(off);
+    await f.enable();
+    expect(await header(f)).toEqual(open);
+    await f.disable();
+    expect(await f.move('one')).not.toHaveProperty('closed');
+    expect(await header(f)).toEqual([OTHER.label,undefined,OTHER.accountId,[OTHER.accountId]]);
+  });
+  it('tells an account that is on but does not serve the project from one that is off',async()=>{
+    const f=await bb();
+    await f.send('one','first');
+    await f.cli('account','projects',EXECUTOR.accountId,JSON.stringify({onlySelected:true,rules:[{projectId:'project-two',role:'inherit'}]}));
+    expect((await header(f))[1]).toBe('denied');
+    await f.disable();
+    expect((await header(f))[1]).toBe('off');
+  });
+});
+
 describe('the chats of one account',()=>{
   it('are listed with their names, their state and the accounts they can go to, without archived ones',async()=>{
     const f=await bb();
@@ -422,6 +318,21 @@ describe('the chats of one account',()=>{
     await f.move('one');
     await vi.waitFor(async()=>expect((await f.list(OTHER.accountId)).map(chat=>chat.id)).toEqual(['one']));
     expect(await f.pool.client('native.accountChats',{accountId:'unknown'})).toBeNull();
+  });
+  it('are counted for all accounts with one look at BB, as the card lists them',async()=>{
+    const f=await bb();
+    for(const id of ['one','two','three','gone'])await f.send(id,'first');
+    f.chat('gone').archivedAt=1;
+    expect(await f.count()).toEqual({});
+    await f.disable();await f.disable(OTHER.accountId);
+    const {calls}=f.pool.host.harness.sdk,before=calls.length;
+    expect(await f.count()).toEqual({[EXECUTOR.accountId]:3});
+    expect(calls.slice(before).map(call=>call.path)).toEqual(['threads.list']);
+    expect((await f.list()).filter(chat=>chat.closed)).toHaveLength(3);
+    await f.enable(OTHER.accountId);await f.move('one');
+    expect(await f.count()).toEqual({[EXECUTOR.accountId]:2});
+    await f.enable();
+    expect(await f.count()).toEqual({});
   });
   it('are printed when the account is switched off, and can be read as JSON',async()=>{
     const f=await bb();
@@ -452,15 +363,32 @@ describe('the chats of one account',()=>{
     expect(await f.send('one','later')).toBe('queued');
     expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
   });
-  it('say why a chat cannot be moved now',async()=>{
+  it('say why a chat cannot be moved now, and move it once its answer has ended',async()=>{
     const f=await bb();
-    f.chat('one');
+    f.chat('one').status='active';
     // A launcher that never said that it can stop when asked.
-    const {poll}=await f.pool.admit({hostId:'host-one',projectId:'project-one',threadId:'one'});
+    const {poll,end}=await f.pool.admit({hostId:'host-one',projectId:'project-one',threadId:'one'});
     await poll();
     await f.disable();
     expect(await f.list()).toMatchObject([{id:'one',closed:true,choices:[{accountId:OTHER.accountId,blocked:'launcher'}]}]);
     await expect(f.move('one')).rejects.toThrow('native-chat-launcher-outdated');
+    // The answer goes on, and the refused order leaves nothing behind that would end the process later.
+    expect(f.stops).toEqual([]);
+    expect(await (await poll()).json()).toMatchObject({state:'active'});
+    f.chat('one').status='idle';
+    await f.pool.host.harness.behavior.emitThreadEvent('thread.idle',{thread:f.thread('one'),lastAssistantText:null} as never);
+    expect(f.stops).toEqual([]);
+    // No answer runs: the window and the card offer the move, for one chat and for all.
+    expect((await f.list())[0]!.choices).toEqual([expect.not.objectContaining({blocked:expect.anything()})]);
+    expect((await f.choices('one') as {accounts:object[]}).accounts).toEqual([expect.not.objectContaining({blocked:expect.anything()})]);
+    // BB has stopped the chat, but the process is still there.
+    await expect(f.move('one')).rejects.toThrow('native-chat-launcher-outdated');
+    expect(f.stops).toEqual(['one']);
+    expect((await f.list())[0]).toMatchObject({accountId:EXECUTOR.accountId});
+    f.whenStopped(end);
+    await f.move('one');
+    expect(await f.send('one','next')).toBe('sent');
+    expect(f.chat('one').delivered).toEqual([`next @ ${OTHER.id}`]);
   });
 });
 
