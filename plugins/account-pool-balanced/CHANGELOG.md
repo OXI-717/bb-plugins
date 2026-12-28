@@ -2,6 +2,15 @@
 
 ## 0.4.181
 
+**A begun Antigravity chat goes on by itself when its account is off or out of quota.** This needs `pinnedFailover` (**Переход между выходами** on the page); with it off such a chat waits, as in 0.4.180.
+
+- With its next message, or with one that already waits, the chat goes to the account that a new chat of the same project and machine would get. The agent does not remember the earlier conversation there; it is told once to read the log and the files of the thread.
+- Reasons are an account that is off or closed to the project, a used up quota or cap, and the hours of the account. After a switch-off Pooler waits ten seconds. A running answer is always finished. An idle process that cannot be asked to stop is ended through BB before the move.
+- A chat does not go back by itself. For quota or hours it moves again after six hours at the earliest.
+- If no other account can take the chat, it waits, and the queue of BB and the page give the reason and the time.
+- A turn refused before its start is repeated once on the new account. A turn that Google broke off half way is not repeated.
+- The question before switching off says how many chats go and where, and which ones stay. `bb pool journal` shows every such move with the source `pooler`, the reason and both accounts; `bb pool account chats` and `account disable` tell the chats that move from those that wait. See [moves that Pooler makes itself](docs/native-agy.md#moves-that-pooler-makes-itself).
+
 **The chat window of an Antigravity account says when the account is off, and moves the chat with one button.** The header called such an account ready by its quota, although nothing could start there. Choosing another account in the list only opened a second step below, which was easy to miss.
 
 - The header and the window say **account is off, the chat waits**, in the colour of a warning. The same holds for an account that is closed to the project or machine of the chat.
