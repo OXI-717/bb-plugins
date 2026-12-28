@@ -1,5 +1,6 @@
 import type {PoolMaintenance} from './maintenance.js';
 import type {PoolProvider} from './contracts.js';
+import {linkSignals} from './linked-signal.js';
 import {GuardRequiredError} from './network-errors.js';
 
 /**
@@ -98,9 +99,10 @@ export class NetworkFlights {
     const check=requestCheck??(()=>this.check(provider));
     await check();
     const owner=new AbortController();
-    const signal=AbortSignal.any([owner.signal,...(maintenanceSignal?[maintenanceSignal]:[]),...(onStop==='at-once'?[this.stopped()]:[]),...(init?.signal?[init.signal]:[]),...(input instanceof Request?[input.signal]:[])]);
-    signal.throwIfAborted();
     const stopped=onStop==='before-response'?this.stopped():undefined;
+    const {signal,release:unlink}=linkSignals(owner.signal,maintenanceSignal,onStop==='at-once'?this.stopped():undefined,init?.signal,input instanceof Request?input.signal:undefined);
+    if(stopped?.aborted)unlink();
+    signal.throwIfAborted();
     stopped?.throwIfAborted();
     const refuse=()=>owner.abort(stopped!.reason);
     stopped?.addEventListener('abort',refuse,{once:true});
@@ -109,7 +111,8 @@ export class NetworkFlights {
     let downstream:ReadableStreamDefaultController<Uint8Array>|undefined;
     let finished=false,bytesRead=0;
     const report=(error:unknown)=>{try{onBodyError?.(error,bytesRead);}catch{/* Diagnostics cannot change forwarding. */}};
-    const release=()=>{this.cursorBodies.delete(owner);this.active.delete(owner);signal.removeEventListener('abort',abort);};
+    // Until here, the end of the body, every source can still end the response.
+    const release=()=>{this.cursorBodies.delete(owner);this.active.delete(owner);signal.removeEventListener('abort',abort);unlink();};
     const abort=()=>{
       if(finished)return;
       if(reader&&owner.signal.aborted)report(signal.reason);
@@ -143,7 +146,8 @@ export class NetworkFlights {
           } catch(error){if(!finished){report(error);finished=true;release();controller.error(error);}}
         },
         cancel(reason){
-          finished=true;release();owner.abort(reason);
+          // The transport hears the owner only while they are linked.
+          finished=true;owner.abort(reason);release();
           // Abort can already have errored the reader. Cleanup must not mask
           // the HTTP status or delay the caller if the source never settles.
           void reader!.cancel(reason).catch(()=>undefined);
@@ -152,7 +156,7 @@ export class NetworkFlights {
       return new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers});
     } catch(error) {
       stopped?.removeEventListener('abort',refuse);
-      finished=true;release();owner.abort(error);
+      finished=true;owner.abort(error);release();
       void response?.body?.cancel(error).catch(()=>undefined);
       throw error;
     }

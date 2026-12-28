@@ -11,9 +11,9 @@ import hostEntry from '../dist/test/host.js';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export async function poolModules(){
  const temp=await mkdtemp(join(root,'dist','task-harness-'));
- for(const name of ['native-sessions','native-admission','native-settings','balancer','account-policy','weekly-budget','progressive-cap','native-probe-wire','native-management-wire','native-accounts','native-quota-wire','native-unlock-rpc','contracts','project-policy','network-errors','native-guard','guard-network']){
+ for(const name of ['native-sessions','native-admission','native-settings','balancer','account-policy','weekly-budget','progressive-cap','native-probe-wire','native-management-wire','native-accounts','native-quota-wire','native-unlock-rpc','contracts','project-policy','network-errors','native-guard','guard-network','linked-signal']){
   const localSource=join(root,'../account-pool-balanced/src');
-  const directory=['native-unlock-rpc','native-quota-wire'].includes(name)
+  const directory=['native-unlock-rpc','native-quota-wire','linked-signal'].includes(name)
     ? localSource : process.env.OXI_TEST_POOL_SOURCE??localSource;
   const source=await readFile(join(directory,name+'.ts'),'utf8');
   await writeFile(join(temp,name+'.js'),ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText);
