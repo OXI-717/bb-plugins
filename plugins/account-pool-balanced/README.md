@@ -6,7 +6,7 @@ Route BB agent sessions across multiple provider accounts with quota-aware balan
 
 - **Multi-provider routing:** Supports Claude, Codex, Antigravity, Cursor, Devin Local CLI, Kimi, Z.AI, NeuralDeep, OpenCode Go, and Grok. Bring your own provider accounts, subscriptions, or API keys.
 - **Quota tracking & smart failover:** Displays usage, reset timestamps, and saved usage-limit resets per account card where the provider reports them. Automatically switches to reserve accounts when caps or weekly/window limits are reached, or drains one account until exhaustion on demand.
-- **Antigravity on equal terms:** Google accounts get the same quota scales, reserve role, spending limit and priorities. Sign-in stays with the official client on your machine, and a chat keeps its account and history. When that account is off or out of quota, the chat can go on elsewhere without the agent's memory of it, by hand or [by itself](docs/native-agy.md#when-pooler-moves-a-chat-itself).
+- **Antigravity on equal terms:** Google accounts get the same quota scales, reserve role, spending limit and priorities. Sign-in stays with the official client on your machine, and a chat keeps its account and history. When that account is off or out of quota, the chat can go on elsewhere without the agent's memory of it, by hand or [by itself](docs/native-agy.md#moves-that-pooler-makes-itself).
 - **Project-scoped policies & external clients:** Assign primary/reserve roles and restrictions per project, isolate client tokens to chosen accounts, and connect compatible external Claude Code or Codex clients through the local pool proxy.
 - **VPN & maintenance aware:** Integrates optionally with OXI VPN Guard for fail-closed VPN admission checks and with OXI Pool Maintenance to queue turns during maintenance.
 
@@ -448,8 +448,9 @@ Whether an account can start a session follows from its last measurement and its
 limits, the same as for Claude and Codex: a cap set with `bb pool account cap <account-id> <early> <late>`, a weekly
 rule, personal limits and a schedule. At a limit only
 priority threads start; an exhausted window is closed for everyone. A new chat then goes
-to another permitted account, and a chat that has begun waits for its own one until the owner
-moves it. A reserve account is used when the primary ones cannot work and shortly before its weekly reset, within
+to another permitted account. A chat that has begun has its history on its own account: with `pinnedFailover` on
+Pooler moves it with its next message, and the agent starts there without its memory; with `pinnedFailover` off it waits until
+the owner moves it. A reserve account is used when the primary ones cannot work and shortly before its weekly reset, within
 the common reserve cap of 15% to 98%. A cap of `0 0` closes it to ordinary chats. See
 [Quota and the choice of an account](docs/native-agy.md#quota-and-the-choice-of-an-account).
 

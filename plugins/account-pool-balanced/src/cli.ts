@@ -440,17 +440,24 @@ function formatJournal(entries: readonly AdminJournalEntry[]): string {
         entry.provider ?? "-",
         entry.targetId ?? "-",
         entry.threadId ? `${entry.origin} (${entry.threadId})` : entry.origin,
-        entry.reasonCode ?? "-",
+        entry.reasonCode ?? (entry.after?.moveReason ? `${entry.after.moveReason}: ${entry.before?.selectedAccountId ?? "?"} -> ${entry.after.selectedAccountId ?? "?"}` : "-"),
       ].join("\t"),
     ),
   ].join("\n") + "\n";
 }
 
 const CHAT_STATE = { running: "answering", failed: "last turn failed", idle: "idle" } as const;
+const CHAT_STAYS = { "no-target": "no other account can take it now", launcher: "an old process of the chat is still open",
+  unconfirmed: "the stop of its process is not confirmed yet", cooldown: "it was moved a short time ago" } as const;
+/** Goes on by itself with its next message. */
+const moves = (chat: NativeAccountChat) => chat.autoMove?.to !== undefined;
 function waitingChatsText(chats: NativeAccountChat[]): string {
-  if (!chats.length) return "No chats wait for a closed account.\n";
-  return `Chats waiting for a closed account: ${chats.length}. They go on when the account is enabled, or after you move them on the Account Pooler page.\n` +
-    chats.map(chat => `  ${chat.id}  ${chat.title ?? "Untitled"} · ${CHAT_STATE[chat.state]}${chat.queued ? ` · queued messages: ${chat.queued}` : ""}\n`).join("");
+  const list = (rows: NativeAccountChat[]) => rows.map(chat => `  ${chat.id}  ${chat.title ?? "Untitled"} · ${CHAT_STATE[chat.state]}${chat.queued ? ` · queued messages: ${chat.queued}` : ""}` +
+    `${chat.autoMove?.to ? ` · to ${chat.autoMove.to.label ?? chat.autoMove.to.accountId}` : chat.autoMove?.blocked ? ` · ${CHAT_STAYS[chat.autoMove.blocked]}` : ""}\n`).join("");
+  const moving = chats.filter(moves), waiting = chats.filter(chat => !moves(chat));
+  return (moving.length ? `Chats that move to another account with their next message: ${moving.length}. The agent does not remember the conversation there.\n${list(moving)}` : "") +
+    (waiting.length ? `Chats waiting for a closed account: ${waiting.length}. They go on when the account is enabled, or after you move them on the Account Pooler page.\n${list(waiting)}`
+      : moving.length ? "" : "No chats wait for a closed account.\n");
 }
 
 export function registerPoolCli(
@@ -1032,7 +1039,7 @@ export function registerPoolCli(
           const id = raw === undefined ? undefined : accountIdInputSchema.parse({ id: raw }).id;
           if (id !== undefined && !nativeSessions?.hasAccount(id) && !(await operations.list()).some(account => account.id === id)) throw new Error(`Account ${id} does not exist.`);
           const chats = await waitingChats(id);
-          return { exitCode: 0, stdout: json ? JSON.stringify({ waiting: chats.length, chats }, null, 2) + "\n" : waitingChatsText(chats) };
+          return { exitCode: 0, stdout: json ? JSON.stringify({ waiting: chats.filter(chat => !moves(chat)).length, chats }, null, 2) + "\n" : waitingChatsText(chats) };
         }
         if (
           argv[0] === "account" &&

@@ -38,8 +38,12 @@ export function registerNativeThreadRelease(bb:BbPluginApi){
   for(const name of ['thread.idle','thread.failed'] as const)bb.events.on(name,({thread})=>settle(thread.id));
   bb.events.on('thread.deleted',({thread})=>{due.delete(thread.id);});
   return {
+    /** The same, but nobody waits: the chat is stopped before its next message. */
+    note:(threadId:string)=>{due.add(threadId);},
     /** The next launch of this chat needs another account. */
     request:(threadId:string)=>{due.add(threadId);return settled(threadId);},
+    /** Ends the process of an idle chat now. False when an answer runs or the stop was refused. */
+    unload:async(threadId:string)=>{due.add(threadId);await settled(threadId);return !due.has(threadId);},
     /** Before a message starts a turn: the only moment when no answer can begin in between. */
     settled,
   };

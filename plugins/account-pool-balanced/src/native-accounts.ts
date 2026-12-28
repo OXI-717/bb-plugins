@@ -112,7 +112,7 @@ export const nativeAutoMoveSchema = z.object({
   /** Not before this moment: a short switch-off must not cost the chat its memory. Only with `to`. */
   at: z.number().int().nonnegative().optional(),
   /** Why it stays and waits instead. `no-target`: no other account can take it now. `cooldown`: it was moved a short time ago.
-   * The other two are those of `blocked` in the list of accounts. */
+   * `launcher`: its process is still open after BB has stopped the chat. `unconfirmed` as in the list of accounts. */
   blocked: z.enum(['no-target', 'launcher', 'unconfirmed', 'cooldown']).optional(),
   /** When that changes by the clock; null if no time is known. Only with `no-target` and `cooldown`. */
   until: z.number().int().positive().nullable().optional(),
@@ -193,7 +193,7 @@ export const nativeThreadChoicesSchema = z.object({
 }).strict();
 export type NativeThreadChoices = z.infer<typeof nativeThreadChoicesSchema>;
 export type NativeMoveBlock = NonNullable<NativeThreadChoices['accounts'][number]['blocked']>;
-/** Only the owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
+/** The owner moves a begun chat. The agent then starts without its history, hence the explicit field. */
 export const nativeMoveThreadInputSchema = z.object({
   threadId: z.string().min(1).max(256),
   accountId: nativeAccountIdSchema,

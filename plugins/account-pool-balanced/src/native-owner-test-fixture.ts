@@ -51,12 +51,16 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
   const registrations:Record<string,(input:unknown,context?:unknown)=>unknown>={};
   type Schema={parse(value:unknown):unknown};
   const contracts:Record<string,{input:Schema;output:Schema}>={};
-  const register=host.bb.rpc.register.bind(host.bb.rpc);
-  host.bb.rpc.register=((contract:typeof contracts,handlers:typeof registrations,options?:unknown)=>{
-    Object.assign(registrations,handlers);
-    Object.assign(contracts,contract);
-    return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
-  }) as typeof host.bb.rpc.register;
+  /** The plugin as BB starts it, also after a reload: `call` then reaches the new one. */
+  const plugin=(bb:typeof host.bb)=>{
+    const register=bb.rpc.register.bind(bb.rpc);
+    bb.rpc.register=((contract:typeof contracts,handlers:typeof registrations,options?:unknown)=>{
+      Object.assign(registrations,handlers);
+      Object.assign(contracts,contract);
+      return (register as (...args:unknown[])=>unknown)(contract,handlers,options);
+    }) as typeof bb.rpc.register;
+    return createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(bb);
+  };
   if(stored.slots!==undefined)await host.bb.storage.kv.set('native-agy-slots-v1',stored.slots as never);
   if(stored.state!==undefined)await host.bb.storage.kv.set('native-agy-sessions-v1',stored.state as never);
   if(stored.exits!==undefined)await host.bb.storage.kv.set('native-egress-v1',stored.exits as never);
@@ -65,7 +69,9 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     host.bb.storage.migrate(db,QUOTA_MIGRATIONS);
     db.prepare('INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify(stored.quota));
   }
-  await createAccountPoolPlugin({fetch:async()=>{throw Error('Unexpected upstream request');},now:()=>clock})(host.bb);
+  await plugin(host.bb);
+  /** The host after the last reload. */
+  let live:Pick<typeof host,'harness'>=host;
   const runCli=host.harness.behavior.runCli;
   for(const executor of executors){
     const configured=await runCli(['native','configure',JSON.stringify(executor)]);
@@ -82,20 +88,22 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     return JSON.parse(JSON.stringify(contract.output.parse(result))) as unknown;
   };
   return {
-    host,registrations,call,runCli,
+    host,registrations,call,runCli,plugin,now:()=>clock,reloaded:(next:typeof live)=>{live=next;},
     /** Calls as the settings page does: a BB client, JSON in and out. */
     client:(method:string,input:unknown)=>call(method,input,CLIENT),
     advance:(ms:number)=>{clock+=ms;},
     logs:()=>host.harness.inspection.logEntries,
     /** Admits one thread task the way the official launcher does. */
     async admit(scope={hostId:'host-one',projectId:'project-one',threadId:'thread-one'},executorId=EXECUTOR.id){
-      const env=await host.harness.behavior.resolveProviderEnv('acp-agy',scope);
+      const {behavior}=live.harness,env=await behavior.resolveProviderEnv('acp-agy',scope);
       const token=env.find(entry=>entry.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
-      const send=async(body:object)=>host.harness.behavior.fetchHttp('POST','/native/agy',{
-        headers:{'x-bb-account-pool-token':token},body:JSON.stringify(body)});
+      const send=async(body:object,headers:object={})=>behavior.fetchHttp('POST','/native/agy',{
+        headers:{'x-bb-account-pool-token':token,...headers},body:JSON.stringify(body)});
       const response=await send({action:'acquire',executorId,sessionId:randomUUID()});
       const lease=await response.json() as {leaseId:string;state:string};
-      return {token,leaseId:lease.leaseId,state:lease.state,poll:()=>send({action:'poll',leaseId:lease.leaseId})};
+      return {token,leaseId:lease.leaseId,state:lease.state,poll:(headers?:object)=>send({action:'poll',leaseId:lease.leaseId},headers),
+        /** The process has ended. */
+        end:()=>send({action:'release',leaseId:lease.leaseId,stopped:true})};
     },
     async dispose(){
       await host.harness.lifecycle.dispose();
