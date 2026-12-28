@@ -104,7 +104,7 @@ export function NativeThreadMove({ threadId, phase, autoMove, choices: { current
         {error && <p role="alert" className="text-destructive-text">{moveErrorText(error.cause, tm)}</p>}
         {!closed && <p className="font-medium text-warning-text">{tm.notYet}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" disabled={pending} onClick={() => void confirm(target.accountId)}>
+          <Button size="sm" variant={autoMove?.to ? "outline" : undefined} className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" disabled={pending} onClick={() => void confirm(target.accountId)}>
             {pending ? tm.moving : closed ? tm.moveTo(nameOf(target)) : tm.moveButton}</Button>
           {!closed && <Button size="sm" variant="outline" className="h-auto min-h-9" disabled={pending} onClick={() => { setTargetId(null); setError(null); }}>{t.common.cancel}</Button>}
         </div>

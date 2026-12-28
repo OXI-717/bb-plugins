@@ -134,7 +134,7 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
       <Button size="sm" variant="outline" disabled={moving} onClick={() => setAsked(null)}>{t.common.cancel}</Button>
     </div>
   </div>;
-  return <section aria-label={w.sectionAria} className="min-w-0 space-y-3 rounded-md border border-warning/40 p-3 text-sm">
+  return <section aria-label={w.sectionAria} className={cn("min-w-0 space-y-3 rounded-md border p-3 text-sm", waiting > 0 && "border-warning/40")}>
     <StaleNote since={staleSince} />
     {noteLine}
     {waiting > 0 && <p role="status"><strong>{w.count(waiting)}</strong> {w.help}</p>}

@@ -2476,30 +2476,33 @@ function AccountPoolSettings() {
                   {d.capRemove}
                 </Button>
                 <span className="flex-1" />
-                <Button variant="outline" onClick={closeDialog}>
-                  {t.common.cancel}
-                </Button>
-                <Button
-                  disabled={
-                    pending !== null ||
-                    capDraft.early.trim() === "" ||
-                    capDraft.late.trim() === "" ||
-                    !Number.isFinite(Number(capDraft.early)) ||
-                    !Number.isFinite(Number(capDraft.late))
-                  }
-                  onClick={() =>
-                    void run(`cap-${selectedAccount.id}`, async () => {
-                      const change = { accountId: selectedAccount.id, cap: {
-                        early: Number(capDraft.early) / 100,
-                        late: Number(capDraft.late) / 100,
-                      } };
-                      await rpc.call("account.setCap", change);
-                      setDialog(null);
-                    })
-                  }
-                >
-                  {t.common.save}
-                </Button>
+                {/* On a phone the two go to the next line together. */}
+                <span className="flex gap-2">
+                  <Button variant="outline" onClick={closeDialog}>
+                    {t.common.cancel}
+                  </Button>
+                  <Button
+                    disabled={
+                      pending !== null ||
+                      capDraft.early.trim() === "" ||
+                      capDraft.late.trim() === "" ||
+                      !Number.isFinite(Number(capDraft.early)) ||
+                      !Number.isFinite(Number(capDraft.late))
+                    }
+                    onClick={() =>
+                      void run(`cap-${selectedAccount.id}`, async () => {
+                        const change = { accountId: selectedAccount.id, cap: {
+                          early: Number(capDraft.early) / 100,
+                          late: Number(capDraft.late) / 100,
+                        } };
+                        await rpc.call("account.setCap", change);
+                        setDialog(null);
+                      })
+                    }
+                  >
+                    {t.common.save}
+                  </Button>
+                </span>
               </>
             }
           >
@@ -3290,7 +3293,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       className={
         compact
           ? cn("inline-flex size-7 shrink-0 items-center justify-center rounded hover:bg-muted", native?.waits ? "text-warning-text" : "text-muted-foreground")
-          : cn("flex shrink min-w-0 text-xs", native?.waits ? "max-w-80 text-warning-text" : "max-w-60 text-muted-foreground")
+          : cn("flex shrink min-w-0 text-xs", status?.native?.closed || status?.native?.autoMove ? "max-w-64" : "max-w-60", native?.waits ? "text-warning-text" : "text-muted-foreground")
       }
       title={stale ? `${details} ${stale}.` : details}
       aria-label={th.aria(label)}
@@ -3314,7 +3317,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
         </svg>
       ) : <>
         <span className="min-w-0 truncate">{heading}</span>
-        {state && <span className="shrink-0 whitespace-pre"> · {state}</span>}
+        {state && <span className="shrink-0 whitespace-pre"> · {native ? native.short : state}</span>}
       </>}
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
@@ -3332,7 +3335,7 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
             }
             void statusRead.refresh();
           }} />}
-        <p className="text-sm text-muted-foreground">{details}</p>
+        <p className="text-sm text-muted-foreground">{native && status?.native?.autoMove && nativeChoices?.currentAccountId ? native.rest : details}</p>
         <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
         {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label={th.choiceAria} className="min-w-0 space-y-2">

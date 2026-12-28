@@ -171,11 +171,16 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, c
   const rule = historyLost || closed || autoMove ? "" : pinned && !refused ? th.pinnedRule
     : phase === "ended" ? th.endedRule : "";
   const open = account ? th.openSessions(account.used, account.capacity) : "";
-  const view = (state: string, details: string) => ({
+  const rest = `${rule}${open}${historyLost ? ` ${lostText(historyLost, phase === "active", resolved)}` : ""}`;
+  const view = (state: string, details: string, short = state) => ({
     name, state, account,
+    /** The header has 256 px for the name and the state together. */
+    short,
     /** Nothing goes on here until somebody does something. */
     waits: closed !== undefined && !autoMove?.to,
-    details: `${details}${rule}${open}${historyLost ? ` ${lostText(historyLost, phase === "active", resolved)}` : ""}`,
+    details: `${details}${rest}`,
+    /** The same without what the window about the move says itself. */
+    rest: rest.trim(),
     summary: account && buildNativeSummary({
       accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,
       active: account.used, queued: 0, uncertain: 0,
@@ -184,9 +189,10 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, c
   });
   const available = account?.admission ? admissionText(account.admission, undefined, resolved) : account ? th.available : th.unavailableNow;
   // First of all: whatever the quota says, nothing starts here.
-  if (autoMove?.to) return view(`${autoMove.because === "closed" ? th.closedState[closed ?? "off"] : autoMove.because === "quota" ? th.refusedExhaustedState : th.refusedScheduleState}, ${th.autoState}`, autoMoveText(autoMove, resolved));
-  if (closed && autoMove) return view(th.closedWaits(th.closedState[closed]), autoMoveText(autoMove, resolved));
-  if (closed) return view(phase === "active" ? th.closedState[closed] : th.closedWaits(th.closedState[closed]), th.closedDetails[closed]);
+  if (autoMove?.to) return view(`${autoMove.because === "closed" ? th.closedState[closed ?? "off"] : autoMove.because === "quota" ? th.refusedExhaustedState : th.refusedScheduleState}, ${th.autoState}`, autoMoveText(autoMove, resolved), th.autoState);
+  const closedShort = closed === "denied" ? th.deniedShort : undefined;
+  if (closed && autoMove) return view(th.closedWaits(th.closedState[closed]), autoMoveText(autoMove, resolved), closedShort);
+  if (closed) return view(phase === "active" ? th.closedState[closed] : th.closedWaits(th.closedState[closed]), th.closedDetails[closed], phase === "active" ? undefined : closedShort);
   if (historyLost?.pending && historyLost.to) return view(th.movingState, phase === "active" ? th.activeDetails(name, at) : "");
   if (refused) {
     const from = refused.opensAt === null ? "" : th.newSessionFrom(clock(refused.opensAt, Date.now(), resolved.locale));

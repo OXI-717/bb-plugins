@@ -199,5 +199,9 @@ describe("AccountJournal component", () => {
     // Nobody ordered this: the pool moved the chat itself.
     expect(formatJournalSource({ ...SAMPLE_ENTRIES[1]!, origin: "pooler" }, "ru")).toBe("Pooler сам · thr_abc123");
     expect(formatJournalSource({ ...SAMPLE_ENTRIES[1]!, origin: "pooler" }, "en")).toBe("Pooler itself · thr_abc123");
+    const moved = { ...SAMPLE_ENTRIES[1]!, origin: "pooler" as const, outcome: "ok" as const, reasonCode: null, action: "native.move-thread" as const, targetId: null, provider: "agy" as const,
+      before: { selectedAccountId: "acc-1" }, after: { selectedAccountId: "acc-2", moveReason: "closed" as const } };
+    expect(describeJournalEntry(moved, names, "ru")).toMatch(/Work Claude → Reserve Codex; причина: прежний аккаунт выключен или закрыт для чата$/);
+    expect(describeJournalEntry(moved, names, "en")).toMatch(/Work Claude → Reserve Codex; reason: the earlier account is off or closed to the chat$/);
   });
 });

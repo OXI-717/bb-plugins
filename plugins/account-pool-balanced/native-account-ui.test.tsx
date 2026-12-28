@@ -800,6 +800,20 @@ describe("a Google account in the thread header", () => {
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     expect(await ui.findByText(/Тред закреплён за аккаунтом: здесь его история\./)).toBeTruthy();
   });
+  it("says once in the window that the chat moves by itself", async () => {
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thread-one", projectId: "project", isCompactViewport: false }, { rpc: {
+      "thread.account": () => ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase: "ended", since: PREVIEW_NOW, pinned: true, closed: "off",
+        autoMove: { because: "closed", to: { label: "second@example.com" } }, account: { label: "native@example.com", role: "primary", used: 0, capacity: 8 } } }),
+      "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [], native: { currentAccountId: "native", closed: "off", accounts: [
+        { accountId: "second", label: "second@example.com", role: "reserve", admission: { state: "open", opensAt: null } }] } }),
+    } });
+    const button = await ui.findByRole("button", { name: "Подписка треда: native@example.com · аккаунт выключен, чат перейдёт сам" });
+    // The header has no room for the whole state beside the account name.
+    expect(button.textContent).toBe("native@example.com · чат перейдёт сам");
+    fireEvent.click(button);
+    expect((await ui.findAllByText(/чат сам перейдёт на second@example\.com/)).length).toBe(1);
+    expect(ui.getByRole("button", { name: /Перенести на second@example\.com/ })).toBeTruthy();
+  });
 });
 
 describe("moving a begun chat to another account", () => {

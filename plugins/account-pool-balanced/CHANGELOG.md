@@ -28,6 +28,7 @@
 - The question at switching off is shorter and keeps its buttons in one line; on a phone they stand below one another. After **Disable and move** the window says how many chats went where.
 - The confirmation for one waiting chat opens under that chat. After a move the card says how many chats went where.
 - Settings in the card line up: fields have one width, a help text stands right under its checkbox, and buttons of one form stand in one row.
+- The journal of changes fits the screen of a phone.
 
 ## 0.4.180
 

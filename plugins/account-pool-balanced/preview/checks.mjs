@@ -18,7 +18,8 @@ async function threadChecks(page, {name, expect}, check) {
   // The account of this chat is off: the window begins with that and offers the move at once.
   if (name === 'thread-back') {
     await visible(move.getByText('Аккаунт выключен. Чтобы чат продолжил, перенесите его.', {exact: true}));
-    check((await trigger.getAttribute('aria-label')).endsWith('first@example.com · аккаунт выключен, чат ждёт'), 'the header calls a closed account ready');
+    // The open window hides the header from a search by role.
+    check(await page.locator('button[aria-label="Подписка треда: first@example.com · аккаунт выключен, чат ждёт"]').count() === 1, 'the header calls a closed account ready');
     await visible(confirm.getByText(expect));
     await visible(confirm.getByRole('checkbox', {name: 'Повторить сорвавшийся ход', exact: true}));
     const go = confirm.getByRole('button', {name: 'Перенести на second@example.com', exact: true});

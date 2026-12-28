@@ -434,7 +434,7 @@ const ru = {
         denied: 'Аккаунт не работает с проектом или машиной этого чата. Новые сообщения ждут в очереди, пока его не откроют или чат не перенесут.',
       },
       movingState: 'чат переносится',
-      autoState: 'чат перейдёт сам',
+      autoState: 'чат перейдёт сам', deniedShort: 'аккаунт закрыт, чат ждёт',
       autoWill: (to: string) => `Со следующим сообщением чат сам перейдёт на ${to}. Прежнего разговора агент помнить не будет.`,
       autoStays: {
         'no-target': (from: string) => `Перейти чату некуда: другого открытого аккаунта Google для него сейчас нет.${from}`,
@@ -528,7 +528,7 @@ const ru = {
     confirm: (count: number, account: string) => `Чатов к переносу: ${count}. Новый аккаунт: ${account}.`,
     after: 'Идущий ответ сначала закончится на прежнем аккаунте. Сообщения из очереди уйдут на новый сами.',
     confirmOne: (account: string) => `Новый аккаунт: ${account}.`,
-    auto: (count: number) => `Сами перейдут на другой аккаунт со следующим сообщением: ${count}.`,
+    auto: (count: number) => `Сами перейдут на другой аккаунт со следующим сообщением:\u00a0${count}.`,
     goesTo: (account: string) => `сам перейдёт на ${account}`,
     moved: (count: number, account: string) => `Перенесено чатов: ${count}. Новый аккаунт: ${account}. Следующие сообщения пойдут туда.`,
     confirmButton: (count: number) => count === 1 ? 'Перенести чат' : `Перенести чаты (${count})`,
@@ -542,7 +542,7 @@ const ru = {
     moveAria: 'Перенос чатов',
     only: 'Только выключить',
     withChats: 'Выключить и перенести',
-    auto: (count: number, account: string) => `Сами перейдут на ${account} со следующим сообщением: ${count}.`,
+    auto: (count: number, account: string) => `Сами перейдут на ${account} со следующим сообщением:\u00a0${count}.`,
     autoNote: 'Прежнего разговора агент помнить не будет: на новом аккаунте он сначала прочитает ленту и файлы чата. Чаты без новых сообщений никуда не переходят.',
     wait: (count: number) => `Останутся ждать этот аккаунт: ${count}.`,
     done: (count: number, account: string) => `Аккаунт выключен. Перенесено чатов: ${count}. Новый аккаунт: ${account}.`,
@@ -1288,6 +1288,7 @@ const ru = {
     modelModes: {pin: 'закрепить', allow: 'только', deny: 'запретить'},
     modelFallback: 'иначе другой аккаунт',
     strategies: {balanced: 'балансировка', sequential: 'по приоритету'},
+    moveReasons: { closed: 'прежний аккаунт выключен или закрыт для чата', quota: 'у прежнего аккаунта закончился лимит', schedule: 'прежний аккаунт работает по расписанию' },
     releaseModes: {verified: 'после проверки', emergency: 'аварийно', 'attested-stopped': 'остановка подтверждена'},
     limits: {maxConcurrentRequests: 'одновременно', maxRequestsPer5h: 'запросов за 5 ч', maxRequestsPer24h: 'запросов за 24 ч', minAccountRemaining5hPercent: 'остаток 5 ч, %', minAccountRemainingWeeklyPercent: 'остаток недели, %'},
     actions: {
@@ -1942,7 +1943,7 @@ const en: Copy = {
         denied: 'The account does not serve the project or machine of this chat. New messages wait in the queue until it is opened or the chat is moved.',
       },
       movingState: 'the chat is moving',
-      autoState: 'the chat moves by itself',
+      autoState: 'the chat moves by itself', deniedShort: 'account closed, chat waits',
       autoWill: to => `With its next message the chat moves to ${to} by itself. The agent will not remember the earlier conversation.`,
       autoStays: {
         'no-target': from => `The chat has nowhere to go: no other Google account is open to it now.${from}`,
@@ -2796,6 +2797,7 @@ const en: Copy = {
     modelModes: {pin: 'pin', allow: 'only', deny: 'deny'},
     modelFallback: 'otherwise another account',
     strategies: {balanced: 'balancing', sequential: 'by priority'},
+    moveReasons: { closed: 'the earlier account is off or closed to the chat', quota: 'the earlier account ran out of quota', schedule: 'the earlier account runs on a schedule' },
     releaseModes: {verified: 'after a check', emergency: 'emergency', 'attested-stopped': 'stop confirmed'},
     limits: {maxConcurrentRequests: 'at once', maxRequestsPer5h: 'requests per 5 h', maxRequestsPer24h: 'requests per 24 h', minAccountRemaining5hPercent: '5 h left, %', minAccountRemainingWeeklyPercent: 'week left, %'},
     actions: {
