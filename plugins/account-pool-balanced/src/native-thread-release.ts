@@ -5,7 +5,7 @@ const HOLD_MS=7_000;
 
 /** BB names the account of a chat for every message, but its ACP bridge does not always use that. When the
  * process of a chat failed to start, the bridge keeps the launch and repeats it, old account included, until the
- * chat is stopped. So a chat whose account has changed is stopped once. That takes nothing from it: the next
+ * chat is stopped. So a chat whose account has changed is stopped once, and so is one whose key ended in the archive. That takes nothing from it: the next
  * message starts its process as after any pause. A running answer is never touched. */
 export function registerNativeThreadRelease(bb:BbPluginApi){
   const due=new Set<string>(),running=new Map<string,Promise<void>>();
@@ -22,7 +22,7 @@ export function registerNativeThreadRelease(bb:BbPluginApi){
     // It may have read the status before the answer ended, so what is still due then is checked again.
     if(current)return current.then(()=>settle(threadId));
     if(!due.has(threadId))return undefined;
-    const run=stop(threadId).catch(()=>bb.log.warn('Account Pooler could not unload an Antigravity chat after its account changed; it is repeated before the next message.'))
+    const run=stop(threadId).catch(()=>bb.log.warn('Account Pooler could not unload a chat whose next start needs new settings; it is repeated before the next message.'))
       .finally(()=>running.delete(threadId));
     running.set(threadId,run);
     return run;

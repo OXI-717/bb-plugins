@@ -432,6 +432,7 @@ export class AccountPoolHub {
   private stopped = new AbortController();
   private readonly codexHealth = new CodexHealth(()=>this.options.now());
   private readonly inFlightByAccount = new Map<string, number>();
+  private readonly answersByThread = new Map<string, number>();
   private admittedModelRequests = 0;
   private readonly largeRequests = new LargeRequests();
   private readonly activeControllers = new Set<AbortController>();
@@ -1896,7 +1897,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,ownBody:sent!==body,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,threadId,ownBody:sent!==body,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -3106,7 +3107,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;threadId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, lifetimes: readonly AbortSignal[],
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -3155,6 +3156,8 @@ export class AccountPoolHub {
     let requestOver = () => {};
     this.activeControllers.add(controller);
     this.increment(account.id);
+    const { threadId } = admission;
+    if (threadId !== null) this.answersByThread.set(threadId, (this.answersByThread.get(threadId) ?? 0) + 1);
     const releaseClient = admission.client?.lease?.hold();
     let released = false;
     let upstreamStarted = false;
@@ -3172,6 +3175,10 @@ export class AccountPoolHub {
       controller.signal.removeEventListener("abort", abortRelease);
       this.activeControllers.delete(controller);
       this.decrement(account.id);
+      if (threadId !== null) {
+        const open = (this.answersByThread.get(threadId) ?? 1) - 1;
+        if (open > 0) this.answersByThread.set(threadId, open); else this.answersByThread.delete(threadId);
+      }
       releaseClient?.();
       try { settle(outcome); }
       // This response has outlived the plugin version that opened it, and the database is closed.
@@ -3781,6 +3788,11 @@ export class AccountPoolHub {
     const next = Math.max(0, (this.inFlightByAccount.get(accountId) ?? 1) - 1);
     if (next === 0) this.inFlightByAccount.delete(accountId);
     else this.inFlightByAccount.set(accountId, next);
+  }
+
+  /** An answer for this BB thread is on its way. */
+  answersThread(threadId: string): boolean {
+    return this.answersByThread.has(threadId);
   }
 
   inFlightCount(): number {

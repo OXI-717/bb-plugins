@@ -9,6 +9,17 @@
 - After a refusal the next account gets exactly the same bytes, as before.
 - A Codex request is read once on its way through the pool. Before, it was read up to four times.
 
+## 0.4.185
+
+**The pool key of a chat now ends with the chat.** BB gives every chat its own key for the pool. It used to stay valid until the key of the machine was replaced or the machine was removed, so the pool kept thousands of keys of old chats.
+
+- The key goes at once when the chat is archived or deleted. If a turn, an answer, a background agent or an Antigravity process of the chat still runs, it goes right after that, so nothing is cut off.
+- Two limits: background agents keep the key for a day at most, and a background workflow of Claude Code in an archived chat does not keep it, because BB does not report such workflows to Pooler. Its requests are refused until the chat is back from the archive and gets a message.
+- A chat that comes back from the archive gets a new key with its next message. Nothing has to be done.
+- Keys of chats that ended earlier are removed in the background, beginning a minute after the start. BB is asked in small groups in between its other work, and the look is repeated once a day.
+- A key is removed only when BB itself says that its chat is archived or gone. If BB does not answer or its list is empty, all keys stay and Pooler looks again ten minutes later.
+- `bb pool browser` no longer says that the profiles are busy when an unrelated connection happens to use the port that guards them. The guard now stands on a port that the system does not hand out to connections.
+
 ## 0.4.184
 
 **Google AI Ultra in OpenCode is signed in with a button.** Until now this took a terminal on the machine. The section **Google AI Ultra** stands below the Antigravity accounts and is shown only where the `opencode-route` command is installed. Requests of this plan do not go through the pool.
