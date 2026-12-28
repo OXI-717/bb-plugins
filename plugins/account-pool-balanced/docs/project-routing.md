@@ -57,8 +57,8 @@ identity. Revoking the client also revokes its project tokens. Rotating a machin
 10-minute grace period. Removing a machine removes its project tokens.
 
 The token that BB supplies to a chat ends with the chat. Pooler removes it when the
-chat is archived or deleted, or right after the turn, answer or Antigravity process
-that still runs then. A chat that returns from the archive gets a new token with its
+chat is archived or deleted, or right after the turn, answer, background agent or
+Antigravity process that still runs then. A chat that returns from the archive gets a new token with its
 next message. Tokens of chats that ended while the plugin was off are removed in the
 background after the next start. Without a clear answer from BB no token is removed.
 

@@ -16,6 +16,8 @@ const PAUSE_MS = 250;
 /** Every removal writes up to 16 files, so the long look collects this many first. */
 const REMOVE_AT_ONCE = 200;
 const ANSWER_MS = 5_000;
+/** Background agents of an archived chat get this long. A count that never ends must not keep the key. */
+const BACKGROUND_MS = 24 * 60 * 60_000;
 
 const missing = z.object({ status: z.literal(404), code: z.literal("thread_not_found") });
 
@@ -62,6 +64,8 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
       if (thread.archivedAt === null) return "live";
       if (typeof thread.archivedAt !== "number") return "unknown";
       if (thread.status !== "idle" && thread.status !== "error") return "wait";
+      // Agents that a finished turn left in the background still ask with this key.
+      if (thread.activeBackgroundAgentCount > 0 && Date.now() - thread.archivedAt < BACKGROUND_MS) return "wait";
     } catch (error) {
       // BB gives this answer for a deleted chat and for one it does not know.
       if (!missing.safeParse(error).success) return "unknown";

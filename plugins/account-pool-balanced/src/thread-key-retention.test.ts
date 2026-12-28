@@ -10,7 +10,7 @@ import { vpnProof } from './vpn-test-fixture.js';
 
 const HOST = 'host-one', PROJECT = 'project-one';
 /** A chat as BB knows it; null stands for one that BB answers 404 for. */
-type Chat = { status?: 'idle' | 'active' | 'error'; archivedAt?: number | null } | null;
+type Chat = { status?: 'idle' | 'active' | 'error'; archivedAt?: number | null; activeBackgroundAgentCount?: number } | null;
 const refusal = (status: number, code: string) => Object.assign(new Error('fixture'), { status, code });
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -254,6 +254,18 @@ describe('on its own', () => {
     await pass(16_000);
     expect(await f.working()).toEqual(['chat-1']);
     await service.stop();
+  });
+
+  it('keeps the key while agents of the chat work in the background, for a day at most', async () => {
+    const f = await keys(2);
+    f.chats.set('chat-0', { archivedAt: Date.now(), activeBackgroundAgentCount: 1 });
+    f.chats.set('chat-1', { archivedAt: Date.now() - 25 * 3_600_000, activeBackgroundAgentCount: 1 });
+    await f.event('archived', 'chat-0');
+    await f.event('archived', 'chat-1');
+    expect(await f.working()).toEqual(['chat-0']);
+    f.chats.set('chat-0', { archivedAt: Date.now(), activeBackgroundAgentCount: 0 });
+    await f.event('idle', 'chat-0');
+    expect(await f.working()).toEqual([]);
   });
 
   it('keeps the key when the archiving is undone before the turn has ended', async () => {
