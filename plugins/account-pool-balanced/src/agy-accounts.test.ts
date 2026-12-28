@@ -27,7 +27,7 @@ async function setup(more: Parameters<typeof agyMachinesFixture>[0] = {}) {
 
 it('connects a new account on two machines and switches each on after its own first good check', async () => {
   const f = await setup();
-  expect((await f.status()).exits).toEqual(['one', 'three', 'two'].map(name => ({id: `exit-${name}`, label: `Exit ${name}`, free: true, hostIds: BOTH})));
+  expect((await f.status()).exits).toEqual(['one', 'three', 'two'].map(name => ({id: `exit-${name}`, label: `Exit ${name}`, free: true, holder: null, hostIds: BOTH})));
   const accountId = await f.made();
   expect(accountId).toMatch(/^native-account-[0-9a-f]{8}$/);
   expect(f.pool[accountId]).toEqual({hostIds: BOTH, label: 'Antigravity · Exit one', email: null, enabled: []});

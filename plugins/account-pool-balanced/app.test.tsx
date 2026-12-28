@@ -1316,6 +1316,33 @@ describe("Account Pool settings", () => {
     });
   });
 
+  it("says in the window why an account was not removed, and forgets it with the window", async () => {
+    const slot = render([account()], { "account.remove": () => { throw Error("Disable the account before removing it"); } });
+    const ask = async () => {
+      fireEvent.pointerDown(await slot.findByRole("button", { name: "Действия: person@example.com" }));
+      fireEvent.click(await slot.findByText("Удалить"));
+      return within(await slot.findByRole("dialog"));
+    };
+    const dialog = await ask();
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(dialog.getByText(/^Файл секрета аккаунта будет удалён/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Удалить" }));
+    expect((await dialog.findByRole("alert")).textContent).toContain("Disable the account before removing it");
+    fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
+    await waitFor(() => expect(slot.queryByRole("dialog")).toBeNull());
+    expect((await ask()).queryByRole("alert")).toBeNull();
+  });
+
+  it("says in the window why a key was not taken", async () => {
+    const slot = render([], { "account.add": () => { throw Error("The key was refused"); } });
+    fireEvent.pointerDown((await slot.findAllByRole("button", { name: "Добавить аккаунт" }))[0]!);
+    fireEvent.click(await slot.findByText(/API-ключ/));
+    const dialog = within(await slot.findByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText(/Anthropic/), { target: { value: "synthetic" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Добавить ключ" }));
+    expect((await dialog.findByRole("alert")).textContent).toContain("The key was refused");
+  });
+
   it("opens the correct provider sign-in flow from each Add account menu", async () => {
     const slot = render([], {
       "login.start": () => ({
@@ -1349,7 +1376,7 @@ describe("Account Pool settings", () => {
   });
 
   it("opens the connection of Antigravity at once, with nothing to paste or import",async()=>{
-    const slot=render([],{'agyAccounts.status':()=>({machines:[{hostId:'host-one',name:'Laptop',state:'ready',client:'ok'}],exits:[{id:'exit-one',label:'Exit one',free:true,hostIds:['host-one']}],accounts:[]})});
+    const slot=render([],{'agyAccounts.status':()=>({machines:[{hostId:'host-one',name:'Laptop',state:'ready',client:'ok'}],exits:[{id:'exit-one',label:'Exit one',free:true,holder:null,hostIds:['host-one']}],accounts:[]})});
     await slot.findByRole('switch',{name:'Направлять треды Antigravity'});
     fireEvent.click(await providerSection('agy').findByRole('button',{name:'Добавить аккаунт'}));
     const dialog=within(await slot.findByRole('dialog',{name:'Новый аккаунт Antigravity'}));

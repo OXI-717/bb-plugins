@@ -81,6 +81,8 @@ export const agyStatusSchema = z.object({
   exits: z.array(z.object({id: exitId, label: z.string().max(80),
     /** No account has it, on any machine. */
     free: z.boolean(),
+    /** The account of this pool that has it. Null: free, or held by an account that is not in the pool. */
+    holder: place.shape.accountId.nullable(),
     hostIds: z.array(hostId).max(256)}).strict()).max(64),
   accounts: z.array(z.object({
     accountId: place.shape.accountId,

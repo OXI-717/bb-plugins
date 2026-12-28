@@ -38,6 +38,14 @@ export function agyNextStep({ state, check, conflict, accepted }: Machine): Acti
   if (conflict !== null || state !== "signed-in") return "login";
   return wrong || (check === null && !accepted) ? "check" : null;
 }
+/** `quiet`: a machine does not answer now, a sleeping laptop for example. Nobody has to do anything. */
+export type AgyConnectionState = "good" | "attention" | "quiet";
+export function agyConnectionState(account: AgyAccountView, status: AgyStatus): AgyConnectionState {
+  const hosts = account.machines.map(machine => status.machines.find(({ hostId }) => hostId === machine.hostId));
+  if (account.machines.some(machine => agyNextStep(machine) !== null) ||
+    hosts.some(host => host?.state === "missing" || host?.client === "client-unsigned" || host?.client === "client-missing")) return "attention";
+  return hosts.some(host => host === undefined || host.state === "silent") ? "quiet" : "good";
+}
 const place = (accountId: string, { hostId }: Machine): AgyPlace => ({ accountId, hostId });
 
 /** What the machine says about the account, point by point. */
@@ -64,12 +72,14 @@ function MachineFacts({ machine, status, time }: { machine: Machine; status: Agy
   </div>;
 }
 
+/** Why the last action on a machine did not work. */
+type Refused = Readonly<Record<string, AgyRefusal | "unreachable">>;
 /** Runs the actions that need no person, one at a time. */
-function useActions({ accountId, exitId, rpc, refresh }: Pick<Shared, "rpc" | "refresh"> & { accountId: string; exitId: string | null }) {
+function useActions({ accountId, exitId, rpc, refresh, refused = {} }: Pick<Shared, "rpc" | "refresh"> & { accountId: string; exitId: string | null; refused?: Refused }) {
   const [busy, setBusy] = useState<{ hostId: string; action: Action } | null>(null);
-  const [failed, setFailed] = useState<{ hostId: string; code: AgyRefusal | "unreachable" } | null>(null);
+  const [failed, setFailed] = useState(refused);
   const run = async (hostId: string, action: Exclude<Action, "login">) => {
-    setBusy({ hostId, action }); setFailed(null);
+    setBusy({ hostId, action }); setFailed(({ [hostId]: _, ...others }) => others);
     const code = await (async () => {
       if (action === "create") {
         if (exitId === null) return "unknown-exit";
@@ -80,7 +90,7 @@ function useActions({ accountId, exitId, rpc, refresh }: Pick<Shared, "rpc" | "r
       const answer = await rpc[action === "repair" ? "repair" : "check"]({ accountId, hostId });
       return answer.state === "refused" ? answer.code : null;
     })().catch(() => "unreachable" as const);
-    if (code !== null) setFailed({ hostId, code });
+    if (code !== null) setFailed(others => ({ ...others, [hostId]: code }));
     await refresh();
     setBusy(null);
   };
@@ -88,7 +98,7 @@ function useActions({ accountId, exitId, rpc, refresh }: Pick<Shared, "rpc" | "r
 }
 
 /** The part of an account card: every machine with its sign-in, network, models and hooks. */
-export function AgyMachines({ account, signIn, ...shared }: Shared & { account: AgyAccountView; signIn: () => void }) {
+export function AgyMachines({ account, signIn, ...shared }: Shared & { account: AgyAccountView; signIn: (hostId: string) => void }) {
   const t = useCopy().agyConnection;
   const { busy, failed, run } = useActions({ ...shared, accountId: account.accountId, exitId: account.exit?.id ?? null });
   return <div className="space-y-4 pb-3">
@@ -98,9 +108,9 @@ export function AgyMachines({ account, signIn, ...shared }: Shared & { account: 
       return <section key={machine.hostId} aria-label={nameOf(shared.status, machine.hostId)} className="space-y-2">
         <h4 className="text-sm font-medium [overflow-wrap:anywhere]">{nameOf(shared.status, machine.hostId)}</h4>
         <MachineFacts machine={machine} status={shared.status} time={shared.time} />
-        {failed?.hostId === machine.hostId && <p role="alert" className="text-xs text-destructive-text">{t.refusals[failed.code]}</p>}
+        <Refusal code={failed[machine.hostId]} />
         {machine.state !== null && <div className="flex flex-wrap gap-2">
-          {step !== null && step !== "check" && !waitsForInstaller(failed, machine.hostId) && <Button size="sm" disabled={busy !== null} onClick={() => step === "login" ? signIn() : void run(machine.hostId, step)}>
+          {step !== null && step !== "check" && failed[machine.hostId] !== INSTALLER && <Button size="sm" disabled={busy !== null} onClick={() => step === "login" ? signIn(machine.hostId) : void run(machine.hostId, step)}>
             {working !== null && working !== "check" ? t.working[working] : t.actions[step === "login" && machine.accepted ? "loginAgain" : step]}</Button>}
           {machine.state !== "absent" && <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(machine.hostId, "check")}>
             {working === "check" ? t.working.check : t.actions.check}</Button>}
@@ -110,34 +120,42 @@ export function AgyMachines({ account, signIn, ...shared }: Shared & { account: 
   </div>;
 }
 /** Opens by itself when something needs the owner. It never closes by itself: what a repair did is read right here. */
-export function AgyMachinesBlock({ attention, content }: { attention: boolean; content: ReactNode }) {
+export function AgyMachinesBlock({ state, content }: { state: AgyConnectionState; content: ReactNode }) {
   const t = useCopy().agyConnection;
+  const attention = state === "attention";
   const [open, setOpen] = useState(attention);
   useEffect(() => { if (attention) setOpen(true); }, [attention]);
   return <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t.section} <span>{t[attention ? "attention" : "good"]}</span></summary>
+    <summary>{t.section} <span>{t[state]}</span></summary>
     {content}
   </details>;
 }
-export const agyAttention = (account: AgyAccountView) => account.machines.some(machine => agyNextStep(machine) !== null);
 /** Another click on the same button would not help: somebody else repairs this. */
-const waitsForInstaller = (failed: { hostId: string; code: string } | null, hostId: string) => failed?.hostId === hostId && failed.code === "repair-by-installer";
+const INSTALLER = "repair-by-installer";
+function Refusal({ code }: { code: Refused[string] | undefined }) {
+  const t = useCopy().agyConnection;
+  return code === undefined ? null : <p role="alert" className="text-xs text-destructive-text">{t.refusals[code]}</p>;
+}
 const nameOf = (status: AgyStatus, hostId: string) => status.machines.find(machine => machine.hostId === hostId)?.name ?? hostId;
 
 type DialogProps = Shared & {
   /** Null: a new account. */
   accountId: string | null;
+  /** Begins with the sign-in on this machine: it was asked for in the card. */
+  signIn?: string | null;
   nameAccount: (accountId: string) => string;
   /** The link with its buttons, as in the other sign-ins. */
   link: (url: string) => ReactNode;
   close: () => void;
 };
 /** Connects an account from the first choice to the last check. Opened again, it goes on where it stopped. Stands in the dialog of the page. */
-export function AgyConnectDialog({ accountId, close, ...props }: DialogProps) {
+export function AgyConnectDialog({ accountId, signIn = null, close, ...props }: DialogProps) {
   const [connected, setConnected] = useState(accountId);
+  const [refused, setRefused] = useState<Refused>({});
   const account = props.status.accounts.find(item => item.accountId === connected);
-  if (connected === null) return <Choice {...props} connected={setConnected} close={close} />;
-  return account ? <Steps {...props} account={account} close={close} /> : <Gone close={close} />;
+  if (connected === null) return <Choice {...props} close={close}
+    connected={(made, failed = {}) => { setRefused(failed); setConnected(made); }} />;
+  return account ? <Steps {...props} account={account} refused={refused} signIn={signIn} close={close} /> : <Gone close={close} />;
 }
 
 function Gone({ close }: { close: () => void }) {
@@ -145,7 +163,7 @@ function Gone({ close }: { close: () => void }) {
   return <DialogFrame title={t.title} footer={<Button onClick={close}>{t.done}</Button>}><p role="alert" className="text-sm">{t.gone}</p></DialogFrame>;
 }
 
-function Choice({ status, rpc, refresh, nameAccount, connected, close }: Omit<DialogProps, "accountId"> & { connected: (accountId: string) => void }) {
+function Choice({ status, rpc, refresh, nameAccount, connected, close }: Omit<DialogProps, "accountId" | "signIn"> & { connected: (accountId: string, failed?: Refused) => void }) {
   const t = useCopy().agyConnection, common = useCopy().common;
   const ready = status.machines.filter(({ state }) => state === "ready").map(({ hostId }) => hostId);
   const [off, setOff] = useState<readonly string[]>([]);
@@ -167,7 +185,7 @@ function Choice({ status, rpc, refresh, nameAccount, connected, close }: Omit<Di
     }
     await refresh();
     setBusy(false);
-    if (answer?.state === "saved") return connected(answer.accountId);
+    if (answer?.state === "saved") return connected(answer.accountId, Object.fromEntries(answer.failed.map(({ hostId, code }) => [hostId, code])));
     setError(answer?.code ?? "unreachable");
   };
   return <DialogFrame title={t.title} className="sm:max-w-xl" footer={<>
@@ -199,23 +217,29 @@ function Choice({ status, rpc, refresh, nameAccount, connected, close }: Omit<Di
             {exits.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </select>}
         </label>
-        {exits.length > 0 ? <p className="text-xs text-muted-foreground">{t.exitHelp}</p> : <p role="alert" className="text-destructive-text">{t.noExit}</p>}
+        {exits.length > 0 ? <p className="text-xs text-muted-foreground">{t.exitHelp}</p> : <>
+          <p role="alert" className="text-destructive-text">{t.noExit}</p>
+          {status.exits.length > 0 && <ul className="space-y-1 text-xs [overflow-wrap:anywhere]">
+            {status.exits.map(({ id, label, free, holder }) => <li key={id}>{label}: {free ? t.exitNotEverywhere : holder === null ? t.exitOutside : nameAccount(holder)}</li>)}
+          </ul>}
+          <p className="text-xs text-muted-foreground">{t.moreExits}</p>
+        </>}
       </div>}
       {error !== null && <p role="alert" className="text-destructive-text">{t.connectErrors[error]}</p>}
     </div>
   </DialogFrame>;
 }
 
-function Steps({ account, status, rpc, refresh, time, nameAccount, link, close }: Omit<DialogProps, "accountId"> & { account: AgyAccountView }) {
+function Steps({ account, status, rpc, refresh, time, nameAccount, link, refused, signIn, close }: Omit<DialogProps, "accountId"> & { account: AgyAccountView; refused: Refused }) {
   const t = useCopy().agyConnection;
   const { accountId } = account;
-  const { busy, failed, run } = useActions({ accountId, exitId: account.exit?.id ?? null, rpc, refresh });
-  const [signing, setSigning] = useState<string | null>(null);
+  const { busy, failed, run } = useActions({ accountId, exitId: account.exit?.id ?? null, rpc, refresh, refused });
+  const [signing, setSigning] = useState(signIn ?? null);
   /** Machines that the account can still get, over the same exit. */
   const more = account.exit === null || account.machines.some(({ state }) => state === "legacy") ? []
     : status.machines.filter(machine => machine.state === "ready" && !account.machines.some(({ hostId }) => hostId === machine.hostId) &&
       status.exits.some(exit => exit.id === account.exit!.id && exit.hostIds.includes(machine.hostId)));
-  const current = account.machines.find(machine => agyNextStep(machine) !== null && !waitsForInstaller(failed, machine.hostId));
+  const current = account.machines.find(machine => agyNextStep(machine) !== null && failed[machine.hostId] !== INSTALLER);
   const finished = account.machines.length > 0 && account.machines.every(machine => machine.accepted && agyNextStep(machine) === null && machine.state !== null);
   const signedIn = async (hostId: string) => { await run(hostId, "check"); setSigning(null); };
   return <DialogFrame title={t.accountTitle(nameAccount(accountId))} className="sm:max-w-xl"
@@ -232,8 +256,8 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, close }
             {signing === hostId ? <SignIn key={hostId} rpc={rpc} place={place(accountId, machine)} name={nameOf(status, hostId)} link={link}
               signedIn={() => signedIn(hostId)} close={() => setSigning(null)} /> : <>
               <MachineFacts machine={machine} status={status} time={time} />
-              {failed?.hostId === hostId && <p role="alert" className="text-xs text-destructive-text">{t.refusals[failed.code]}</p>}
-              {waitsForInstaller(failed, hostId) ? <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => void run(hostId, "check")}>{t.actions.check}</Button>
+              <Refusal code={failed[hostId]} />
+              {failed[hostId] === INSTALLER ? <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => void run(hostId, "check")}>{t.actions.check}</Button>
                 : step !== null && machine !== current ? <p className="text-xs text-muted-foreground">{t.waits}</p>
                 : step !== null ? <Button size="sm" disabled={busy !== null || signing !== null} onClick={() => step === "login" ? setSigning(hostId) : void run(hostId, step)}>
                   {working !== null ? t.working[working] : t.actions[step === "login" && machine.accepted ? "loginAgain" : step]}</Button>
@@ -244,7 +268,7 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, close }
       </ol>
       {finished && more.map(({ hostId, name }) => <Button key={hostId} size="sm" variant="outline" disabled={busy !== null || signing !== null}
         onClick={() => void run(hostId, "create")}>{busy?.hostId === hostId ? t.working.create : t.addMachine(name)}</Button>)}
-      {failed !== null && !account.machines.some(({ hostId }) => hostId === failed.hostId) && <p role="alert" className="text-destructive-text">{t.refusals[failed.code]}</p>}
+      {more.map(({ hostId }) => <Refusal key={hostId} code={failed[hostId]} />)}
     </div>
   </DialogFrame>;
 }

@@ -12,7 +12,8 @@ Everything else about these accounts (quotas, sessions, queues, moves of a chat)
 1. **Machines.** Every machine of BB is listed. One without the command for these accounts says so and cannot be chosen;
    the page offers nothing to do by hand there.
 2. **Network exit.** One for the account, the same on every machine. Only exits that are free on all chosen
-   machines are offered.
+   machines are offered. If there is none, the page says which account has each exit; a new one is added by the administrator
+   of the servers.
 3. **Sign-in on each machine, one after another.** The page gives the Google link and takes the code, or the address of the
    page that opens afterwards, whichever the client asks for. Google always asks which account to use.
 4. **Check.** Sign-in, network, models and hooks. The first check with all four in order switches the account on
@@ -35,7 +36,8 @@ account appears. A second machine can be added later over the same exit.
 ## The card
 
 **Connection by machine** shows the four points for each machine and at most one button besides **Check**: **Sign in**,
-**Sign in again** or **Repair**. It is open while something needs the owner.
+**Sign in again** or **Repair**. It is open while something needs the owner, a missing command or client included. A machine
+that only does not answer is no fault: a laptop may be asleep.
 
 | State | Meaning |
 |---|---|

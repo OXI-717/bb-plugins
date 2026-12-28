@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AgyConnectDialog, AgyMachines, AgyMachinesBlock, agyAttention, type AgyConnectionRpc } from "./agy-connection";
+import { AgyConnectDialog, AgyMachines, AgyMachinesBlock, agyConnectionState, type AgyConnectionRpc } from "./agy-connection";
 import type { AgyAccountView, AgyStatus } from "./src/agy-account-wire.js";
 import { agyMachinesFixture } from "./src/agy-machines-fixture.js";
 import { Dialog } from "./ui/components/ui/dialog";
@@ -21,15 +21,15 @@ async function setup(more: Parameters<typeof agyMachinesFixture>[0] = {}) {
     submit: vi.fn(input => agy.loginSubmit(input)), cancel: vi.fn(input => agy.loginCancel(input)),
   } satisfies AgyConnectionRpc;
   const status = () => agy.status(), close = vi.fn(), signIn = vi.fn();
-  function Page({ first, card, accountId }: { first: AgyStatus; card: boolean; accountId: string | null }) {
+  function Page({ first, card, accountId, wanted }: { first: AgyStatus; card: boolean; accountId: string | null; wanted: string | null }) {
     const [read, setRead] = useState(first);
     const shared = { status: read, rpc, refresh: async () => setRead(await status()), time: () => "12:00" };
     return card ? <AgyMachines {...shared} account={read.accounts.find(item => item.accountId === accountId)!} signIn={signIn} />
-      : <Dialog open><AgyConnectDialog {...shared} accountId={accountId} nameAccount={id => f.pool[id]?.label ?? id} close={close} link={url => <a href={url}>Google</a>} /></Dialog>;
+      : <Dialog open><AgyConnectDialog {...shared} accountId={accountId} signIn={wanted} nameAccount={id => f.pool[id]?.label ?? id} close={close} link={url => <a href={url}>Google</a>} /></Dialog>;
   }
-  const show = async (accountId: string | null = null, card = false) => {
+  const show = async (accountId: string | null = null, card = false, wanted: string | null = null) => {
     cleanup();
-    const ui = render(<Page first={await status()} card={card} accountId={accountId} />);
+    const ui = render(<Page first={await status()} card={card} accountId={accountId} wanted={wanted} />);
     return within(ui.baseElement);
   };
   const made = async (hostIds = ["host-one", "host-two"]) => {
@@ -89,6 +89,36 @@ it("goes on with an unfinished account instead of making another one", async () 
   expect(f.rpc.connect).not.toHaveBeenCalled();
 });
 
+it("tells at once at which machine the profile was not made, and why", async () => {
+  const f = await setup();
+  f.machines["host-two"]!.refuse = { agyCreate: "failed" };
+  const screen = await f.show();
+  press(screen, "Продолжить");
+  await screen.findByRole("heading", { name: "Laptop" });
+  const why = "Не получилось. Повторите; если не поможет, посмотрите журнал этой машины.";
+  expect(machine(screen, "Server").getByRole("alert").textContent).toBe(why);
+  expect(machine(screen, "Laptop").queryByRole("alert")).toBeNull();
+  // Work on the other machine does not hide it.
+  press(screen, "Войти");
+  await signIn(screen, "anna");
+  expect(machine(screen, "Server").getByRole("alert").textContent).toBe(why);
+  f.machines["host-two"]!.refuse = {};
+  fireEvent.click(machine(screen, "Server").getByRole("button", { name: "Создать профиль" }));
+  expect(await machine(screen, "Server").findByRole("button", { name: "Войти" })).toBeTruthy();
+  expect(machine(screen, "Server").queryByRole("alert")).toBeNull();
+});
+
+it("begins the sign-in that was asked for in the card", async () => {
+  const f = await setup(), accountId = await f.made();
+  const card = await f.show(accountId, true);
+  fireEvent.click(machine(card, "Server").getByRole("button", { name: "Войти" }));
+  expect(f.signIn).toHaveBeenCalledWith("host-two");
+  const screen = await f.show(accountId, false, "host-two");
+  expect(await machine(screen, "Server").findByLabelText(/^2\./)).toBeTruthy();
+  expect(f.rpc.start).toHaveBeenCalledWith({ accountId, hostId: "host-two" });
+  expect(f.rpc.start).toHaveBeenCalledTimes(1);
+});
+
 it("makes a profile that failed at first with one more click", async () => {
   const f = await setup();
   f.machines["host-one"]!.refuse = { agyCreate: "exit-unavailable" };
@@ -121,6 +151,17 @@ it("offers only exits that every chosen machine has free", async () => {
   const later = await f.show();
   expect(later.queryAllByRole("option")).toEqual([]);
   expect(later.getByRole("alert").textContent).toBe("Нет свободного выхода");
+});
+
+it("without a free exit it says who has each one and who adds another", async () => {
+  const f = await setup({ machines: { "host-two": { exits: { "exit-one": "Exit one", "exit-two": "Exit two" } } } });
+  await f.made();
+  f.machines["host-two"]!.accounts.other = { state: "signed-in", exit: "exit-two" };
+  const screen = await f.show();
+  expect(screen.getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual([
+    "Exit one: Antigravity · Exit one", "Exit three: есть не на всех выбранных машинах", "Exit two: занят аккаунтом не из этого пула"]);
+  expect(screen.getByText("Новый выход добавляет администратор серверов.")).toBeTruthy();
+  expect((screen.getAllByRole("button", { name: "Продолжить" }).at(-1) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("tells why the account was not made and keeps the choice", async () => {
@@ -225,7 +266,7 @@ it.each<[string, Partial<Machine>, string | null]>([
   const status: AgyStatus = { machines: [{ hostId: "host-one", name: "Laptop", state: "ready", client: "ok" }], exits: [], accounts: [account] };
   const ui = render(<AgyMachines status={status} account={account} rpc={{} as AgyConnectionRpc} refresh={async () => {}} time={() => "12:00"} signIn={() => {}} />);
   expect(ui.getAllByRole("button").map(({ textContent }) => textContent)).toEqual([...button === null ? [] : [button], "Проверить"]);
-  expect(agyAttention(account)).toBe(button !== null || _name === "the exit is silent");
+  expect(agyConnectionState(account, status)).toBe(button !== null || _name === "the exit is silent" ? "attention" : "good");
 });
 
 it("checks and repairs from the card, only by button", async () => {
@@ -243,12 +284,34 @@ it("checks and repairs from the card, only by button", async () => {
   expect(f.pool[accountId]!.enabled).toEqual(["host-one"]);
 });
 
+it.each<[string, Partial<AgyStatus["machines"][number]>, Partial<Machine>, string]>([
+  ["has lost the command", { state: "missing", client: null }, { state: null }, "attention"],
+  ["has a client that Google did not sign", { client: "client-unsigned" }, {}, "attention"],
+  ["has lost the client", { client: "client-missing" }, {}, "attention"],
+  ["has a renewed client", { client: "client-changed" }, {}, "good"],
+  ["is asleep", { state: "silent", client: null }, { state: null }, "quiet"],
+])("the line of the block tells that a machine %s", (_name, host, machine, expected) => {
+  const at = (hostId: string, change: Partial<Machine> = {}): Machine => ({ hostId, state: "signed-in", accepted: true, check: good, conflict: null, ...change });
+  const account: AgyAccountView = { accountId: "account-one", exit: { id: "exit-one", label: "Exit one" }, machines: [at("host-one", machine), at("host-two")] };
+  const status = (change: Partial<AgyStatus["machines"][number]>): AgyStatus => ({ exits: [], accounts: [account], machines: [
+    { hostId: "host-one", name: "Laptop", state: "ready", client: "ok", ...host }, { hostId: "host-two", name: "Server", state: "ready", client: "ok", ...change }] });
+  expect(agyConnectionState(account, status({}))).toBe(expected);
+  // A fault of one machine goes before the silence of another.
+  if (expected === "attention") expect(agyConnectionState(account, status({ state: "silent", client: null }))).toBe("attention");
+});
+
+it("a sleeping machine is named without an alarm", () => {
+  const ui = render(<AgyMachinesBlock state="quiet" content="machines" />);
+  expect(ui.container.querySelector("summary")!.textContent).toBe("Подключение по машинам машина не отвечает");
+  expect(ui.container.querySelector("details")!.open).toBe(false);
+});
+
 it("opens the block for a fault and leaves it open after the repair", async () => {
-  const ui = render(<AgyMachinesBlock attention={false} content="machines" />), block = () => ui.container.querySelector("details")!;
+  const ui = render(<AgyMachinesBlock state="good" content="machines" />), block = () => ui.container.querySelector("details")!;
   expect(block().open).toBe(false);
-  ui.rerender(<AgyMachinesBlock attention content="machines" />);
+  ui.rerender(<AgyMachinesBlock state="attention" content="machines" />);
   expect(block().open).toBe(true);
-  ui.rerender(<AgyMachinesBlock attention={false} content="machines" />);
+  ui.rerender(<AgyMachinesBlock state="good" content="machines" />);
   expect(block().open).toBe(true);
   expect(block().textContent).toContain("всё в порядке");
 });

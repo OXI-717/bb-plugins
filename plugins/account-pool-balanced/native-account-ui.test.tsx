@@ -654,7 +654,11 @@ describe("the settings of a Google account go through the calls of the other acc
     await waitFor(() => expect(calls(cap.slot)).toEqual([{ method: "account.setCap", input: { accountId: "example", cap: { early: 0.8, late: 0.98 } } }]));
     cleanup();
     const removal = await act("Удалить");
-    fireEvent.click(within(await removal.slot.findByRole("dialog")).getByRole("button", { name: "Удалить" }));
+    const removing = within(await removal.slot.findByRole("dialog"));
+    // Pooler keeps no secret of it.
+    expect(removing.queryByText(/Файл секрета/)).toBeNull();
+    expect(removing.getByText(/^Профиль без входа удалится и с машин/)).toBeTruthy();
+    fireEvent.click(removing.getByRole("button", { name: "Удалить" }));
     await waitFor(() => expect(calls(removal.slot)).toEqual([{ method: "account.remove", input: { id: "example" } }]));
   });
 

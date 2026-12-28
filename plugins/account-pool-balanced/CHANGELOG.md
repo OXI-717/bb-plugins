@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.187
 
 **The former gateway for Antigravity is removed together with its Google sign-in.** It kept Google tokens on the pool server and sent Antigravity requests through the pool. The page of that sign-in, the routes `/agy/v1beta/...`, the variables `OXI_AGY_POOL_BASE_URL` and `OXI_AGY_POOL_AUTH_TOKEN` and `bb pool account add --provider agy --login` are gone.
 
@@ -13,10 +13,13 @@
 - A new account is off on each machine until that machine passes its first check: sign-in, network, models and hooks. Then it switches on by itself. Neither the switch nor the command line goes around that.
 - A connection that was left halfway goes on from the same place. No second account appears. A second machine can be added later.
 - One exit belongs to one account and is the same on all its machines. Both machines must be signed in with the same email, and no other account of the pool may have it.
-- The card shows the four points for each machine with the time of the last check, and at most one button to put things right: **Sign in**, **Sign in again** or **Repair**. Checks run only by button and right after a sign-in or a repair.
+- The card shows the four points for each machine with the time of the last check, and at most one button to put things right: **Sign in**, **Sign in again** or **Repair**. Checks run only by button and right after a sign-in or a repair. A machine without the command or without Google's own client is named as a fault, a sleeping one only as silent.
+- Without a free exit the page says which account has each one.
 - A chat of Antigravity is told its account together with its executor, in `OXI_AGY_NATIVE_ACCOUNT` next to `OXI_AGY_NATIVE_EXECUTOR`. A launcher can choose the profile and the exit before it asks for a place. Older launchers ignore it.
 - An account that was connected before is shown as connected the old way and can be checked. Nothing about it changes.
 - The page needs the command `oxi-agy-account` on the machine. Where it is missing, the page says on which machine. See [connecting an Antigravity account](docs/antigravity.md).
+
+**The windows for removing an account and for adding a key say why it did not work.** The reason used to appear on the page behind the window, so the button looked dead. This was the same for every provider.
 
 ## 0.4.186
 

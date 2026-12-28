@@ -115,7 +115,7 @@ import {
 } from "./src/contracts.js";
 import { GoogleUltraSection } from "./google-ultra-section";
 import type { AgyConnectInput, AgyPlace } from "./src/agy-account-wire.js";
-import { AgyConnectDialog, AgyMachines, AgyMachinesBlock, agyAttention } from "./agy-connection";
+import { AgyConnectDialog, AgyMachines, AgyMachinesBlock, agyConnectionState } from "./agy-connection";
 import { DialogFrame } from "./dialog-frame";
 import { NativeDisableAccount } from "./native-disable-account";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
@@ -137,7 +137,7 @@ type DialogState =
   | { kind: "claude-login" | "codex-login" | "grok-login" }
   | { kind: "draft-account"; provider: "claude" | "codex" | "grok" }
   /** Without an account: a new one. */
-  | { kind: "agy-connect"; accountId: string | null }
+  | { kind: "agy-connect"; accountId: string | null; signIn: string | null }
   /** The account has chats that stay with it. Null: BB did not name them. */
   | { kind: "native-disable"; accountId: string; chats: NativeAccountChat[] | null }
   | { kind: "api-key"; provider: PoolProvider }
@@ -1517,6 +1517,7 @@ function AccountPoolSettings() {
       return;
     }
     if (choice === "api-key") {
+      setError(null);
       setDialog({ kind: "api-key", provider });
       return;
     }
@@ -1587,6 +1588,7 @@ function AccountPoolSettings() {
       return;
     }
     if (action === "remove") {
+      setError(null);
       setDialog({ kind: "remove", accountId: account.id });
       return;
     }
@@ -1729,13 +1731,13 @@ function AccountPoolSettings() {
     },
   };
   /** The machines may have changed since the page was opened, so they are read again. */
-  const connectAgy = (accountId: string | null) => { void agyRead.refresh(); setDialog({ kind: "agy-connect", accountId }); };
+  const connectAgy = (accountId: string | null, signIn: string | null = null) => { void agyRead.refresh(); setDialog({ kind: "agy-connect", accountId, signIn }); };
   const agyMachines = (account: PoolAccount): Pick<AccountCardParts, "connection"> => {
     const view = account.native && agyRead.data?.accounts.find(item => item.accountId === account.id);
     // Nothing to show until some machine has the command.
-    if (!agyShared || !view || view.exit === null && view.machines.every(machine => machine.state === null)) return {};
-    return { connection: { attention: agyAttention(view), exit: view.exit?.label ?? null,
-      content: <AgyMachines {...agyShared} account={view} signIn={() => connectAgy(account.id)} /> } };
+    if (!agyShared || !view || view.exit === null && view.machines.every(machine => machine.state === null && machine.check === null)) return {};
+    return { connection: { state: agyConnectionState(view, agyShared.status), exit: view.exit?.label ?? null,
+      content: <AgyMachines {...agyShared} account={view} signIn={hostId => connectAgy(account.id, hostId)} /> } };
   };
   const cardParts = (account: PoolAccount): AccountCardParts => account.native ? { ...agyMachines(account), ...nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
@@ -2633,6 +2635,7 @@ function AccountPoolSettings() {
               </>
             }
           >
+            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error.text()}</p>}
             <p className="text-sm text-muted-foreground">
               {dialog.provider === "claude" ? d.keyPaid : null}
               {d.keyHelp}
@@ -2681,18 +2684,18 @@ function AccountPoolSettings() {
               </>
             }
           >
+            {error === null ? null : <p role="alert" className="text-sm text-destructive-text">{error.text()}</p>}
+            {/* Pooler has no secret of an Antigravity account: its sign-in is on the machines. */}
             <p className="text-sm text-muted-foreground">
-              {d.removeHelp}
+              {selectedAccount.provider === "agy" ? t.agyConnection.removeHelp : d.removeHelp}
             </p>
-            {agyRead.data?.accounts.some(item => item.accountId === selectedAccount.id && item.exit !== null) &&
-              <p className="text-sm text-muted-foreground">{t.agyConnection.removeHelp}</p>}
           </DialogFrame>
         ) : null}
         {dialog?.kind === "agy-connect" && !agyShared ? <DialogFrame title={t.agyConnection.title} footer={<Button variant="outline" onClick={closeDialog}>{t.common.close}</Button>}>
           {agyRead.error === null ? <p role="status" className="text-sm">{t.agyConnection.reading}</p>
             : <p role="alert" className="text-sm text-destructive-text">{t.agyConnection.unread(errorText(agyRead.error))}</p>}
         </DialogFrame> : null}
-        {dialog?.kind === "agy-connect" && agyShared ? <AgyConnectDialog {...agyShared} accountId={dialog.accountId} close={closeDialog}
+        {dialog?.kind === "agy-connect" && agyShared ? <AgyConnectDialog {...agyShared} accountId={dialog.accountId} signIn={dialog.signIn} close={closeDialog}
           nameAccount={id => accounts.flatMap(account => account.id === id ? accountFullName(account) : [])[0] ?? id}
           link={url => <AuthorizationUrlRow name="Antigravity" url={url} openUrl={target => navigate.openUrl(target)} />} /> : null}
         {dialog?.kind === "claude-login" ? (

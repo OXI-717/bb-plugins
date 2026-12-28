@@ -66,10 +66,11 @@ export class AgyAccounts {
 
   async status(): Promise<AgyStatus> {
     const [{hosts, machines}, accounts] = await Promise.all([this.look(), this.access.accounts()]);
-    const taken = this.taken(null), exits = new Map<string, AgyStatus['exits'][number]>();
+    const taken = this.taken(null), inPool = new Set(accounts.map(({accountId}) => accountId)), exits = new Map<string, AgyStatus['exits'][number]>();
     for (const [hostId, machine] of machines) for (const {id, label, free} of machine.exits) {
       const known = exits.get(id);
-      exits.set(id, {id, label: known?.label ?? label, free: free && known?.free !== false && !taken.has(id), hostIds: [...known?.hostIds ?? [], hostId]});
+      exits.set(id, {id, label: known?.label ?? label, free: free && known?.free !== false && !taken.has(id),
+        holder: taken.get(id)?.find(accountId => inPool.has(accountId)) ?? null, hostIds: [...known?.hostIds ?? [], hostId]});
     }
     return {
       machines: hosts.map(({id, name, answer}) => ({hostId: id, name, state: answer?.state === 'ready' || answer?.state === 'missing' ? answer.state : 'silent',
@@ -208,10 +209,12 @@ export class AgyAccounts {
     if (emails(accountId).some(other => other !== email)) return 'other-email';
     return accounts.some(item => item.accountId !== accountId && (item.email?.toLowerCase() === email || emails(item.accountId).includes(email))) ? 'email-taken' : null;
   }
-  /** Exits that any account but this one has: by the last answer of each machine and by what was connected here. */
-  private taken(accountId: string | null): Set<string> {
-    return new Set([...Object.entries(this.stored.accounts).map(([id, {exit}]) => ({id, exit: exit.id})), ...Object.values(this.stored.exits).flat()]
-      .flatMap(({id, exit}) => id === accountId ? [] : [exit]));
+  /** Exits that any account but this one has, with their accounts: by the last answer of each machine and by what was connected here. */
+  private taken(accountId: string | null): Map<string, string[]> {
+    const taken = new Map<string, string[]>();
+    for (const {id, exit} of [...Object.entries(this.stored.accounts).map(([id, {exit}]) => ({id, exit: exit.id})), ...Object.values(this.stored.exits).flat()])
+      if (id !== accountId) taken.set(exit, [...taken.get(exit) ?? [], id]);
+    return taken;
   }
   /** Every machine as it describes itself now. */
   private async look() {
