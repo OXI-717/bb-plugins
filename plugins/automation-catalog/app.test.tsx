@@ -397,6 +397,83 @@ it("keeps historical sources in the archive while warning about a stale live sou
   slot.lifecycle.unmount();
 });
 
+describe("honest section counts", () => {
+  const succeeded = { ...task.lastRun, status: "succeeded", exitCode: 0 };
+  const finding = { ...task, scheduler: "inventory-audit", description: "Identity: example. No automatic stop.", lastRun: succeeded };
+  const tasks = [
+    { ...task, key: "ext_failed", name: "Failing report" },
+    { ...task, key: "ext_paused", name: "Paused report", state: "paused", lastRun: null },
+    { ...task, key: "ext_done", name: "Finished one-off", scheduleKind: "once", state: "paused", missing: true, lastRun: succeeded },
+    { ...task, key: "ext_never", name: "One-off that never ran", scheduleKind: "once", missing: true, lastRun: null },
+    { ...task, key: "ext_lost", name: "Lost daily report", scheduleKind: "recurring", missing: true, lastRun: succeeded },
+    { ...finding, key: "ext_open", id: "open", name: "OXI · unregistered · example", state: "blocked" },
+    { ...finding, key: "ext_closed", id: "closed-finding", name: "OXI · resolved · example", state: "paused" },
+    { ...finding, key: "ext_closed_gone", id: "gone-finding", name: "OXI · resolved · example", state: "paused", missing: true },
+    { ...task, key: "ext_old", name: "Archived report", sourceId: "old" },
+    { ...finding, key: "ext_old_closed", name: "OXI · resolved · example", state: "paused", sourceId: "old" },
+  ];
+  async function open(state?: string) {
+    if (state !== undefined) sessionStorage.setItem("bb:automation-catalog:filters:v2", JSON.stringify({ query: "", source: "", scope: "", host: "", state, project: "" }));
+    const app = await loadPluginApp(() => import("./app"));
+    const slot = renderSlot(app.navPanels[0]!, { subPath: "" }, { rpc: {
+      catalog_parent_status: () => ({ status: "ok" }),
+      catalog_display_names: () => ({ hosts: [], projects: [] }),
+      catalog_audit_list: () => ({ records: [], total: 0 }),
+      catalog_search: () => ({ matches: [], unavailable: 0, checkedAt: Date.now() }),
+      catalog_list: () => ({ tasks, sources: [source, { ...source, id: "old", name: "Old scheduler", archivedAt: 1 }] }),
+      catalog_detail: ({ key }: { key: string }) => { const found = tasks.find(item => item.key === key)!; return { task: found, source, runs: [found.lastRun], total: 1 }; },
+    } as never });
+    await slot.findByRole("option", { name: /Все записи/ });
+    return slot;
+  }
+  const rows = () => document.querySelectorAll("tbody tr").length;
+  const names = () => Array.from(document.querySelectorAll("tbody tr td:first-child button")).map(button => button.textContent);
+
+  it("shows on every section exactly as many rows as its number says", async () => {
+    const slot = await open();
+    const select = slot.getByRole("combobox", { name: "Раздел автоматизаций" }) as HTMLSelectElement;
+    const counts: Record<string, number> = {};
+    for (const { value, textContent } of Array.from(select.options)) {
+      fireEvent.change(select, { target: { value } });
+      counts[value] = Number(/\((\d+)\)$/.exec(textContent!)![1]);
+      expect([value, rows()]).toEqual([value, counts[value]]);
+      expect(slot.getByRole("button", { pressed: true, name: new RegExp(`${counts[value]}$`) })).toBeTruthy();
+    }
+    expect(counts).toEqual({ current: 1, registry: 1, attention: 2, running: 0, paused: 1, unmonitored: 0, missing: 2,
+      executions: 0, completed: 1, reviewed: 0, closed: 2, archive: 2, "": 7 });
+  });
+  it("keeps only real losses in a saved section of deleted tasks", async () => {
+    await open("missing");
+    expect(names().sort()).toEqual(["Lost daily report", "One-off that never ran"]);
+  });
+  it("shows a finished one-off without an alarm in the list and on its card", async () => {
+    const slot = await open("completed");
+    expect(names()).toEqual(["Finished one-off"]);
+    expect(slot.queryByText("Отсутствует")).toBeNull();
+    fireEvent.click(slot.getByRole("button", { name: "Finished one-off" }));
+    const state = await slot.findByRole("region", { name: "Состояние автоматизации" });
+    expect(state.textContent).toContain("Завершена");
+    expect(state.className + state.innerHTML).not.toContain("destructive");
+    expect(slot.getByText("Одноразовая задача завершена. Повторный запуск не запланирован.")).toBeTruthy();
+    expect(slot.getByText("История запусков")).toBeTruthy();
+    expect(slot.getByRole("button", { name: "Удалить устаревшую запись из каталога" })).toBeTruthy();
+  });
+  it("leads from a search over all entries to closed findings and searches inside their section", async () => {
+    const slot = await open();
+    const search = slot.getByRole("textbox", { name: "Поиск автоматизаций" }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "closed-finding" } });
+    expect(rows()).toBe(0);
+    fireEvent.click(slot.getByRole("button", { name: "Закрытые находки отдельно: 1" }));
+    expect(search.value).toBe("closed-finding");
+    expect(rows()).toBe(1);
+    fireEvent.change(search, { target: { value: "gone-finding" } });
+    expect(rows()).toBe(1);
+    expect(slot.getByText("Показано: 1 из 1")).toBeTruthy();
+    fireEvent.click(document.querySelector("tbody button")!);
+    expect(await slot.findByText(/История предупреждения/)).toBeTruthy();
+  });
+});
+
 describe("retained one-off observations", () => {
   it("keeps a disappeared running observation out of the running view", async () => {
     const app = await loadPluginApp(() => import("./app"));

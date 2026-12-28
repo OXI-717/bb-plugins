@@ -14,6 +14,29 @@ describe("operational overview", () => {
     expect(category({ ...task, state: "paused", scheduleKind: "once", lastRun: { status: "succeeded" } as CatalogTask["lastRun"] })).toBe("completed");
     expect(category({ ...task, missing: true })).toBe("missing");
   });
+  it("counts a one-off as deleted only when its work is not known to be done", () => {
+    const gone = { ...task, missing: true, scheduleKind: "once", state: "paused", lastRun: { status: "succeeded" } } as CatalogTask;
+    expect(category(gone)).toBe("completed");
+    expect(category({ ...gone, state: "active" })).toBe("completed");
+    expect(nextStep(gone)).toBe(copy.ru.nextStep.completed);
+    // A run was still due when the task was last seen.
+    for (const state of ["active", "paused"] as const)
+      expect(category({ ...gone, state, nextRunAt: 1 })).toBe("missing");
+    expect(category({ ...gone, missing: false, nextRunAt: 1 })).toBe("completed");
+    expect(category({ ...gone, lastRun: null })).toBe("missing");
+    for (const status of ["failed", "running", "queued", "skipped", "cancelled", "unknown"])
+      expect(category({ ...gone, lastRun: { status } as CatalogTask["lastRun"] })).toBe("missing");
+    expect(category({ ...gone, scheduleKind: "recurring" })).toBe("missing");
+    expect(category({ ...gone, scheduleKind: undefined })).toBe("missing");
+    expect(category({ ...task, scheduleKind: "once", lastRun: gone.lastRun })).toBe("current");
+  });
+  it("separates closed findings from open and lost ones", () => {
+    const finding = { ...task, scheduler: "inventory-audit", state: "paused" } as CatalogTask;
+    expect(category(finding)).toBe("closed");
+    expect(category({ ...finding, missing: true })).toBe("closed");
+    expect(category({ ...finding, state: "blocked" })).toBe("registry");
+    expect(category({ ...finding, state: "blocked", missing: true })).toBe("missing");
+  });
   it("explains what to check without claiming a healthy outcome", () => {
     expect(nextStep({ ...task, state: "unknown" })).toContain("подключить состояние");
     expect(nextStep({ ...task, history: "not-connected" })).toContain("подключить состояние");
