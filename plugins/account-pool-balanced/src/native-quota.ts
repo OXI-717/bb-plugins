@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
+import {withSignals} from './linked-signal.js';
 import {
   nativeQuotaAnswerSchema, nativeQuotaErrorSchema, nativeQuotaMaxAgeMs, nativeQuotaReportSchema, nativeQuotaTargetSchema,
   type NativeQuotaError, type NativeQuotaReason, type NativeQuotaTarget, type NativeQuotaView,
@@ -246,7 +247,7 @@ export class NativeQuota {
       const binding = {hostId,executorId,accountId};
       let value: unknown;
       try {
-        value = await this.collect(binding, signal);
+        value = await withSignals([signal], own => this.collect(binding, own));
       } catch {
         if (!signal.aborted) await this.failed(binding);
         return false;

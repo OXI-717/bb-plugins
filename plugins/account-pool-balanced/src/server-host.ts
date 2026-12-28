@@ -1,6 +1,7 @@
 import {closeSync,constants,fstatSync,openSync,readSync} from 'node:fs';
 import path from 'node:path';
 import {z} from 'zod';
+import {withSignals} from './linked-signal.js';
 import {confirmsNativeHost} from './native-guard.js';
 
 /** What BB itself reads, on every request, to name the machine its server runs on. */
@@ -65,7 +66,7 @@ export function serverHostReader(access:ServerHostAccess) {
   let disputed:string|null=null;
   let confirming:Promise<void>|null=null;
   const named=()=>readName(path.join(access.dataDir(),HOST_ID_FILE));
-  const bounded=()=>AbortSignal.any([access.lifetime,AbortSignal.timeout(HOST_LOOKUP_TIMEOUT_MS)]);
+  const bounded=<T>(work:(signal:AbortSignal)=>Promise<T>)=>withSignals([access.lifetime,AbortSignal.timeout(HOST_LOOKUP_TIMEOUT_MS)],work);
   function learn(answer:string|null) {
     const name=named();
     if(name===null)return;
@@ -74,13 +75,10 @@ export function serverHostReader(access:ServerHostAccess) {
   }
   // Learns only what the file means. Its answer may predate a caller, so it is never returned.
   function confirm():Promise<void> {
-    return confirming??=(async()=>{
-      const signal=bounded();
-      learn(await abortable(access.config(signal),signal));
-    })().finally(()=>{confirming=null;});
+    return confirming??=bounded(async signal=>learn(await abortable(access.config(signal),signal))).finally(()=>{confirming=null;});
   }
-  async function observe(connected:boolean,caller?:AbortSignal):Promise<string|null> {
-    const signal=caller??bounded();
+  async function observe(connected:boolean,signal?:AbortSignal):Promise<string|null> {
+    if(!signal)return bounded(own=>observe(connected,own));
     signal.throwIfAborted();
     const name=named();
     if(name!==null&&name!==confirmed&&name!==disputed)await abortable(confirm(),signal);

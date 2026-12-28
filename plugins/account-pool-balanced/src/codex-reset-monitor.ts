@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { linkSignals } from "./linked-signal.js";
 import { CODEX_RESET_FRESH_MS, CODEX_RESET_POLL_MS, codexResetIdSchema, codexResetKindSchema, codexResetSource, type CodexResetObservation, type CodexResetStatus } from "./codex-reset-wire.js";
 
 const STATUS_URL = "https://codex-resets.com/api/v1/status";
@@ -110,7 +111,7 @@ export class CodexResetMonitor {
   private async poll(lifetime: AbortSignal): Promise<void> {
     const deadline = new AbortController();
     const timeout = setTimeout(() => deadline.abort(), TIMEOUT_MS);
-    const signal = AbortSignal.any([lifetime, deadline.signal]);
+    const { signal, release } = linkSignals(lifetime, deadline.signal);
     try {
       const response = await this.send(STATUS_URL, {
         method: "GET", headers: { accept: "application/json" }, credentials: "omit", redirect: "error", cache: "no-store", signal,
@@ -134,6 +135,7 @@ export class CodexResetMonitor {
       this.onStatus?.(null);
     } finally {
       clearTimeout(timeout);
+      release();
     }
   }
 }

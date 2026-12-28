@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {abortableDelay} from './delay.js';
+import {linkSignals} from './linked-signal.js';
 import {sharedFlight,type SharedReadRequest} from './shared-flight.js';
 import {errorCategory} from './remote-evidence.js';
 
@@ -98,7 +99,7 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal,onListTimeout:
     const {hostId,generation,signal,deadline,canLookup,metrics}=request;
     const began=performance.now();
     const local=new AbortController();
-    const scope=AbortSignal.any([signal,local.signal]);
+    const {signal:scope,release}=linkSignals(signal,local.signal);
     const remaining=()=>Math.max(1,Math.ceil(deadline-performance.now()));
     metrics.catalogSource='pending';
     const pending=readList({generation,signal:scope,timeoutMs:remaining(),
@@ -139,6 +140,7 @@ export function admissionCatalog(api:Catalog,lifetime:AbortSignal,onListTimeout:
     } finally {
       // Detach only this caller. A shared read may still have other waiters.
       local.abort();
+      release();
     }
   }
   return {list,connected,directConnected};
