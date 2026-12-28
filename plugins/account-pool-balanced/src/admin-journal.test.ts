@@ -225,10 +225,12 @@ describe("Contract completeness via registerManagementRpc", () => {
       "native.egress", "native.executorCallers", "native.leaseDetail", "native.priorityReserve",
       "native.priorityThreads", "native.accountChats", "native.waitingChats", "native.probe", "projects.list", "remoteSubscription.refresh",
       "status.get", "status.routedThreads", "thread.account", "thread.accountChoices", "vpnPolicy.get",
+      "googleUltra.status", "googleUltra.loginProgress",
     ]);
     const expectedSession = new Set([
       "agyLogin.cancel", "agyLogin.openBrowser", "agyLogin.start", "codexLogin.cancel",
       "codexLogin.start", "grokLogin.cancel", "grokLogin.start", "login.reauthorize", "login.start",
+      "googleUltra.loginStart", "googleUltra.loginSubmit", "googleUltra.loginCancel",
     ]);
     for (const [method, spec] of Object.entries(RPC_JOURNAL_METHODS)) {
       if (spec === "read") expect(expectedRead.has(method)).toBe(true);
@@ -319,6 +321,8 @@ describe("Contract completeness via registerManagementRpc", () => {
       "native.updatePriorityReserve": { accountId: "sub-1", expectedRevision: rev, reservedSlots: 1, priorityThreadIds: ["thr_1"] },
       "native.setEgress": { accountId: "sub-1", ref: { id: "e1", version: 1 } },
       "native.moveThread": { threadId: "thr_1", accountId: "sub-1", expectedAccountId: "sub-2", historyLoss: "accepted" },
+      "googleUltra.setProject": { hostId: "host-one", projectId: "p1", enabled: true },
+      "googleUltra.logout": { hostId: "host-one" },
     };
     expect(Object.keys(inputs).sort()).toEqual([...mutating].sort());
 

@@ -7,7 +7,9 @@ import {ensureGrokAcpHome} from './grok-acp-home.js';
 import {experimental_defineHostEntry} from '@get-bb/plugin-sdk/host';
 import {browserHostContract,createMacBrowserHandlers} from './browser-host.js';
 import {BrowserExitHost} from './browser-exit-host.js';
+import {GoogleUltraHost} from './google-ultra-host.js';
 const exits=new BrowserExitHost();
+const googleUltra=new GoogleUltraHost();
 const browser=createMacBrowserHandlers(undefined,key=>exits.socketPath(key));
 export default experimental_defineHostEntry({contract:browserHostContract,handlers:{
  nativeProbeCapabilities:async input=>nativeProbeCapabilities(input.executorId),
@@ -20,4 +22,5 @@ export default experimental_defineHostEntry({contract:browserHostContract,handle
  open:async(input,context)=>{context.signal.throwIfAborted();return browser.open(input,context.signal);},
  list:async(input,context)=>{context.signal.throwIfAborted();return browser.list(input);},
  ...exits.handlers,
-},dispose:()=>exits.dispose()});
+ ...googleUltra.handlers,
+},dispose:()=>{googleUltra.dispose();return exits.dispose();}});
