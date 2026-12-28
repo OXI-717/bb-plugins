@@ -39,6 +39,7 @@ export const adminJournalActionSchema = z.enum([
   "native.add-account", "native.update-account", "native.set-projects", "native.prefer", "native.configure", "native.mode",
   "native.work-gateway", "native.attest-stopped", "native.release-uncertain", "native.update-callers",
   "native.update-priority-reserve", "native.set-egress", "native.move-thread", "native.executor-enabled", "native.executor-autopilot",
+  "native.connect-machine", "native.login", "native.repair",
   "google-ultra.login", "google-ultra.logout", "google-ultra.project",
 ]);
 export type AdminJournalAction = z.infer<typeof adminJournalActionSchema>;
@@ -327,7 +328,7 @@ export class AdminJournal {
       const targetId = cleanId(input.accountId ?? (input.id && input.version ? `${input.id}:${input.version}` : null) ?? input.id ?? input.threadId ?? input.machine ?? input.acceptanceId ?? input.executorId);
       const { prevAccount, before, nativeTarget } = await this.readContext(action, targetId, method === "config.set", configKeys, weekly?.provider ?? null);
       const provider: PoolProvider | null = weekly?.provider ?? parseProvider(input.provider) ?? prevAccount?.provider ??
-        (action.startsWith("native.") ? "agy" : method.startsWith("codex") || method.startsWith("remote") ? "codex" : method.startsWith("grok") ? "grok" : method.startsWith("login") ? "claude" : method.startsWith("agy") ? "agy" : null);
+        (action.startsWith("native.") ? "agy" : method.startsWith("codex") || method.startsWith("remote") ? "codex" : method.startsWith("grok") ? "grok" : method.startsWith("login") ? "claude" : null);
       const legacyOwned = LEGACY_NATIVE_OK.has(action) || (nativeTarget && (action === "account.enable" || action === "account.disable" || action === "account.autopilot")) ||
         (action === "native.update-account" && input.executor !== undefined && ["label", "role", "priority", "maxConcurrentSessions", "cap", "projects"].every(k => input[k] === undefined));
       return { input, weekly, configKeys, action, targetId, provider, before, legacyOwned };

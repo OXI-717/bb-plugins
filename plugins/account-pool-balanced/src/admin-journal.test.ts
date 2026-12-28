@@ -225,10 +225,10 @@ describe("Contract completeness via registerManagementRpc", () => {
       "native.egress", "native.executorCallers", "native.leaseDetail", "native.priorityReserve",
       "native.priorityThreads", "native.accountChats", "native.waitingChats", "native.probe", "projects.list", "remoteSubscription.refresh",
       "status.get", "status.routedThreads", "thread.account", "thread.accountChoices", "vpnPolicy.get",
-      "googleUltra.status", "googleUltra.loginProgress",
+      "googleUltra.status", "googleUltra.loginProgress", "agyAccounts.status", "agyAccounts.check", "agyAccounts.loginProgress",
     ]);
     const expectedSession = new Set([
-      "agyLogin.cancel", "agyLogin.openBrowser", "agyLogin.start", "codexLogin.cancel",
+      "agyAccounts.loginCancel", "agyAccounts.loginStart", "agyAccounts.loginSubmit", "codexLogin.cancel",
       "codexLogin.start", "grokLogin.cancel", "grokLogin.start", "login.reauthorize", "login.start",
       "googleUltra.loginStart", "googleUltra.loginSubmit", "googleUltra.loginCancel",
     ]);
@@ -267,7 +267,7 @@ describe("Contract completeness via registerManagementRpc", () => {
       if (m === "native.releaseUncertain" || m === "native.updateCallers" || m === "native.updatePriorityReserve") return { state: "refused", code: "executor-busy" };
       if (m === "account.setWeeklyBudget") return { account: { ...acc, weeklyBudget: { rule: { mode: "fixed", ceiling: 80 }, override: null } } };
       if (m.startsWith("account.set") || m === "account.enable" || m === "account.disable") return { account: { ...acc, ...input } };
-      if (m === "account.add" || m === "login.complete" || m === "agyLogin.complete") return fakeAccount({ provider: "kimi" });
+      if (m === "account.add" || m === "login.complete") return fakeAccount({ provider: "kimi" });
       return null;
     }])) as unknown as PluginRpcHandlers<typeof accountPoolRpcContract>;
     registerManagementRpc(bb, handlers, journal);
@@ -306,7 +306,6 @@ describe("Contract completeness via registerManagementRpc", () => {
       "bypass.set": { threadId: "thr_1", bypassed: true },
       "thread.switchAccount": { threadId: "thr_1", accountId: accId },
       "login.complete": { sessionId: randomUUID(), pasted: SECRETS[3] },
-      "agyLogin.complete": { sessionId: "agy-1", pasted: SECRETS[3] },
       "codexLogin.poll": { sessionId: randomUUID() },
       "grokLogin.poll": { sessionId: randomUUID() },
       "remoteCodex.set": { url: "https://pool.example.com/relay", projectId: "p1", hostId: "h1", token: SECRETS[6] },
@@ -321,6 +320,8 @@ describe("Contract completeness via registerManagementRpc", () => {
       "native.updatePriorityReserve": { accountId: "sub-1", expectedRevision: rev, reservedSlots: 1, priorityThreadIds: ["thr_1"] },
       "native.setEgress": { accountId: "sub-1", ref: { id: "e1", version: 1 } },
       "native.moveThread": { threadId: "thr_1", accountId: "sub-1", expectedAccountId: "sub-2", historyLoss: "accepted" },
+      "agyAccounts.connect": { accountId: "sub-1", hostIds: ["host-one"], exitId: "exit-one" },
+      "agyAccounts.repair": { accountId: "sub-1", hostId: "host-one" },
       "googleUltra.setProject": { hostId: "host-one", projectId: "p1", enabled: true },
       "googleUltra.logout": { hostId: "host-one" },
     };

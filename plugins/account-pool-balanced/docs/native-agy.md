@@ -45,10 +45,11 @@ The optional `projects` field uses the existing account projects contract and ta
 precedence over that legacy list. Caller/host, catalog-only and automation permissions,
 network checks, prepared runtime bindings and host workspace limits still apply.
 
-**Add account** in the Google section registers a subscription on the pool server
-machine from its name alone. The account starts disabled, without automation and
+**Add account** in the Google section connects an account with buttons where the machine has the command
+for it: see [connecting an Antigravity account](antigravity.md). Everywhere else an account is registered
+on the pool server machine from its name alone. It starts disabled, without automation and
 open to all projects. The host launcher still needs its own private profile, and
-sign-in stays with the official client. The command does the same:
+sign-in stays with the official client:
 
 ```sh
 bb pool account add --provider agy --draft --email <email> [--label <name>]
@@ -65,6 +66,8 @@ the chosen profile Pooler opens a local CONNECT address on the server machine,
 one stable port per account, and shows it in the card under **Особенности Antigravity**. Point the launcher of that
 account at this address. Pooler holds the credentials of the exit and passes the
 client's own TLS through unread.
+
+An account connected [with the button](antigravity.md) has its exit from its machines instead, and Pooler offers it no other.
 
 - Google sign-in and model hosts leave only through the chosen exit. If it fails,
   the connection fails. There is no direct or second route.
@@ -113,9 +116,8 @@ be upgraded into task admission. Ambiguous/missing host configuration refuses.
 
 Enable a validated executor by configuring that complete record with enabled=true.
 After host setup and live acceptance, `bb pool native mode managed` activates the
-new provider environment and disables the legacy AGY OAuth/model-proxy paths and
-their background refresh. `off` restores the previous mode and is not an automatic
-error fallback. Do not switch modes during an active session.
+new provider environment. With `off` Pooler gives Antigravity threads nothing: they use the client of their
+machine as it is. It is not an automatic error fallback. Do not switch modes during an active session.
 
 Managed mode requires routing to remain enabled. Bypass or a missing/ambiguous
 executor fails closed. Guard is checked for the EXECUTOR host, including each

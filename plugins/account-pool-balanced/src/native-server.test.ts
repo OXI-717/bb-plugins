@@ -110,7 +110,7 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
     });
     expect(denied.status).toBe(403);
     expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('');
-    const old=await host.harness.behavior.fetchHttp('GET','/agy/v1beta/models',{headers:{authorization:`Bearer ${token}`}});expect(old.status).toBe(410);
+    await expect(host.harness.behavior.fetchHttp('GET','/agy/v1beta/models',{headers:{authorization:`Bearer ${token}`}})).rejects.toThrow('no http route');
     const login=await host.harness.behavior.runCli(['account','add','--provider','agy','--login']);expect(login.exitCode).toBe(1);
     expect(upstream).not.toHaveBeenCalled();
     const release=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{authorization:`Bearer ${token}`},body:JSON.stringify({action:'release',leaseId:lease.leaseId,stopped:true})});

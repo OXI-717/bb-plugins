@@ -1,10 +1,9 @@
-import {createHash} from 'node:crypto';
 import { PROVIDER_BUDGET_MAX_AGE_MS, providerBudgetEvidenceSchema, type ProviderBudgetEvidence, type LimitWindow, type PoolProvider, type AccountQuota } from './contracts.js';
 import { parseReset, modelFamily } from './quota.js';
 
 export { PROVIDER_BUDGET_MAX_AGE_MS } from './contracts.js';
-export const NUMERIC_BUDGET_PROVIDERS = ['claude','kimi','opencode-go','cursor','agy','neuraldeep'] as const;
-export const ADDITIONAL_BUDGET_PROVIDERS = [...NUMERIC_BUDGET_PROVIDERS,'devin'] as const;
+export const NUMERIC_BUDGET_PROVIDERS = ['claude','kimi','opencode-go','cursor','neuraldeep'] as const;
+export const ADDITIONAL_BUDGET_PROVIDERS = [...NUMERIC_BUDGET_PROVIDERS,'devin','agy'] as const;
 type Window = ProviderBudgetEvidence['windows'][number];
 function object(v:unknown):Record<string,unknown> {return v!==null && typeof v==='object' && !Array.isArray(v)?v as Record<string,unknown>:{};}
 function number(v:unknown):number|null {
@@ -81,20 +80,6 @@ export function providerEvidenceFromUsage(provider:PoolProvider,payload:unknown,
       return {remaining: Number(bucket.remaining), limit: Number(bucket.limit)};
     };
     chatRequests = {session: counts('session'), weekly: counts('week'), cooldownSeconds: Number(chat.cooldown_sec)};
-  } else if(provider==='agy') {
-    // Native CCPA retrieveUserQuotaSummary: all reported groups/buckets, without
-    // assuming their names mean weekly or mapping them to arbitrary model IDs.
-    if(!Array.isArray(p.groups)||p.groups.length===0||p.groups.length>8)return undefined;
-    const hash=(value:string)=>createHash('sha256').update(value).digest('hex').slice(0,16);
-    const label=(v:unknown)=>typeof v==='string'&&v.length>0&&v.length<=256&&!/[\x00-\x1f]/u.test(v)?v:null;
-    for(const raw of p.groups){const group=object(raw),groupId=label(group.groupId??group.group_id??group.displayName??group.display_name);
-      if(!groupId||!Array.isArray(group.buckets)||group.buckets.length===0||group.buckets.length>16)return undefined;
-      for(const rawBucket of group.buckets){const bucket=object(rawBucket),bucketId=label(bucket.bucketId??bucket.bucket_id??bucket.displayName??bucket.display_name??bucket.window);
-        const fraction=number(bucket.remainingFraction??bucket.remaining_fraction);
-        if(!bucketId||bucket.disabled===true||fraction===null||fraction<0||fraction>1)return undefined;
-        windows.push(window(`group:${hash(groupId)}:${hash(bucketId)}`,(1-fraction)*100,bucket.resetTime??bucket.reset_time,null,now));
-      }
-    }
   } else if(provider==='cursor')windows.push(window('billingCycle',object(p.planUsage).totalPercentUsed,p.billingCycleEnd,null,now));
   else return undefined;
   if(windows.some(w=>w===null))return undefined;
@@ -110,13 +95,13 @@ export function providerBudgetQuota(provider:PoolProvider,quota:AccountQuota,now
   const held=quota.heldUntil!==null&&quota.heldUntil>now;
   const rejected=quota.limitWindows.some(w=>w.status?.toLowerCase()==='rejected'&&(w.resetAt===null||w.resetAt>now));
   const ids=proof?.windows.map(w=>w.id)??[];
-  const required=provider==='claude'?['fiveHour','weekly']:provider==='opencode-go'?['fiveHour','weekly','monthly']:provider==='kimi'?['weekly']:provider==='agy'?[]:provider==='neuraldeep'?['session','weekly']:['billingCycle'];
+  const required=provider==='claude'?['fiveHour','weekly']:provider==='opencode-go'?['fiveHour','weekly','monthly']:provider==='kimi'?['weekly']:provider==='neuraldeep'?['session','weekly']:['billingCycle'];
   const complete=required.every(id=>ids.includes(id)) && new Set(ids).size===ids.length && (provider!=='kimi'||ids.some(id=>id.startsWith('rolling:')));
   const valid=supported&&complete&&proof!==undefined&&proof.observedAt<=now&&now-proof.observedAt<=PROVIDER_BUDGET_MAX_AGE_MS &&
     proof.windows.every(w=>w.resetAt!==null?w.resetAt>now:provider==='neuraldeep')&&(provider!=='neuraldeep'||proof.canRequest===true)&&quota.error===null&&!held&&!rejected;
   return {supported,budgetReady:valid,reason:!supported?'unsupported-numeric-evidence':valid?'ready':held?'held':'missing-stale-or-invalid-evidence',
     providerAllowed:proof?.canRequest??null,usage:proof?{source:'usage',complete:true,observedAt:proof.observedAt}:null,
-    windows:valid?proof.windows:[],coverage:provider==='cursor'?'plan-billing-cycle':provider==='agy'?'all-reported-quota-groups':provider==='neuraldeep'?'chat-session-and-week':'reported-subscription-windows'};
+    windows:valid?proof.windows:[],coverage:provider==='cursor'?'plan-billing-cycle':provider==='neuraldeep'?'chat-session-and-week':'reported-subscription-windows'};
 }
 
 // Display-only metadata from the same observation. No admission or spending inference.

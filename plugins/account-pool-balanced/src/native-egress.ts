@@ -34,6 +34,8 @@ export interface NativeEgressDeps {
   holdAdmission<T>(run:(accounts:NativeAccounts)=>Promise<T>):Promise<T>;
   /** The profile can be newly assigned on this host. */
   assignable(ref:NativeEgressRef,hostId:string):boolean;
+  /** The machines of this account give it its exit. Pooler assigns none. */
+  ownExit?(accountId:string):boolean;
   /** Proxy address with its credentials. Throws when the profile is unusable on this host. */
   target(ref:NativeEgressRef):Promise<URL>;
   onError?:(event:{accountId:string;stage:'listen'|'exit';code:string}) => void;
@@ -122,7 +124,7 @@ export class NativeEgress {
   async view(accountId:string):Promise<NativeEgressView|null>{
     const [hostId,{accounts}]=await Promise.all([this.deps.hostId(),this.deps.accounts()]);
     const account=accounts.find(item=>item.accountId===accountId);
-    return account?this.describe(accountId,hostId!==null&&account.executors.some(e=>e.hostId===hostId)):null;
+    return account?this.describe(accountId,hostId!==null&&!this.deps.ownExit?.(accountId)&&account.executors.some(e=>e.hostId===hostId)):null;
   }
   private describe(accountId:string,supported:boolean):NativeEgressView{
     const route=this.state.routes[accountId];
@@ -143,7 +145,7 @@ export class NativeEgress {
       return this.deps.holdAdmission<NativeSetEgressResult>(async({accounts})=>{
         const account=accounts.find(item=>item.accountId===accountId);
         if(!account)return {state:'refused',code:'account-not-found'};
-        if(!hostId||!account.executors.some(e=>e.hostId===hostId))return {state:'refused',code:'unsupported-host'};
+        if(!hostId||this.deps.ownExit?.(accountId)||!account.executors.some(e=>e.hostId===hostId))return {state:'refused',code:'unsupported-host'};
         const current=this.state.routes[accountId],busy=account.active+account.queued+account.uncertain>0;
         if(creates&&busy)return {state:'refused',code:'account-busy'};
         const ref=await choose(current?.ref??null);

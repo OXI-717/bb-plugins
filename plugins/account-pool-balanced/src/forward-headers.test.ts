@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { AGY_CONSUMER_ENDPOINT } from "./agy-oauth-login.js";
 import { cleanup, poolFixture } from "./client-policy-test-fixture.js";
 import { codexRelay } from "./codex-relay.js";
 import { providerSchema, type Account, type AccountSecret, type PoolProvider } from "./contracts.js";
@@ -97,7 +96,9 @@ it("stops access, transport, addresses and marks of BB on both paths", async () 
 });
 
 /** The access that the adapter adds itself. */
-const own: Record<PoolProvider, [secret: AccountSecret, added: Record<string, string>][]> = (() => {
+/** The official client of Antigravity sends its requests itself. */
+type SentHere = Exclude<PoolProvider, "agy">;
+const own: Record<SentHere, [secret: AccountSecret, added: Record<string, string>][]> = (() => {
   const key: AccountSecret = { kind: "api-key", apiKey: "account-key" };
   const oauth: AccountSecret = { kind: "oauth", accessToken: "account-access", refreshToken: "account-refresh", expiresAt: null };
   const bearer = { authorization: "Bearer account-access" }, keyed = { authorization: "Bearer account-key" };
@@ -108,16 +109,13 @@ const own: Record<PoolProvider, [secret: AccountSecret, added: Record<string, st
     zai: [[key, keyed]],
     "opencode-go": [[key, { ...keyed, "x-api-key": "account-key" }]],
     neuraldeep: [[key, keyed]],
-    agy: [[{ ...oauth, agy: { clientId: "client", clientSecret: "secret", projectId: "project", endpoint: AGY_CONSUMER_ENDPOINT } } as AccountSecret, bearer]],
     cursor: [[oauth, bearer]],
     devin: [[key, { authorization: "Basic account-key" }]],
     grok: [[oauth, { ...bearer, "x-xai-token-auth": "xai-grok-cli" }], [key, keyed]],
   };
 })();
-/** Pooler writes this request anew in another protocol, so the headers of the caller describe a request that is not sent. */
-const TRANSLATED: ReadonlySet<PoolProvider> = new Set(["agy"]);
 
-describe.each(providerSchema.options)("%s", provider => {
+describe.each(providerSchema.options.filter((provider): provider is SentHere => provider !== "agy"))("%s", provider => {
   const send = async (inbound: Headers) => {
     const { hub } = await poolFixture();
     const adapter = (hub as unknown as { options: { adapters: ReadonlyMap<PoolProvider, ProviderAdapter> } }).options.adapters.get(provider)!;
@@ -128,7 +126,7 @@ describe.each(providerSchema.options)("%s", provider => {
   it("passes what it does not know and stops what is not the provider's", async () => {
     const known = { accept: "fixture", "content-type": "application/json", "content-encoding": "gzip", "user-agent": "fixture/1", "x-future-provider-header": "fixture" };
     for (const { sent, added } of await send(withForeign(known)))
-      expect(sent).toEqual(TRANSLATED.has(provider) ? { "content-type": "application/json", ...added } : { ...known, ...added });
+      expect(sent).toEqual({ ...known, ...added });
   });
 });
 

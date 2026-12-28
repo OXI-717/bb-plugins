@@ -8,7 +8,7 @@ import path from 'node:path';
 import {promisify} from 'node:util';
 import {z} from 'zod';
 import type {GoogleUltraInfo} from './google-ultra-wire.js';
-import {HostLogin, returnAddress, type HostLoginClient} from './host-login.js';
+import {HostLogin, returnAddress, talking, type HostLoginClient, type TalkingClient} from './host-login.js';
 import type {HostLoginFailure} from './host-login-wire.js';
 
 const run = promisify(execFile);
@@ -38,7 +38,7 @@ async function find(name: string): Promise<string | null> {
 /** What Google returns when the administrator of the account's domain, or Google itself, does not let it into this client. */
 const REFUSED = new Map<string, HostLoginFailure>([['admin_policy_enforced', 'admin-blocked'], ['org_internal', 'account-not-allowed'],
   ['restricted_client', 'account-not-allowed'], ['unauthorized_client', 'account-not-allowed']]);
-const FAILURES: HostLoginClient['failures'] = [
+const FAILURES: TalkingClient['failures'] = [
   [/didn't grant access to your plan/i, 'no-access'],
   [/admin_policy_enforced/i, 'admin-blocked'],
   [/unauthorized_client|restricted_client|org_internal/i, 'account-not-allowed'],
@@ -51,15 +51,17 @@ const loginClient = async (): Promise<HostLoginClient | null> => {
   const route = await find('opencode-route');
   return route === null ? null : {
     command: [route, ROUTE, '--login'], env: clientEnv(),
-    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth', takes: 'address',
-    open: link => {
-      const check = returnAddress(link, '/oauth2callback', error => REFUSED.get(error) ?? 'declined');
-      // The client's own link lets Google take the last account without a question, and a second approval of the same
-      // account may bring no lasting sign-in. Google reads this from the link only, the client does not see it.
-      link.searchParams.set('prompt', 'select_account consent');
-      return check && {link: link.href, check};
-    },
-    prompt: 'paste the URL it was redirected to', failures: FAILURES,
+    ...talking({
+      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+      open: link => {
+        const check = returnAddress(link, '/oauth2callback', error => REFUSED.get(error) ?? 'declined');
+        // The client's own link lets Google take the last account without a question, and a second approval of the same
+        // account may bring no lasting sign-in. Google reads this from the link only, the client does not see it.
+        link.searchParams.set('prompt', 'select_account consent');
+        return check && {link: link.href, takes: 'address', check};
+      },
+      prompt: 'paste the URL it was redirected to', failures: FAILURES,
+    }),
   };
 };
 
@@ -122,14 +124,14 @@ async function writeList(list: ProjectList): Promise<void> {
 }
 
 export class GoogleUltraHost {
-  private readonly login = new HostLogin(loginClient);
+  private readonly login = new HostLogin();
   private tail: Promise<unknown> = Promise.resolve();
 
   /** Answers for `googleUltraHostMethods`. */
   readonly handlers = {
     googleUltraInfo: async () => this.info(),
     googleUltraLoginStart: async (_input: object, context: {experimental_retainWorker(): {dispose(): unknown}}) =>
-      this.login.start(() => context.experimental_retainWorker()),
+      this.login.start(await loginClient(), () => context.experimental_retainWorker()),
     googleUltraLoginProgress: async ({loginId}: {loginId: string}) => this.login.progress(loginId),
     googleUltraLoginSubmit: async ({loginId, pasted}: {loginId: string; pasted: string}) => this.login.submit(loginId, pasted),
     googleUltraLoginCancel: async ({loginId}: {loginId: string}) => {this.login.cancel(loginId); return {};},

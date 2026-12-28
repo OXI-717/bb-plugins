@@ -8,8 +8,10 @@ import {experimental_defineHostEntry} from '@get-bb/plugin-sdk/host';
 import {browserHostContract,createMacBrowserHandlers} from './browser-host.js';
 import {BrowserExitHost} from './browser-exit-host.js';
 import {GoogleUltraHost} from './google-ultra-host.js';
+import {AgyAccountHost} from './agy-account-host.js';
 const exits=new BrowserExitHost();
 const googleUltra=new GoogleUltraHost();
+const agyAccounts=new AgyAccountHost();
 const browser=createMacBrowserHandlers(undefined,key=>exits.socketPath(key));
 export default experimental_defineHostEntry({contract:browserHostContract,handlers:{
  nativeProbeCapabilities:async input=>nativeProbeCapabilities(input.executorId),
@@ -23,4 +25,5 @@ export default experimental_defineHostEntry({contract:browserHostContract,handle
  list:async(input,context)=>{context.signal.throwIfAborted();return browser.list(input);},
  ...exits.handlers,
  ...googleUltra.handlers,
-},dispose:()=>{googleUltra.dispose();return exits.dispose();}});
+ ...agyAccounts.handlers,
+},dispose:()=>{googleUltra.dispose();agyAccounts.dispose();return exits.dispose();}});

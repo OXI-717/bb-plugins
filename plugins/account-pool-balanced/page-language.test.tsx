@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { afterEach, expect, it } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { UI_LANGUAGE_KEY } from "./ui-language";
+import { agyMachinesFixture } from "./src/agy-machines-fixture.js";
 import { codexResetSource } from "./src/codex-reset-wire.js";
 import { DEFAULT_ACCOUNT_POOL_CONFIG, EMPTY_FAMILY_WEEKLY, providerSchema, type AccountSummary } from "./src/contracts.js";
 
@@ -113,7 +114,7 @@ it("translates the menus and the dialogs", async () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(ui.queryByRole("dialog")).toBeNull());
   }
-  for (const [provider, item] of [["claude", /^Sign in to Claude/], ["codex", /^Sign in to Codex/], ["claude", /^Add API key/], ["agy", /^Sign in to Antigravity/]] as const) {
+  for (const [provider, item] of [["claude", /^Sign in to Claude/], ["codex", /^Sign in to Codex/], ["claude", /^Add API key/]] as const) {
     press(within(document.getElementById(`pool-provider-${provider}`)!).getByRole("button", { name: "Add account" }));
     const entry = await ui.findByRole("menuitem", { name: item });
     expect(russian()).toEqual([]);
@@ -125,6 +126,27 @@ it("translates the menus and the dialogs", async () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(ui.queryByRole("dialog")).toBeNull());
   }
+});
+
+it("translates connecting an Antigravity account", async () => {
+  localStorage.setItem(UI_LANGUAGE_KEY, "en");
+  const f = agyMachinesFixture({ now: () => now, machines: { "host-two": { installed: false } } }), agy = f.create();
+  await agy.initialize();
+  const ui = open(Object.fromEntries((["status", "connect", "check", "loginStart", "loginProgress", "loginSubmit", "loginCancel"] as const)
+    .map(method => [`agyAccounts.${method}`, (input: any) => (agy[method] as (input: any) => Promise<any>)(input)])));
+  await ui.findByRole("button", { name: "Open claude@example.com" });
+  fireEvent.click(await within(document.getElementById("pool-provider-agy")!).findByRole("button", { name: "Add account" }));
+  const dialog = within(await ui.findByRole("dialog"));
+  await dialog.findByText("This machine has no command for connecting Antigravity.");
+  expect(russian()).toEqual([]);
+  fireEvent.click(dialog.getByRole("button", { name: "Continue" }));
+  fireEvent.click(await within(ui.baseElement).findByRole("button", { name: "Sign in" }));
+  const code = await within(ui.baseElement).findByLabelText(/^2\./);
+  expect(russian()).toEqual([]);
+  fireEvent.change(code, { target: { value: "code-for-anna" } });
+  fireEvent.click(within(ui.baseElement).getByRole("button", { name: "Finish sign-in" }));
+  await within(ui.baseElement).findByText("Done, the account is working");
+  expect(russian()).toEqual([]);
 });
 
 it("translates an empty pool", async () => {

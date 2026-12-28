@@ -10,6 +10,7 @@ import {BrowserLaunchError,closedSignInHosts,extractBrowserLaunchErrorCode,ianaT
 import {readVpnEvidence} from './vpn-policy.js';
 import {browserExitMethods,exitKeySchema} from './browser-exit-wire.js';
 import {googleUltraHostMethods} from './google-ultra-wire.js';
+import {agyAccountHostMethods} from './agy-account-wire.js';
 import {POOL_SERVER,type BrowserExitTunnels} from './browser-exit-tunnels.js';
 import {EgressUnavailable,type BrowserExit} from './account-egress.js';
 
@@ -35,6 +36,7 @@ export const browserHostContract=defineRpcContract({
  list:{input:listInput,output:z.array(rowSchema).max(256)},
  ...browserExitMethods,
  ...googleUltraHostMethods,
+ ...agyAccountHostMethods,
 });
 type OpenInput=z.infer<typeof openInput>;
 export type BrowserRoute=Pick<OpenInput,'proxyUrl'|'exitKey'|'timezone'>;
@@ -79,7 +81,7 @@ function exitFailureMessage(error:unknown,serverExit:boolean):string|null{
   default:return null;
  }
 }
-function remoteOpenFailureMessage(error:unknown,context:{routed:boolean;signIn:boolean}):string{
+function remoteOpenFailureMessage(error:unknown,context:{routed:boolean}):string{
  const code=extractBrowserLaunchErrorCode(error);
  switch(code){
   case 'proxy_connect_timeout':
@@ -95,9 +97,7 @@ function remoteOpenFailureMessage(error:unknown,context:{routed:boolean;signIn:b
   case 'vpn_unverified':
    return 'Account browser did not open: verified Mac VPN (verified_ipv4) is required. Check VPN on the Mac and retry.';
   case 'helium_running':
-   return context.signIn
-    ? 'Sign-in browser did not open: Helium is already running without a live transport supervisor. Close Helium once on the Mac, then click sign-in again.'
-    : 'Account browser did not open: Helium is already running without a live transport supervisor. Close Helium once on the Mac and retry.';
+   return 'Account browser did not open: Helium is already running without a live transport supervisor. Close Helium once on the Mac and retry.';
   case 'helium_missing':
    return 'Account browser did not open: Helium browser is not installed on the selected Mac host.';
   case 'proxy_required':
@@ -111,9 +111,7 @@ function remoteOpenFailureMessage(error:unknown,context:{routed:boolean;signIn:b
   case 'browser_exited':
    return 'Account browser did not open: Helium exited during launch on the Mac. Retry or check Helium on the Mac.';
   default:
-   return context.signIn
-    ? 'Remote sign-in browser did not confirm launch. Check the Mac before retrying. On first sign-in, close Helium once to prepare the new profile, then click sign-in again.'
-    : 'Remote account browser did not confirm launch. Check the Mac before retrying.';
+   return 'Remote account browser did not confirm launch. Check the Mac before retrying.';
  }
 }
 export function createBrowserRouter(options:BrowserRouterOptions){
@@ -123,20 +121,6 @@ export function createBrowserRouter(options:BrowserRouterOptions){
   if(options.getHostId()!==id)throw Error('Account browser host changed; retry after checking configuration.');
  }
  return {
-  async openAgyLogin(url:string):Promise<{opened:true}>{
-   const id=options.getHostId();
-   if(id===null)throw Error('Select the Mac account browser host before signing in.');
-   const parsed=new URL(url);
-   if(parsed.origin!=='https://accounts.google.com'||parsed.pathname!=='/o/oauth2/v2/auth'||parsed.username||parsed.password||parsed.hash)throw Error('Invalid Google authorization URL');
-   // A stable onboarding profile is separate from every imported account profile.
-   const onboarding:BrowserAccount={id:'01f92891-506b-4b5c-b164-035d69bf8288',provider:'agy',label:'Antigravity sign-in',email:null};
-   const accounts=await inventory();
-   if(accounts.some(a=>a.id===onboarding.id))throw Error('Onboarding profile identity collision');
-   const input=openInput.parse({accounts:[...accounts,onboarding],...(options.routedAccountIds?{routedAccountIds:options.routedAccountIds()}:{}),accountId:onboarding.id,url});
-   await target(id);
-   try{return browserHostContract.open.output.parse(await options.callHost('open',input,id));}
-   catch(error){throw Error(remoteOpenFailureMessage(error,{routed:false,signIn:true}));}
-  },
   async open(query:string,url?:string):Promise<{opened:true;local?:OpenAccountBrowserResult}>{
    const id=options.getHostId();
    const accounts=await inventory();const account=resolveAccount(accounts,query);
@@ -149,7 +133,7 @@ export function createBrowserRouter(options:BrowserRouterOptions){
     :browserHostContract.open.output.parse(await options.callHost('open',
      openInput.parse({accounts,...(routedAccountIds?{routedAccountIds}:{}),accountId:account.id,...(url===undefined?{}:{url}),...route}),id));
    const failed=(error:unknown)=>id===null?explained(error,viaServer)
-    :Error(exitFailureMessage(error,viaServer)??remoteOpenFailureMessage(error,{routed:Boolean(exit),signIn:false}));
+    :Error(exitFailureMessage(error,viaServer)??remoteOpenFailureMessage(error,{routed:Boolean(exit)}));
    if(exit?.serverKey===undefined){
     try{return await open(exit?{proxyUrl:exit.proxyUrl,...(exit.timezone?{timezone:exit.timezone}:{})}:{});}
     catch(error){throw failed(error);}

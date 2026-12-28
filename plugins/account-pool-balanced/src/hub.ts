@@ -23,7 +23,6 @@ import { EgressUnavailable, type AccountRoute, type AccountEgress } from "./acco
 import { providerBudgetQuota, providerEvidenceFromUsage, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
 import {AccountStartPacing, RECOVERY_WINDOW_MS} from "./account-start-pacing.js";
 import { AccountAdmission, AdmissionUnavailable, ACCOUNT_QUEUE_MAX_WAIT_MS } from "./account-admission.js";
-import {createAgyAdapter} from "./agy-adapter.js";
 import { observeCodexQuotaHeaders } from './codex-quota-observation.js';
 import { zaiBudgetQuota, ZAI_BUDGET_MAX_AGE_MS } from './zai-budget.js';
 import { upstreamContentType, RequestJournal, newTrace, observationSchema, type Trace, type Observation } from "./request-journal.js";
@@ -163,13 +162,11 @@ interface HubOptions {
   pinnedRouteAccount?: (sessionKey:string)=>string|null;
   /** Placement preference only: load must not move an eligible home account. */
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
-  nativeAgyManaged?:()=>boolean;
   onCatalog?: (event: CatalogDiagnostic) => void;
   onCatalogTiming?: (read: CatalogTimeline) => void;
   onCursorQuota?: import("./cursor-quota-retry.js").CursorBackground["report"];
   journal?: RequestJournal;
   route: string;
-  agyModels?:(ids:string[])=>Promise<void>;
   accounts: AccountStore;
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
@@ -770,7 +767,6 @@ export class AccountPoolHub {
   private async handleRequest(request: Request, provider: PoolProvider, catalogTrace?: CatalogTrace): Promise<Response> {
     const maintenanceSignal = this.options.maintenance?.signal;
     const adapter = this.adapter(provider);
-    if(provider==='agy'&&this.options.nativeAgyManaged?.())return this.errorResponse(adapter,request,410,'Use the managed official Antigravity executor.');
     const token = this.requestToken(request, adapter);
     const context = this.options.hubTokens.authenticateContext
       ? await this.options.hubTokens.authenticateContext(token)
@@ -1076,7 +1072,8 @@ export class AccountPoolHub {
     }
     const accounts = allAccounts.filter(
       (account) =>
-        !(account.provider==='agy'&&this.options.nativeAgyManaged?.())&&
+        // Left by a sign-in of earlier versions: Pooler has no way to Google of its own any more.
+        account.provider!=='agy'&&
         (account.enabled || (force && accountId !== undefined)) &&
         (account.kind === "oauth" ||
           this.adapter(account.provider).refreshesApiKeyUsage === true) &&
@@ -3792,9 +3789,7 @@ export function createHub(options: {
   manualRouteAccount?: (sessionKey:string)=>Promise<string|null>;
   pinnedRouteAccount?: (sessionKey:string)=>string|null;
   routeCompatible?: (accountId:string,sessionKey:string|null)=>boolean;
-  nativeAgyManaged?:()=>boolean;
   route: string;
-  agyModels?:(ids:string[])=>Promise<void>;
   accounts: AccountStore;
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
@@ -3838,7 +3833,6 @@ export function createHub(options: {
 }): AccountPoolHub {
   const upstreamHosts = options.upstreamHosts ?? createUpstreamHosts("", keptOrigins(options.getSettings()));
   const adapters: ReadonlyMap<PoolProvider, ProviderAdapter> = new Map([
-    ["agy",createAgyAdapter(options.agyModels)],
     [
       "claude",
       createClaudeAdapter({
@@ -3924,7 +3918,6 @@ export function createHub(options: {
   return new AccountPoolHub({
     maintenance: options.maintenance,
     codexResetSignals: options.codexResetSignals,
-    nativeAgyManaged: options.nativeAgyManaged,
     route: options.route,
     accounts: options.accounts,
     quotas: options.quotas,

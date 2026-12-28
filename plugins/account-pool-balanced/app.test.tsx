@@ -568,7 +568,7 @@ describe("Account Pool settings", () => {
     expect(within(overview).queryByText("Выбирается для сеанса")).toBeNull();
     expect(slot.queryByText("В пуле нет аккаунтов")).toBeNull();
     expect(slot.getByRole("switch", {name: "Направлять треды Antigravity"})).toBeTruthy();
-    expect(slot.rpcCalls.some(call => call.method.startsWith("agyLogin."))).toBe(false);
+    expect(slot.rpcCalls.some(call => call.method === "agyAccounts.loginStart")).toBe(false);
   });
   it("keeps managed routing available when the route was previously disabled", async () => {
     const slot=render([], {
@@ -586,7 +586,7 @@ describe("Account Pool settings", () => {
     const slot=render([], {"native.accounts":()=>{throw Error("registry unavailable");}});
     await slot.findByText("Не удалось загрузить аккаунты: registry unavailable");
     expect(slot.getByRole("switch", {name:"Направлять треды Antigravity"})).toBeTruthy();
-    expect(slot.rpcCalls.some(call=>call.method.startsWith("agyLogin."))).toBe(false);
+    expect(slot.rpcCalls.some(call=>call.method === "agyAccounts.loginStart")).toBe(false);
   });
   it("checks the selected lease and refreshes status after a confirmed stop", async () => {
     const leaseId = "11111111-1111-4111-8111-111111111111";
@@ -1348,17 +1348,16 @@ describe("Account Pool settings", () => {
     ).toContain("ABCD-1234");
   });
 
-  it("offers Antigravity Google login without paid key or local credential import",async()=>{
-    const slot=render([],{'agyLogin.cancel':()=>({cancelled:true}),'agyLogin.start':()=>({sessionId:'synthetic-session',authorizeUrl:'https://accounts.google.com/o/oauth2/v2/auth',expiresAt:Date.now()+600000})});
+  it("opens the connection of Antigravity at once, with nothing to paste or import",async()=>{
+    const slot=render([],{'agyAccounts.status':()=>({machines:[{hostId:'host-one',name:'Laptop',state:'ready',client:'ok'}],exits:[{id:'exit-one',label:'Exit one',free:true,hostIds:['host-one']}],accounts:[]})});
     await slot.findByRole('switch',{name:'Направлять треды Antigravity'});
-    const buttons=await slot.findAllByRole('button',{name:'Добавить аккаунт'});
-    fireEvent.pointerDown(buttons[4]!);
-    fireEvent.click(await slot.findByText('Вход в Antigravity',{selector:'span.block'}));
-    expect(await slot.findByLabelText('Код авторизации Google')).toBeTruthy();
-    expect(slot.queryByText('Добавить API-ключ…')).toBeNull();
-    expect(slot.queryByText('Импорт с этой машины')).toBeNull();
-    fireEvent.click(slot.getByRole('button',{name:'Закрыть'}));
-    await waitFor(()=>expect(slot.rpcCalls).toContainEqual({method:'agyLogin.cancel',input:{sessionId:'synthetic-session'}}));
+    fireEvent.click(await providerSection('agy').findByRole('button',{name:'Добавить аккаунт'}));
+    const dialog=within(await slot.findByRole('dialog',{name:'Новый аккаунт Antigravity'}));
+    expect(dialog.getByRole('checkbox',{name:'Laptop'})).toBeTruthy();
+    expect(dialog.queryByRole('textbox')).toBeNull();
+    fireEvent.click(dialog.getByRole('button',{name:'Отмена'}));
+    await waitFor(()=>expect(slot.queryByRole('dialog')).toBeNull());
+    expect(slot.rpcCalls.filter(({method})=>method.startsWith('agyAccounts.')).every(({method})=>method==='agyAccounts.status')).toBe(true);
   });
 
   it("shows Devin daily and weekly usage and remaining percentages on the row and card", async () => {
@@ -2574,7 +2573,8 @@ it('does not offer add-without-sign-in for providers without a draft lifecycle',
  const slot=render([]);
  await slot.findByRole('switch',{name:'Направлять треды Antigravity'});
  const addButtons=await slot.findAllByRole('button',{name:'Добавить аккаунт'});
- for(const index of [2,4,8]){
+ // Antigravity has its own way without a menu.
+ for(const index of [2,8]){
   fireEvent.pointerDown(addButtons[index]!);
   await waitFor(()=>expect(slot.queryAllByRole('menu').length).toBeGreaterThan(0));
   expect(slot.queryByText('Добавить без входа…')).toBeNull();

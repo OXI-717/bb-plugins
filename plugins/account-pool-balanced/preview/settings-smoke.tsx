@@ -1,4 +1,5 @@
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { agyMachinesFixture } from "../src/agy-machines-fixture.js";
 import { ACCOUNT_POOL_ACCOUNTS_CHANGED } from "../src/realtime.js";
 import type { fixture } from "./fixtures.js";
 
@@ -46,6 +47,15 @@ if (scenario.startsWith("__canary_")) {
   let switchedOff = false;
   const ultra = data["googleUltra.status"];
   const ultraMachine = () => ultra.machines[0]!.info!;
+  const machines = agyMachinesFixture({machines: {"host-one": {name: "example-laptop"}, "host-two": {name: `example-server-${"long-name-".repeat(5)}`}}});
+  const connections = machines.create();
+  await connections.initialize();
+  /** The accounts that the page makes here, as the server lists them. */
+  const connected = () => Object.entries(machines.pool).map(([accountId, {label, email, hostIds, enabled}]) => {
+    const account = data["native.accounts"].accounts[0]!;
+    return {...account, accountId, label, executors: hostIds.map(hostId => ({id: `${accountId}-${hostId}`, hostId, enabled: enabled.includes(hostId), autopilotAllowed: false})),
+      summary: {...account.summary!, id: accountId, label, email, enabled: enabled.length > 0, status: enabled.length > 0 ? "ready" as const : "disabled" as const}};
+  });
   let reservedSlots: number | undefined;
   let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
@@ -67,12 +77,16 @@ if (scenario.startsWith("__canary_")) {
           executors: account.executors.map(executor => ({...executor, enabled: false})), summary: {...account.summary!, enabled: false, eligible: false, status: "disabled" as const,
             // One of them runs under a launcher that cannot stop on request.
             closedChats: {open: 3, lasting: 1}}}))};
+        if (scenario === "google-connect") return {...data["native.accounts"], accounts: [...data["native.accounts"].accounts, ...connected()]};
         return reservedSlots === undefined ? data["native.accounts"] : {...data["native.accounts"],
           accounts: data["native.accounts"].accounts.map(account => ({...account, reservedSlots}))};
       },
       "journal.list": () => data["journal.list"],
       "projects.list": () => data["projects.list"],
       "googleUltra.status": () => structuredClone(ultra),
+      "agyAccounts.status": () => scenario === "google-connect" ? connections.status() : data["agyAccounts.status"],
+      ...Object.fromEntries((["connect", "check", "repair", "loginStart", "loginProgress", "loginSubmit", "loginCancel"] as const)
+        .map(method => [`agyAccounts.${method}`, (input: unknown) => connections[method](input as never)])),
       "googleUltra.loginStart": () => data["googleUltra.loginStart"],
       "googleUltra.loginProgress": () => ({state: "waiting"}),
       "googleUltra.loginCancel": () => null,

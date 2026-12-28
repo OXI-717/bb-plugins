@@ -152,6 +152,7 @@ export function knownUpdateError(cause: unknown, t?: Copy): string | null {
   if (text.includes("native-executor-busy")) return err.executorBusy;
   if (text.includes("An account with this name exists already")) return err.nameExists;
   if (text.includes("No more Google accounts can be added")) return err.maxAccounts;
+  if (text.includes("native-machine-unchecked")) return err.machineUnchecked;
   if (text.includes("native-account-enabled")) return err.accountEnabled;
   if (text.includes("native-projects-ambiguous")) return err.projectsAmbiguous;
   if (text.includes("native-selection-changed") || text.includes("native-projects-changed")) return err.selectionChanged;

@@ -18,9 +18,10 @@ import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExe
   type NativeCallersUpdateInput,type NativeCallersUpdateResult,type NativeExecutorCallers,type NativeLeaseDetail,
   type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,type NativePriorityThreads,
   type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
-import type {AgyOAuthLogin} from "./agy-oauth-login.js";
 import {googleUltraRpc} from "./google-ultra-wire.js";
 import type {GoogleUltraPanel} from "./google-ultra-panel.js";
+import {agyAccountRpc} from "./agy-account-wire.js";
+import type {AgyAccounts} from "./agy-accounts.js";
 import {nativeAddAccountInputSchema,nativeAddAccountResultSchema,nativeEgressInputSchema,nativeEgressViewSchema,nativeSetEgressInputSchema,
   nativeSetEgressResultSchema,type NativeAddAccountResult,type NativeEgressRef,type NativeEgressView,type NativeSetEgressResult} from './native-egress-wire.js';
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
@@ -246,10 +247,6 @@ export const accountPoolRpcContract = defineRpcContract({
     input: loginCompleteInputSchema,
     output: accountSchema,
   },
-  "agyLogin.openBrowser": {input:z.object({sessionId:z.string().min(1).max(128)}).strict(),output:z.object({opened:z.literal(true)}).strict()},
-  "agyLogin.start": {input:z.null(),output:z.object({sessionId:z.string().min(1).max(128),authorizeUrl:z.string().url(),expiresAt:z.number().int().positive()}).strict()},
-  "agyLogin.complete": {input:z.object({sessionId:z.string().min(1).max(128),pasted:z.string().trim().min(1).max(16384)}).strict(),output:accountSchema},
-  "agyLogin.cancel": {input:z.object({sessionId:z.string().min(1).max(128)}).strict(),output:z.object({cancelled:z.literal(true)}).strict()},
   "codexLogin.start": {
     input: z.object({accountId: z.string().uuid()}).strict().nullable(),
     output: codexLoginStartSchema,
@@ -295,6 +292,7 @@ export const accountPoolRpcContract = defineRpcContract({
     output: adminJournalPageSchema,
   },
   ...googleUltraRpc,
+  ...agyAccountRpc,
 });
 
 /** Exhaustive classification of every RPC method in `accountPoolRpcContract`. */
@@ -309,11 +307,13 @@ export const RPC_JOURNAL_METHODS: Record<
   "account.list": "read", "projects.list": "read", "account.refreshUsage": "read", "vpnPolicy.get": "read",
   "config.get": "read", "status.get": "read", "status.routedThreads": "read", "remoteSubscription.refresh": "read",
   "journal.list": "read", "googleUltra.status": "read", "googleUltra.loginProgress": "read",
-  "login.start": "session", "login.reauthorize": "session", "agyLogin.openBrowser": "session",
-  "agyLogin.start": "session", "agyLogin.cancel": "session", "codexLogin.start": "session",
+  "agyAccounts.status": "read", "agyAccounts.check": "read", "agyAccounts.loginProgress": "read",
+  "login.start": "session", "login.reauthorize": "session", "codexLogin.start": "session",
   "codexLogin.cancel": "session", "grokLogin.start": "session", "grokLogin.cancel": "session",
   // The panel writes one entry for a sign-in, whichever call learns its end.
   "googleUltra.loginStart": "session", "googleUltra.loginSubmit": "session", "googleUltra.loginCancel": "session",
+  "agyAccounts.loginStart": "session", "agyAccounts.loginSubmit": "session", "agyAccounts.loginCancel": "session",
+  "agyAccounts.connect": "native.connect-machine", "agyAccounts.repair": "native.repair",
   "googleUltra.setProject": "google-ultra.project", "googleUltra.logout": "google-ultra.logout",
   "account.add": "account.add", "account.remove": "account.remove", "account.enable": "account.enable",
   "account.disable": "account.disable", "account.setModelRules": "account.model-rules",
@@ -322,7 +322,7 @@ export const RPC_JOURNAL_METHODS: Record<
   "account.setEmail": "account.email", "account.setPriority": "account.priority", "account.setRole": "account.role",
   "account.setDrainOnce": "account.drain", "account.setCap": "account.cap", "account.reorder": "account.reorder",
   "routing.set": "routing.set", "config.set": ["config.set", "config.vpn-only", "config.weekly-rule"],
-  "login.complete": "account.add", "agyLogin.complete": "account.add", "codexLogin.poll": "account.add", "grokLogin.poll": "account.add",
+  "login.complete": "account.add", "codexLogin.poll": "account.add", "grokLogin.poll": "account.add",
   "token.rotate": "token.rotate", "bypass.set": "bypass.set", "thread.switchAccount": "thread.switch-account",
   "egress.proxy": "egress.proxy", "egress.registerProxy": "egress.register-proxy", "egress.bind": "egress.bind",
   "egress.configure": "egress.configure", "egress.retire": "egress.retire",
@@ -422,8 +422,6 @@ export function createRpcHandlers(
   threadAccount: (threadId: string) => Promise<ThreadAccountStatus> = async () => ({ state: "unobserved", account: null, lastUsedAt: null }),
   projectsList: () => Promise<Array<{ id: string; name: string }>> = async () => [],
   openBrowser: (input: BrowserOpenInput) => Promise<{ opened: true }> = async () => { throw new Error("Account browser unavailable"); },
-  agyLogin?: AgyOAuthLogin,
-  openAgyBrowser:(url:string)=>Promise<{opened:true}>=async()=>{throw Error("Sign-in browser unavailable");},
   egress?:AccountEgress,
   grokLogin?: GrokDeviceLogin,
   nativeAccounts: () => Promise<NativeAccounts> = async () => ({managed: false, accounts: []}),
@@ -440,9 +438,11 @@ export function createRpcHandlers(
   subscription?: Pick<RemoteSubscriptionClient, "status" | "set" | "refresh" | "clear"> | null,
   adminJournal?: Pick<AdminJournal, "list">,
   googleUltra?: Pick<GoogleUltraPanel, "status" | "start" | "progress" | "submit" | "cancel" | "setProject" | "logout">,
+  agyAccounts?: Pick<AgyAccounts, "status" | "connect" | "check" | "repair" | "loginStart" | "loginProgress" | "loginSubmit" | "loginCancel">,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const external = () => { if (!subscription) throw Error(PINNED_SUBSCRIPTION); return subscription; };
   const ultra = () => { if (!googleUltra) throw Error("Google AI Ultra sign-in unavailable"); return googleUltra; };
+  const agy = () => { if (!agyAccounts) throw Error("Antigravity connections unavailable"); return agyAccounts; };
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
     "codexResets.status": () => codexResetStatus(),
@@ -543,10 +543,6 @@ export function createRpcHandlers(
       return login.start(accountId);
     },
     "login.complete": (input) => login.complete(input),
-    "agyLogin.openBrowser":({sessionId})=>{if(!agyLogin)throw Error("Antigravity login unavailable");return openAgyBrowser(agyLogin.authorizationUrl(sessionId));},
-    "agyLogin.start":()=>{if(!agyLogin)throw Error('Antigravity login unavailable');return agyLogin.start();},
-    "agyLogin.complete":async({sessionId,pasted})=>{if(!agyLogin)throw Error('Antigravity login unavailable');return operations.addAgyOAuth(await agyLogin.complete(sessionId,pasted));},
-    "agyLogin.cancel":({sessionId})=>{if(!agyLogin)throw Error('Antigravity login unavailable');agyLogin.cancel(sessionId);return {cancelled:true};},
     "codexLogin.start": (input) => codexLogin.start(input?.accountId),
     "codexLogin.poll": (input) => codexLogin.poll(input),
     "codexLogin.cancel": (input) => ({
@@ -585,5 +581,13 @@ export function createRpcHandlers(
     "googleUltra.loginCancel": input => ultra().cancel(input),
     "googleUltra.setProject": input => ultra().setProject(input),
     "googleUltra.logout": input => ultra().logout(input),
+    "agyAccounts.status": () => agy().status(),
+    "agyAccounts.connect": input => agy().connect(input),
+    "agyAccounts.check": input => agy().check(input),
+    "agyAccounts.repair": input => agy().repair(input),
+    "agyAccounts.loginStart": input => agy().loginStart(input),
+    "agyAccounts.loginProgress": input => agy().loginProgress(input),
+    "agyAccounts.loginSubmit": input => agy().loginSubmit(input),
+    "agyAccounts.loginCancel": input => agy().loginCancel(input),
   };
 }

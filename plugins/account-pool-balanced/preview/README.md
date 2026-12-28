@@ -23,7 +23,9 @@ each kind of provider, a menu and a dialog, and looks for forgotten Russian text
 The unavailable
 exit case opens an account card with a failed exit and names from a script.
 The fixed exit case opens the card of a provider whose exit cannot be chosen.
-The Google exit case adds an account and chooses its exit.
+The Google exit case opens a prepared account and chooses its exit.
+The Google connection case runs the real service over two machines in memory: machines, exit, a dialog closed
+halfway, a sign-in on each machine and the block of the card.
 The thread cases open the dialog of the thread header: moving a begun Google chat, taking it
 back, and the reason when its launcher cannot stop on request.
 The failed refresh case starts with a successful HTTP account snapshot and

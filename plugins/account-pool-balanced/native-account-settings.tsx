@@ -20,6 +20,8 @@ const utc = (at: number) => `${new Date(at).toISOString().replace('T', ' ').slic
 export interface AccountCardParts {
   /** «Доступ и маршрут»: how much the account does at once, when it has a number of its own. */
   capacity?: ReactNode;
+  /** How the official client is connected on every machine. Open while something there needs the owner. */
+  connection?: {attention: boolean; exit: string | null; content: ReactNode};
   /** The block of the provider: what no other provider has. */
   specifics?: AccountSpecific[];
   accountId?: string;

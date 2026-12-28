@@ -19,11 +19,6 @@ returned. Each account has `accountId`, conservative `eligible`, `heldUntil`, `s
 `budgetReady`, `reason`, `coverage`, `usage` and `windows`. A ready window contains
 `id`, `remainingPercent`, `resetAt` (epoch milliseconds, nullable when the source does not promise it), and `durationMinutes`
 (null for Cursor's calendar billing cycle). Empty windows mean unknown, not 100%.
-Antigravity uses opaque `group:GROUPHASH:BUCKETHASH` IDs; names and descriptions
-are not copied into budget output. Group windows are not relabeled weekly, nor
-are they mapped to arbitrary model IDs. A conservative consumer must check every
-reported group; an absolute remaining amount without its denominator cannot
-become a percentage. Empty/disabled/partial groups refuse strict proof.
 
 A snapshot timestamp is not the evidence timestamp: use `usage.observedAt`.
 
@@ -34,7 +29,7 @@ A snapshot timestamp is not the evidence timestamp: use `usage.observedAt`.
 | OpenCode Go | Existing usage collector | `fiveHour`, `weekly`, `monthly` |
 | Cursor | Existing plan-usage collector | `billingCycle` (plan only, not on-demand spending) |
 | NeuralDeep | Existing `/v1/limits` collector | `session`, `weekly` chat ratios and provider `can_request` decision |
-| Antigravity | Native CCPA `retrieveUserQuotaSummary`, existing scheduler | All reported group/bucket fractions and resets |
+| Antigravity | None here: Google's official client sends the requests. Its quotas are in `bb pool status` | `supported:false`, unknown |
 | Devin | No numeric collector contract implemented | `supported:false`, unknown |
 
 Do not treat a missing family window as proof that a model family has no limit.
@@ -62,9 +57,7 @@ separate TTL changes neither Codex nor ZAI freshness. Collector failure clears
 strict proof without changing old displayed utilization or account policy.
 Inference headers do not renew proof age; observed quota updates invalidate proof
 until a new complete collector result. Busy/failed collectors can leave evidence
-unavailable. No new timer or on-demand refresh is added. Antigravity replaces its existing
-no-op usage hook with one bounded native quota-summary request through the same
-guarded transport and server-held subscription identity. Other collectors reuse
+unavailable. No new timer or on-demand refresh is added. The collectors reuse
 their existing payloads without additional requests.
 
 `eligible` uses the existing shared-policy account set before model-family
@@ -88,8 +81,6 @@ These endpoints are cached reads only: no quota refresh, secret read, model
 request, account selection, credential issuance or settings mutation. Tests use
 synthetic payloads and local fake hosts. Live source collection, installation and
 consumer admission require their own evidence; source tests do not establish them.
-
-Antigravity source: the native client documents [model quota usage](https://antigravity.google/docs/cli/commands/usage). Its CCPA quota-summary request uses the same server-bound personal subscription project and endpoint as generation; no local host login or paid API fallback is used.
 
 NeuralDeep source: [Limits API](https://neuraldeep.ru/docs/limits-api.md). This integration starts parsing the payload already requested by the existing collector; it does not add a second request or send the provider key to clients.
 

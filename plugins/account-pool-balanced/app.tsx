@@ -4,7 +4,7 @@ import {useCompactHeader} from './narrow-header';
 import {StaleAbove, StaleNote, useKeptData, useStaleText} from './kept-data';
 import { PROVIDER_BUDGET_MAX_AGE_MS } from "./src/contracts";
 import {AccountSpecifics, type AccountSpecific} from './account-specifics';
-import {accountMachines, nativeCardParts, type AccountCardParts} from './native-account-settings';
+import {nativeCardParts, type AccountCardParts} from './native-account-settings';
 import {closedChatsText, knownUpdateError, nativeSummary, nativeThreadView, type NativePatch, type PoolAccount} from './native-account-view';
 import {NativeThreadMove} from './native-thread-move';
 import type {NativeThreadChoices} from './src/native-accounts.js';
@@ -114,6 +114,8 @@ import {
   statusSchema,
 } from "./src/contracts.js";
 import { GoogleUltraSection } from "./google-ultra-section";
+import type { AgyConnectInput, AgyPlace } from "./src/agy-account-wire.js";
+import { AgyConnectDialog, AgyMachines, agyAttention } from "./agy-connection";
 import { DialogFrame } from "./dialog-frame";
 import { NativeDisableAccount } from "./native-disable-account";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
@@ -132,9 +134,10 @@ type DialogState =
       kind: "priority" | "role" | "cap" | "remove";
       accountId: string;
     }
-  | { kind: "claude-login" | "codex-login" | "agy-login" | "grok-login" }
-  | { kind: "draft-account"; provider: "claude" | "codex" | "grok" | "agy"; signIn: boolean }
-  | { kind: "native-login"; accountId: string }
+  | { kind: "claude-login" | "codex-login" | "grok-login" }
+  | { kind: "draft-account"; provider: "claude" | "codex" | "grok" }
+  /** Without an account: a new one. */
+  | { kind: "agy-connect"; accountId: string | null }
   /** The account has chats that stay with it. Null: BB did not name them. */
   | { kind: "native-disable"; accountId: string; chats: NativeAccountChat[] | null }
   | { kind: "api-key"; provider: PoolProvider }
@@ -866,19 +869,18 @@ function AddAccountMenu({
         {prepare?<DropdownMenuItem onSelect={()=>onChoose('draft')}>
           <span><span className="block">{t.draft}</span><span className="block text-xs text-muted-foreground">{t.draftHelp}</span></span>
         </DropdownMenuItem>:null}
-        {(provider === "claude" || provider === "codex" || provider === "agy" || provider === "grok") ? <DropdownMenuItem
+        {(provider === "claude" || provider === "codex" || provider === "grok") ? <DropdownMenuItem
           className="items-start py-2"
           onSelect={() => onChoose("login")}
         >
           <Icon name="UserRound" className="mt-0.5" />
           <span>
             <span className="block">
-              {t.signIn(provider === "claude" ? "Claude" : provider === "agy" ? "Antigravity" : provider === "grok" ? "Grok" : "Codex")}
+              {t.signIn(provider === "claude" ? "Claude" : provider === "grok" ? "Grok" : "Codex")}
             </span>
             <span className="block text-xs text-muted-foreground">
               {provider === "claude"
                 ? t.claudeHelp
-                : provider === "agy" ? prepare ? t.googleClientHelp : t.googleHelp
                 : provider === "grok" ? t.grokHelp : t.codexHelp}
             </span>
           </span>
@@ -895,7 +897,7 @@ function AddAccountMenu({
             </span>
           </span>
         </DropdownMenuItem> : null}
-        {provider !== "codex" && provider !== "agy" ? (
+        {provider !== "codex" ? (
           <>
             {provider === "claude" ? <DropdownMenuSeparator /> : null}
             <DropdownMenuItem
@@ -1162,6 +1164,8 @@ function AccountPoolSettings() {
   const nativeRead = useKeptData<NativeAccounts>(() => rpc.call("native.accounts", null));
   // One question for all Google accounts: BB knows about chats that were archived or moved elsewhere, this page does not.
   const waitingRead = useKeptData(() => rpc.call("native.waitingChats", null), { key: nativeRead.data?.accounts.length ? "" : null, every: 60_000, again: nativeChatsRevision(nativeRead.data) });
+  /** The machines answer this themselves, so it is read once and after every action, never on a schedule. */
+  const agyRead = useKeptData(() => rpc.call("agyAccounts.status", null), { poll: false });
   const configRead = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { poll: false });
   const { data: status, refresh } = statusRead, { data: nativeAccounts, refresh: refreshNative } = nativeRead;
   const { data: config, refresh: refreshConfig, set: applyConfig } = configRead;
@@ -1217,7 +1221,6 @@ function AccountPoolSettings() {
   );
   const [quotaCheck, setQuotaCheck] = useState<QuotaCheck | null>(null);
   const [exitSaves, setExitSaves] = useState(0);
-  const [agyStep,setAgyStep]=useState<{sessionId:string;authorizeUrl:string;expiresAt:number}|null>(null);
   const [grokStep, setGrokStep] = useState<GrokDeviceLoginStart | null>(null);
   const [loginDone, setLoginDone] = useState<string | null>(null);
   const [reauthorizeAccountId, setReauthorizeAccountId] = useState<string | null>(null);
@@ -1342,8 +1345,8 @@ function AccountPoolSettings() {
       if (timer !== null) clearTimeout(timer);
     };
   }, [grokStep, loginDone, refresh, rpc]);
-  // The server lists either signed-in Google accounts or those of the official client, never both.
-  const managedAgy = nativeAccounts?.managed !== false;
+  // Accounts that Pooler once signed in itself stay in the list only until they are removed: nothing serves them.
+  const managedAgy = nativeAccounts?.managed !== false || nativeAccounts.accounts.length > 0;
   const accounts: PoolAccount[] = [
     ...(status?.accounts ?? []).filter(account => !managedAgy || account.provider !== "agy"),
     ...(managedAgy ? nativeAccounts?.accounts ?? [] : []).map(nativeSummary)
@@ -1488,11 +1491,6 @@ function AccountPoolSettings() {
       setCodexStep(await rpc.call("codexLogin.start", targetAccountId ? {accountId: targetAccountId} : null));
     });
   }
-  async function startAgy():Promise<void>{
-    if(agyStep)void rpc.call('agyLogin.cancel',{sessionId:agyStep.sessionId}).catch(()=>undefined);
-    setAgyStep(null);setPastedCode('');setLoginDone(null);setDialog({kind:'agy-login'});
-    await run('agy-login',async()=>setAgyStep(await rpc.call('agyLogin.start',null)));
-  }
   async function startGrok(targetAccountId?: string): Promise<void> {
     if (grokStep !== null) void rpc.call("grokLogin.cancel", { sessionId: grokStep.sessionId }).catch(() => undefined);
     setBrowserError(null);
@@ -1510,13 +1508,10 @@ function AccountPoolSettings() {
     provider: PoolProvider,
     choice: "login" | "import" | "api-key" | "draft",
   ): Promise<void> {
-    // The official Google client signs in on the machine of an account, so the account comes first.
-    const signsInLater=provider==='agy'&&managedAgy;
-    if(choice==='draft'||signsInLater){if(provider!=='claude'&&provider!=='codex'&&provider!=='grok'&&!signsInLater)return;setDraftEmail("");setDraftLabel("");setError(null);
-      setDialog({kind:"draft-account",provider:signsInLater?'agy':provider as 'claude'|'codex'|'grok',signIn:choice==='login'});return;}
+    if(choice==='draft'){if(provider!=='claude'&&provider!=='codex'&&provider!=='grok')return;setDraftEmail("");setDraftLabel("");setError(null);
+      setDialog({kind:"draft-account",provider});return;}
     if (choice === "login") {
-      if (provider === "agy") await startAgy();
-      else if (provider === "grok") await startGrok();
+      if (provider === "grok") await startGrok();
       else if (provider === "claude") await startClaude();
       else await startCodex();
       return;
@@ -1651,10 +1646,9 @@ function AccountPoolSettings() {
   function closeDialog(): void {
     if (dialog?.kind === "codex-login" && codexStep !== null)
       void rpc.call("codexLogin.cancel", { sessionId: codexStep.sessionId });
-    if(dialog?.kind==="agy-login"&&agyStep)void rpc.call("agyLogin.cancel",{sessionId:agyStep.sessionId}).catch(()=>undefined);
     if (dialog?.kind === "grok-login" && grokStep !== null)
       void rpc.call("grokLogin.cancel", { sessionId: grokStep.sessionId }).catch(() => undefined);
-    setAgyStep(null);setPastedCode("");
+    setPastedCode("");
     if (dialog?.kind === "api-key") setApiKey("");
     setDialog(null);
     setBrowserError(null);
@@ -1722,7 +1716,28 @@ function AccountPoolSettings() {
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
   const chatsChanged = nativeChatsRevision(nativeAccounts);
   /** What stands in the common blocks of the card where the official Google client needs a control of its own. */
-  const cardParts = (account: PoolAccount): AccountCardParts => account.native ? nativeCardParts({
+  const agyShared = agyRead.data && {
+    status: agyRead.data, refresh: async () => { await Promise.all([agyRead.refresh(), refreshNative()]); }, time: (at: number) => t.time.zoned(moment(at)),
+    rpc: {
+      connect: (input: AgyConnectInput) => rpc.call("agyAccounts.connect", input),
+      check: (input: AgyPlace) => rpc.call("agyAccounts.check", input),
+      repair: (input: AgyPlace) => rpc.call("agyAccounts.repair", input),
+      start: (input: AgyPlace) => rpc.call("agyAccounts.loginStart", input),
+      progress: (input: AgyPlace & { loginId: string }) => rpc.call("agyAccounts.loginProgress", input),
+      submit: (input: AgyPlace & { loginId: string; pasted: string }) => rpc.call("agyAccounts.loginSubmit", input),
+      cancel: (input: AgyPlace & { loginId: string }) => rpc.call("agyAccounts.loginCancel", input),
+    },
+  };
+  /** The machines may have changed since the page was opened, so they are read again. */
+  const connectAgy = (accountId: string | null) => { void agyRead.refresh(); setDialog({ kind: "agy-connect", accountId }); };
+  const agyMachines = (account: PoolAccount): Pick<AccountCardParts, "connection"> => {
+    const view = account.native && agyRead.data?.accounts.find(item => item.accountId === account.id);
+    // Nothing to show until some machine has the command.
+    if (!agyShared || !view || view.exit === null && view.machines.every(machine => machine.state === null)) return {};
+    return { connection: { attention: agyAttention(view), exit: view.exit?.label ?? null,
+      content: <AgyMachines {...agyShared} account={view} signIn={() => connectAgy(account.id)} /> } };
+  };
+  const cardParts = (account: PoolAccount): AccountCardParts => account.native ? { ...agyMachines(account), ...nativeCardParts({
     account: account.native, pending: pending !== null, hosts: status?.hosts ?? [],
     update: patch => void run(`native-${account.id}`, () => updateNative({ accountId: account.id, ...patch })),
     stuck: stuck.some(lease => ownsLease(account, lease)) ? stuckPlaces(stuck.filter(lease => ownsLease(account, lease))) : null,
@@ -1748,7 +1763,7 @@ function AccountPoolSettings() {
       moved: () => void waitingRead.refresh(),
     },
     chatsChanged,
-  }) : {};
+  }) } : {};
   const dragged = ({ id }: { id: string | number }) => accounts.filter(account => account.id === id).map(accountFullName).join();
   /** What a screen reader says while an account is moved. */
   const dragSpeech = { screenReaderInstructions: { draggable: t.account.dragHelp }, announcements: {
@@ -1940,8 +1955,11 @@ function AccountPoolSettings() {
                       ? [...(config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id), provider.id]
                       : (config?.vpnOnlyProviders ?? []).filter(value => value !== provider.id) })} />{t.providers.vpnOnly}
                 </label>
-                {external || (managed && loading) ? null : <AddAccountMenu
-                  prepare={managed || provider.id === "claude" || provider.id === "codex" || provider.id === "grok"}
+                {external || (managed && loading) ? null : provider.id === "agy" ? <Button size="sm" variant="outline" onClick={() => connectAgy(null)}>
+                  <Icon name="Plus" className="size-3.5" />
+                  {t.add.button}
+                </Button> : <AddAccountMenu
+                  prepare={provider.id === "claude" || provider.id === "codex" || provider.id === "grok"}
                   provider={provider.id}
                   onChoose={(choice) => void chooseAdd(provider.id, choice)}
                 />}
@@ -2053,7 +2071,7 @@ function AccountPoolSettings() {
                             pending={pending !== null}
                             refreshing={pending === `refresh-${account.id}`}
                             quotaCheck={quotaCheck?.accountId === account.id ? quotaCheck : null}
-                            reauthorize={() => account.native ? setDialog({ kind: "native-login", accountId: account.id })
+                            reauthorize={() => account.native ? connectAgy(account.id)
                               : void (account.provider === "codex" ? startCodex(account.id) : account.provider === "grok" ? startGrok(account.id) : startClaude(account.id))}
                             act={(action) => void accountAction(account, action)}
                           />
@@ -2581,7 +2599,7 @@ function AccountPoolSettings() {
         {dialog?.kind==='draft-account'?<DialogFrame title={d.draft(PROVIDERS.find(entry=>entry.id===dialog.provider)?.title ?? dialog.provider)} footer={<Button disabled={pending!==null||!draftEmail.trim()} onClick={()=>void run('add-draft',async()=>{
           const added=await rpc.call('account.add',{provider:dialog.provider,source:{kind:'draft',email:draftEmail.trim()},label:draftLabel.trim()||draftEmail.trim(),priority:100});
           setExpandedAccount(added.id);
-          setDialog(dialog.signIn?{kind:'native-login',accountId:added.id}:null);
+          setDialog(null);
         })}>{d.draftCreate}</Button>}>
           <AccountDraftForm email={draftEmail} label={draftLabel} onEmail={setDraftEmail} onLabel={setDraftLabel}/>
           {error?<p role="alert" className="text-sm text-destructive-text">{error.text()}</p>:null}
@@ -2666,27 +2684,17 @@ function AccountPoolSettings() {
             <p className="text-sm text-muted-foreground">
               {d.removeHelp}
             </p>
+            {agyRead.data?.accounts.some(item => item.accountId === selectedAccount.id && item.exit !== null) &&
+              <p className="text-sm text-muted-foreground">{t.agyConnection.removeHelp}</p>}
           </DialogFrame>
         ) : null}
-        {dialog?.kind === "native-login" ? <DialogFrame title={t.login.title("Antigravity")} footer={<Button onClick={closeDialog}>{t.login.done}</Button>}>
-          <p>{t.login.googleOn}{accounts.flatMap(account => account.id === dialog.accountId && account.native ? `: ${accountMachines(account.native, status?.hosts ?? [])}` : [])}{t.login.googleOnEnd}</p>
-          <p>{t.login.googleExit}</p>
-          <p>{t.login.googleCheck}</p>
+        {dialog?.kind === "agy-connect" && !agyShared ? <DialogFrame title={t.agyConnection.title} footer={<Button variant="outline" onClick={closeDialog}>{t.common.close}</Button>}>
+          {agyRead.error === null ? <p role="status" className="text-sm">{t.agyConnection.reading}</p>
+            : <p role="alert" className="text-sm text-destructive-text">{t.agyConnection.unread(errorText(agyRead.error))}</p>}
         </DialogFrame> : null}
-        {dialog?.kind==='agy-login'?<DialogFrame title={t.login.title("Antigravity")} footer={loginDone?<Button onClick={closeDialog}>{t.login.done}</Button>:<Button disabled={!agyStep||!pastedCode.trim()||pending!==null} onClick={()=>void run('agy-complete',async()=>{
-          if(!agyStep)return;
-          const added=await rpc.call('agyLogin.complete',{sessionId:agyStep.sessionId,pasted:pastedCode});
-          setPastedCode('');setAgyStep(null);setLoginDone(added.label);
-        })}>{t.login.finish}</Button>}>
-          {loginDone?<p>{t.login.added(loginDone)}</p>:<>
-            <p>{t.login.agyIntro}</p>
-            <p>{t.login.agyCode}</p>
-            <Button variant="outline" disabled={!agyStep||pending!==null} onClick={()=>agyStep&&run("agy-browser",async()=>{await rpc.call("agyLogin.openBrowser",{sessionId:agyStep.sessionId});})}>{t.login.agyOpen}</Button>
-            <Input aria-label={t.login.agyCodeAria} value={pastedCode} autoComplete="off" spellCheck={false} type="password" onChange={e=>setPastedCode(e.target.value)}/>
-            <p>{t.login.agyLimits}</p>
-          </>}
-          {error?<p role="alert">{error.text()}</p>:null}
-        </DialogFrame>:null}
+        {dialog?.kind === "agy-connect" && agyShared ? <AgyConnectDialog {...agyShared} accountId={dialog.accountId} close={closeDialog}
+          nameAccount={id => accounts.flatMap(account => account.id === id ? accountFullName(account) : [])[0] ?? id}
+          link={url => <AuthorizationUrlRow name="Antigravity" url={url} openUrl={target => navigate.openUrl(target)} />} /> : null}
         {dialog?.kind === "claude-login" ? (
           <LoginDialog
             provider="claude"
@@ -2966,7 +2974,7 @@ function AccountCard({
             <p className="pool-settings-help">{c.autopilotHelp}</p>
             {autopilotError && <p role="alert">{c.autopilotError}</p>}
           </section>
-          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={exitUnavailable(account)} scope={account.exitScope} hosts={hosts} saved={exitSaved} />
+          <AccountEgressForm key={account.id} accountId={account.id} provider={account.provider} unavailable={exitUnavailable(account) && parts.connection?.exit ? a.exitFixed(parts.connection.exit) : exitUnavailable(account)} scope={account.exitScope} hosts={hosts} saved={exitSaved} />
           <section className="pool-settings-section">
             <label className="pool-settings-field pool-settings-inline pool-settings-number"><span>{c.concurrency}</span>
               {parts.capacity ?? <><output aria-label={c.concurrency}>{c.concurrencyShared(account.concurrencyLimit)}</output>
@@ -3000,6 +3008,10 @@ function AccountCard({
           </section>
         </div>
       </details>
+      {parts.connection && <details open={parts.connection.attention ? true : undefined}>
+        <summary>{t.agyConnection.section} <span>{t.agyConnection[parts.connection.attention ? "attention" : "good"]}</span></summary>
+        {parts.connection.content}
+      </details>}
       <details open={account.draft || account.awaitsSignIn ? true : undefined}>
         <summary>{c.actions}</summary>
         <div className="space-y-3 pb-3">
