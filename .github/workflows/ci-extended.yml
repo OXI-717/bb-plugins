@@ -188,6 +188,12 @@ jobs:
       matrix:
         plugin: ${{ fromJSON(inputs.ui_plugins || '[]') }}
         engine: ${{ fromJSON(inputs.ui_engines) }}
+        theme: [all, light, dark]
+        exclude:
+          # WebKit is the slow one: its two themes run side by side.
+          - {engine: chromium, theme: light}
+          - {engine: chromium, theme: dark}
+          - {engine: webkit, theme: all}
     steps:
       - name: Start timer
         run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
@@ -228,13 +234,14 @@ jobs:
         env:
           PLUGIN: ${{ matrix.plugin }}
           ENGINE: ${{ matrix.engine }}
-        run: node scripts/ui-smoke/run.mjs "$PLUGIN" --engine "$ENGINE" --receipts "$RUNNER_TEMP/ui"
+          THEME: ${{ matrix.theme }}
+        run: node scripts/ui-smoke/run.mjs "$PLUGIN" --engine "$ENGINE" --theme "$THEME" --receipts "$RUNNER_TEMP/ui"
       - name: Browser wall time
         if: always()
         run: echo "UI smoke elapsed $(( $(date +%s) - STARTED )) seconds" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ui-${{ matrix.plugin }}-${{ matrix.engine }}
+          name: ui-${{ matrix.plugin }}-${{ matrix.engine }}-${{ matrix.theme }}
           path: ${{ runner.temp }}/ui/card.json
           if-no-files-found: error

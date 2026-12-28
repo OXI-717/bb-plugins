@@ -621,7 +621,13 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertLess(browser.index('bb plugin build .'), browser.index('node scripts/ui-smoke/run.mjs'))
         self.assertIn('ui_engines: ${{ needs.plan.outputs.ui_engines }}', call)
         self.assertIn('engine: ${{ fromJSON(inputs.ui_engines) }}', browser)
-        self.assertIn('run: node scripts/ui-smoke/run.mjs', browser)
+        self.assertIn('run: node scripts/ui-smoke/run.mjs "$PLUGIN" --engine "$ENGINE" --theme "$THEME"', browser)
+        # Each engine sees both themes once: Chromium in one job, WebKit in two.
+        themes = re.search(r'^        theme: \[(.+)\]$', browser, re.MULTILINE)[1].split(', ')
+        excluded = re.findall(r'^          - \{engine: (\w+), theme: (\w+)\}$', browser, re.MULTILINE)
+        self.assertEqual({engine: [t for t in themes if (engine, t) not in excluded] for engine in ('chromium', 'webkit')},
+                         {'chromium': ['all'], 'webkit': ['light', 'dark']})
+        self.assertIn('name: ui-${{ matrix.plugin }}-${{ matrix.engine }}-${{ matrix.theme }}\n', browser)
         self.assertNotIn('continue-on-error', browser)
 
     def assert_gateway_suite(self, workflow, job):
