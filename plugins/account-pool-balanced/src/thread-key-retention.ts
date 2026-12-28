@@ -46,16 +46,17 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
  */
 export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, returned }: ThreadKeyRetentionOptions) {
   const closing = new AbortController();
-  /** Chats that ended but were not finished, or that BB could not tell about. */
-  const pending = new Set<string>();
-  /** Chats that came back from the archive since BB was last asked about them. */
-  const back = new Set<string>();
+  /** The number of events so far. It tells an answer of BB from what happened after the question. */
+  let events = 0;
+  /** Chats that ended but were not finished, or that BB could not tell about, with the event that said so. */
+  const pending = new Map<string, number>();
+  /** The event with which a chat last came back from the archive. */
+  const returnedAt = new Map<string, number>();
   const running = new Set<Promise<unknown>>();
   let removal: Promise<unknown> = Promise.resolve();
 
   const stateOf = async (threadId: string): Promise<"ended" | "wait" | "live" | "unknown"> => {
     let archived = true;
-    back.delete(threadId);
     try {
       const thread = await bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(ANSWER_MS) });
       if (thread.archivedAt === null) return "live";
@@ -69,25 +70,30 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
     return busy(threadId) || (archived && tokens.threadKeyAwaitsUse(threadId)) ? "wait" : "ended";
   };
 
+  /** Taken before BB is asked: the answer is older than every event and every key that comes after it. */
+  const moment = () => ({ keys: tokens.threadKeyMark(), events });
+  const done = (threadId: string, asked: ReturnType<typeof moment>) => {
+    if ((pending.get(threadId) ?? 0) <= asked.events) pending.delete(threadId);
+  };
   /** Asks about some chats and returns those whose keys can go. */
   const ask = async (threadIds: readonly string[]) => {
+    const asked = moment();
     const states = await Promise.all(threadIds.map(async id => [id, await stateOf(id)] as const));
     const ended: string[] = [];
     for (const [id, state] of states) {
       if (state === "ended") ended.push(id);
-      if (state === "live") pending.delete(id);
+      if (state === "live") done(id, asked);
     }
     return { ended, waiting: states.filter(([, state]) => state === "wait").map(([id]) => id),
       complete: states.every(([, state]) => state !== "unknown") };
   };
-  const remove = async (threadIds: readonly string[], mark: number) => {
-    const gone = threadIds.filter(id => !back.has(id));
+  const remove = async (threadIds: readonly string[], asked: ReturnType<typeof moment>) => {
+    const gone = threadIds.filter(id => (returnedAt.get(id) ?? 0) <= asked.events);
     if (closing.signal.aborted || !gone.length) return;
-    // What was given out after the mark belongs to a chat that has come back.
-    const run = tokens.removeThreads(gone, mark);
+    const run = tokens.removeThreads(gone, asked.keys);
     removal = Promise.allSettled([removal, run]);
     await run;
-    for (const id of gone) pending.delete(id);
+    for (const id of gone) done(id, asked);
   };
   const tracked = <T>(work: Promise<T>): Promise<T> => {
     const settled = work.then(() => undefined, () => undefined).finally(() => { running.delete(settled); });
@@ -97,21 +103,21 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
   const failed = () => bb.log.warn("Account Pooler: the pool keys of ended chats could not be removed. It is tried again.");
 
   const settle = (threadIds: readonly string[]) => tracked((async () => {
-    const mark = tokens.threadKeyMark();
+    const asked = moment();
     const { ended } = await ask(threadIds);
-    await remove(ended, mark);
+    await remove(ended, asked);
   })()).catch(failed);
 
   const end = (threadId: string) => {
     if (closing.signal.aborted) return;
-    pending.add(threadId);
+    pending.set(threadId, ++events);
     return settle([threadId]);
   };
   bb.events.on("thread.archived", ({ thread }) => end(thread.id));
-  bb.events.on("thread.deleted", ({ thread }) => end(thread.id));
+  bb.events.on("thread.deleted", ({ thread }) => { returnedAt.delete(thread.id); return end(thread.id); });
   bb.events.on("thread.unarchived", async ({ thread }) => {
     pending.delete(thread.id);
-    back.add(thread.id);
+    returnedAt.set(thread.id, ++events);
     // Its key may be going away at this moment.
     await removal;
     if (!tokens.hasThreadKey(thread.id)) returned?.(thread);
@@ -125,21 +131,21 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
     const known = await bb.sdk.threads.list({ includeHidden: true, limit: 1, signal: AbortSignal.timeout(ANSWER_MS) });
     if (!Array.isArray(known) || !known.length) return false;
     const all = tokens.threadIds();
-    let mark = tokens.threadKeyMark(), ended: string[] = [], complete = true;
+    let asked = moment(), ended: string[] = [], complete = true;
     for (let start = 0; start < all.length && !signal.aborted; start += GROUP) {
       const answer = await ask(all.slice(start, start + GROUP));
       ended.push(...answer.ended);
       complete &&= answer.complete;
-      for (const id of answer.waiting) pending.add(id);
+      for (const id of answer.waiting) if (!pending.has(id)) pending.set(id, events);
       if (ended.length >= REMOVE_AT_ONCE) {
-        await remove(ended, mark);
-        mark = tokens.threadKeyMark();
+        await remove(ended, asked);
+        asked = moment();
         ended = [];
       }
       await pause(PAUSE_MS, signal);
     }
     // Also after an interruption: BB has confirmed these.
-    await remove(ended, mark);
+    await remove(ended, asked);
     return complete;
   };
 
@@ -152,7 +158,7 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
         const complete = await tracked(look(signal)).catch(() => { failed(); return false; });
         nextLook = performance.now() + (complete ? NEXT_LOOK_MS : UNFINISHED_LOOK_MS);
       }
-      const waiting = [...pending];
+      const waiting = [...pending.keys()];
       for (let start = 0; start < waiting.length && !signal.aborted; start += GROUP) await settle(waiting.slice(start, start + GROUP));
     }
   } });

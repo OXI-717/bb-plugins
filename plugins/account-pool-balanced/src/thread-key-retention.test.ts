@@ -295,6 +295,40 @@ describe('on its own', () => {
     expect(await f.working()).toEqual(['chat-0']);
   });
 
+  it('keeps the key of a returned chat when an older answer comes after a newer one', async () => {
+    const f = await keys(1);
+    let answer = (_: unknown) => {};
+    f.get.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const archived = f.event('archived', 'chat-0');
+    await vi.waitFor(() => expect(f.get).toHaveBeenCalledTimes(1));
+    await f.event('unarchived', 'chat-0');
+    // The look over all chats asks about the same one meanwhile and learns that it is live.
+    const service = f.service();
+    await pass(90_000, () => f.get.mock.calls.length > 1);
+    await service.stop();
+    vi.useRealTimers();
+    expect(f.get.mock.calls.length).toBeGreaterThan(1);
+    answer({ ...f.thread('chat-0'), archivedAt: 1 });
+    await archived;
+    expect(await f.working()).toEqual(['chat-0']);
+  });
+
+  it('goes on waiting for a chat that was archived while an older question was open', async () => {
+    const f = await keys(1);
+    let answer = (_: unknown) => {};
+    f.get.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const first = f.event('archived', 'chat-0');
+    await vi.waitFor(() => expect(f.get).toHaveBeenCalledTimes(1));
+    await f.event('unarchived', 'chat-0');
+    f.chats.set('chat-0', { archivedAt: 1, status: 'active' });
+    await f.event('archived', 'chat-0');
+    answer({ ...f.thread('chat-0'), archivedAt: null });
+    await first;
+    f.chats.set('chat-0', { archivedAt: 1 });
+    await f.event('idle', 'chat-0');
+    expect(await f.working()).toEqual([]);
+  });
+
   it('reports a chat that returned after its key was removed, also in the middle of the removal', async () => {
     const f = await keys(3);
     for (const id of ['chat-0', 'chat-1']) f.chats.set(id, { archivedAt: 1 });
