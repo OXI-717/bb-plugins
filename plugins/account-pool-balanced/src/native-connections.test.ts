@@ -68,6 +68,10 @@ describe('a new Antigravity account from the page', () => {
     await signIn({accountId, hostId: 'host-one'});
     // The first account of all also turns the handing out of accounts on.
     expect(await registry()).toMatchObject({managed: true, executors: [{enabled: true, label: 'anna@example.com'}, {enabled: false, label: 'anna@example.com'}]});
+    // The common switch works for the account by now, but the second machine still waits.
+    await call('account.disable', {id: accountId});
+    await call('account.enable', {id: accountId});
+    expect(await enabled()).toEqual([true, false]);
     await signIn({accountId, hostId: 'host-two'});
     expect(await enabled()).toEqual([true, true]);
     expect((await call<AgyStatus>('agyAccounts.status')).accounts).toMatchObject([{accountId, exit: {id: 'exit-a'}, machines: [{accepted: true}, {accepted: true}]}]);
