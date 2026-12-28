@@ -439,6 +439,7 @@ const ru = {
       autoStays: {
         'no-target': (from: string) => `Перейти чату некуда: другого открытого аккаунта Google для него сейчас нет.${from}`,
         cooldown: (from: string) => `Чат недавно уже переходил сам, поэтому пока ждёт здесь.${from}`,
+        launcher: (_from: string) => 'Прежний процесс чата ещё не закрылся, поэтому чат пока ждёт. Pooler сам попробует снова в течение минуты.',
       },
       autoFrom: (time: string) => ` Не раньше ${time}.`,
       refusedUnavailableState: 'аккаунт недоступен',
@@ -1948,6 +1949,7 @@ const en: Copy = {
       autoStays: {
         'no-target': from => `The chat has nowhere to go: no other Google account is open to it now.${from}`,
         cooldown: from => `The chat has moved by itself a short time ago, so for now it waits here.${from}`,
+        launcher: _from => 'The previous process of the chat has not closed yet, so the chat waits for now. Pooler tries again by itself within a minute.',
       },
       autoFrom: time => ` Not before ${time}.`,
       refusedUnavailableState: 'account unavailable',

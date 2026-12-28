@@ -592,7 +592,7 @@ describe("the settings of a Google account go through the calls of the other acc
       expect(dialog.getByText("Сами перейдут на second@example.com со следующим сообщением: 2.")).toBeTruthy();
       expect(dialog.getByText(/^Прежнего разговора агент помнить не будет/)).toBeTruthy();
       expect(dialog.getByText("Останутся ждать этот аккаунт: 1.")).toBeTruthy();
-      expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringMatching(/^Чат 3.*не умеет останавливаться/)]);
+      expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringMatching(/^Чат 3.*Pooler сам попробует снова(?!.*не умеет останавливаться)/)]);
       expect(dialog.queryByRole("combobox")).toBeNull();
       expect(dialog.queryByRole("button", { name: /перенести/i })).toBeNull();
       const off_ = dialog.getByRole("button", { name: "Выключить" });
@@ -788,6 +788,8 @@ describe("a Google account in the thread header", () => {
     [{ autoMove: { because: "quota", to: { label: "second@example.com" } }, refused: { reason: "exhausted", opensAt: null, at: PREVIEW_NOW } }, "лимит исчерпан, чат перейдёт сам", /чат сам перейдёт на second@example\.com/, false],
     [{ closed: "off", autoMove: { because: "closed", blocked: "no-target", until: PREVIEW_NOW + 3_600_000 } }, "аккаунт выключен, чат ждёт", /Перейти чату некуда.* Не раньше 16:00\./, true],
     [{ closed: "off", autoMove: { because: "closed", blocked: "cooldown", until: null } }, "аккаунт выключен, чат ждёт", /Чат недавно уже переходил сам/, true],
+    // The advice to update the launcher is for a move by hand: here Pooler goes on trying.
+    [{ closed: "off", autoMove: { because: "closed", blocked: "launcher" } }, "аккаунт выключен, чат ждёт", /Pooler сам попробует снова в течение минуты\./, true],
   ] as Array<[Partial<NativeThreadAccount>, string, RegExp, boolean]>)("says where Pooler takes the chat or why it waits: %o", async (native, state, details, warns) => {
     const ui = show({ pinned: true, ...native });
     const button = await ui.findByRole("button", { name: `Подписка треда: native@example.com · ${state}` });

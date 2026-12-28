@@ -78,13 +78,13 @@ export function ChatList({ chats, moves, className, action, below }: { chats: re
   return <ul className={cn("space-y-2", className)}>
     {chats.map(chat => {
       const reason = moves.obstacle(chat), refused = moves.errors.has(chat.id), title = chat.title ?? t.nativePriorityThreads.untitled;
-      const { to, blocked } = chat.autoMove ?? {}, stays = blocked === "no-target" || blocked === "cooldown";
+      const { to, blocked } = chat.autoMove ?? {}, stays = blocked !== undefined && blocked !== "unconfirmed";
       return <li key={chat.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
         <div className="min-w-0 flex-1 basis-48 [overflow-wrap:anywhere]">
           <p>{title}</p>
           <p className="text-muted-foreground">{[chat.project, chat.refusedTurn ? w.refused : w.state[chat.state], chat.queued ? w.queued(chat.queued) : null, to ? w.goesTo(to.label ?? t.common.googleAccount) : null].filter(Boolean).join(" · ")}</p>
           {stays && <p className="text-warning-text">{autoMoveText(chat.autoMove!, t)}</p>}
-          {reason && !(stays && !refused && !moves.targets.length) && <p role={refused ? "alert" : undefined} className={refused ? "text-destructive-text" : "text-warning-text"}>{reason}</p>}
+          {reason && !(stays && !refused && (blocked === "launcher" || !moves.targets.length)) && <p role={refused ? "alert" : undefined} className={refused ? "text-destructive-text" : "text-warning-text"}>{reason}</p>}
         </div>
         {action?.(chat, title)}
         {below?.(chat)}

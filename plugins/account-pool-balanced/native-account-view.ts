@@ -156,7 +156,7 @@ function lostText({ reason, at, pending, to, by, because, from }: NonNullable<Na
 export function autoMoveText({ to, blocked, until }: NativeAutoMove, t?: Copy): string {
   const resolved = activeCopy(t), th = resolved.nativeView.thread;
   if (to) return th.autoWill(to.label ?? resolved.common.googleAccount);
-  if (blocked === "launcher" || blocked === "unconfirmed") return resolved.nativeThreadMove.blocked[blocked];
+  if (blocked === "unconfirmed") return resolved.nativeThreadMove.blocked[blocked];
   return th.autoStays[blocked!](until ? th.autoFrom(clock(until, Date.now(), resolved.locale)) : "");
 }
 
