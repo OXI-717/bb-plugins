@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "./ui/components/ui/button";
 import { Input } from "./ui/components/ui/input";
 import { DialogFrame } from "./dialog-frame";
@@ -108,6 +108,16 @@ export function AgyMachines({ account, signIn, ...shared }: Shared & { account: 
       </section>;
     })}
   </div>;
+}
+/** Opens by itself when something needs the owner. It never closes by itself: what a repair did is read right here. */
+export function AgyMachinesBlock({ attention, content }: { attention: boolean; content: ReactNode }) {
+  const t = useCopy().agyConnection;
+  const [open, setOpen] = useState(attention);
+  useEffect(() => { if (attention) setOpen(true); }, [attention]);
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{t.section} <span>{t[attention ? "attention" : "good"]}</span></summary>
+    {content}
+  </details>;
 }
 export const agyAttention = (account: AgyAccountView) => account.machines.some(machine => agyNextStep(machine) !== null);
 const nameOf = (status: AgyStatus, hostId: string) => status.machines.find(machine => machine.hostId === hostId)?.name ?? hostId;

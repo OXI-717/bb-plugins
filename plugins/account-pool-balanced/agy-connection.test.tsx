@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AgyConnectDialog, AgyMachines, agyAttention, type AgyConnectionRpc } from "./agy-connection";
+import { AgyConnectDialog, AgyMachines, AgyMachinesBlock, agyAttention, type AgyConnectionRpc } from "./agy-connection";
 import type { AgyAccountView, AgyStatus } from "./src/agy-account-wire.js";
 import { agyMachinesFixture } from "./src/agy-machines-fixture.js";
 import { Dialog } from "./ui/components/ui/dialog";
@@ -204,6 +204,16 @@ it("checks and repairs from the card, only by button", async () => {
   expect(await screen.findByText("Хуки: на месте")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Починить" })).toBeNull();
   expect(f.pool[accountId]!.enabled).toEqual(["host-one"]);
+});
+
+it("opens the block for a fault and leaves it open after the repair", async () => {
+  const ui = render(<AgyMachinesBlock attention={false} content="machines" />), block = () => ui.container.querySelector("details")!;
+  expect(block().open).toBe(false);
+  ui.rerender(<AgyMachinesBlock attention content="machines" />);
+  expect(block().open).toBe(true);
+  ui.rerender(<AgyMachinesBlock attention={false} content="machines" />);
+  expect(block().open).toBe(true);
+  expect(block().textContent).toContain("всё в порядке");
 });
 
 it("only checks an account connected the old way and offers no second machine", async () => {

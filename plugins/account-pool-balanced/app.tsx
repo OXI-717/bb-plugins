@@ -115,7 +115,7 @@ import {
 } from "./src/contracts.js";
 import { GoogleUltraSection } from "./google-ultra-section";
 import type { AgyConnectInput, AgyPlace } from "./src/agy-account-wire.js";
-import { AgyConnectDialog, AgyMachines, agyAttention } from "./agy-connection";
+import { AgyConnectDialog, AgyMachines, AgyMachinesBlock, agyAttention } from "./agy-connection";
 import { DialogFrame } from "./dialog-frame";
 import { NativeDisableAccount } from "./native-disable-account";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
@@ -3008,10 +3008,7 @@ function AccountCard({
           </section>
         </div>
       </details>
-      {parts.connection && <details open={parts.connection.attention ? true : undefined}>
-        <summary>{t.agyConnection.section} <span>{t.agyConnection[parts.connection.attention ? "attention" : "good"]}</span></summary>
-        {parts.connection.content}
-      </details>}
+      {parts.connection && <AgyMachinesBlock {...parts.connection} />}
       <details open={account.draft || account.awaitsSignIn ? true : undefined}>
         <summary>{c.actions}</summary>
         <div className="space-y-3 pb-3">
