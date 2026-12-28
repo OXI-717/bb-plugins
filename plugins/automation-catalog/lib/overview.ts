@@ -1,12 +1,19 @@
 import type { Copy } from "../copy";
 import type { CatalogTask } from "../src/catalog-types";
 
+/** A one-off task that did its work. A disappeared one with a run still due is not finished. */
+export function finishedOnce(task: CatalogTask) {
+  return task.scheduleKind === "once" && task.lastRun?.status === "succeeded" &&
+    (task.missing ? task.nextRunAt == null : task.state === "paused");
+}
+
 export function category(task: CatalogTask) {
-  if (task.missing) return "missing";
+  if (task.scheduler === "inventory-audit" && task.state === "paused") return "closed";
+  if (task.missing) return finishedOnce(task) ? "completed" : "missing";
   if (task.scheduler === "inventory-audit") return "registry";
   if (task.scheduler === "systemd" && task.scheduleKind === "once" && task.executionId) return "executions";
   if (task.history === "not-connected" || task.state === "unknown") return "unmonitored";
-  if (task.scheduleKind === "once" && task.state === "paused" && task.lastRun?.status === "succeeded") return "completed";
+  if (finishedOnce(task)) return "completed";
   if (task.state === "paused") return "paused";
   return "current";
 }

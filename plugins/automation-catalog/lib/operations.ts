@@ -1,6 +1,7 @@
 import type { CatalogTask, CatalogList } from "../src/catalog-types";
 import { copy, type Copy } from "../copy";
 import { registryFinding } from "./presentation";
+import { category, finishedOnce } from "./overview";
 export type Source = CatalogList["sources"][number];
 export type Health = {
   /** What the page decides on; the texts are only for reading. */
@@ -27,7 +28,7 @@ function rawHealth(
   now = Date.now(),
 ): Health {
   const text = t.health;
-  const completedOnce = task.scheduleKind === "once" && task.state === "paused" && task.lastRun?.status === "succeeded";
+  const completedOnce = finishedOnce(task);
   const finding = registryFinding(t, task);
   const paused = task.state === "paused" && !completedOnce && !task.missing && !finding;
   // A verified one-off systemd execution is retained evidence, not a schedule
@@ -61,7 +62,7 @@ function rawHealth(
   });
   if (source?.archivedAt !== undefined)
     return result(text.archived, 9, false);
-  if (task.missing)
+  if (category(task) === "missing")
     return result(text.missing, 0, false, "danger");
   if (finding) {
     const mark = finding.kind === "resolved" ? "resolved" : null;
@@ -69,6 +70,9 @@ function rawHealth(
       ? result([finding.label, finding.hint], 1, true, finding.kind === "missing-required" ? "danger" : "neutral", mark)
       : result([finding.label, finding.hint], 7, false, "neutral", mark);
   }
+  // Gone after its work was done: a stale source or an old state no longer matters.
+  if (task.missing)
+    return result(text.completed, 8, false);
   if (task.state === "blocked")
     return result(text.blocked, 1, true, "danger");
   if (oneOffExecution && (task.state === "failed" || task.lastRun?.status === "failed"))

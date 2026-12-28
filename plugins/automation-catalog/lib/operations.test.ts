@@ -36,6 +36,19 @@ describe("operational state", () => {
       label: "Отсутствует", attention: false, tone: "danger",
     });
   });
+  it("shows a finished one-off that left its source calmly, whatever the source reports now", () => {
+    const gone = { ...task, missing: true, scheduleKind: "once", state: "paused", lastRun: { status: "succeeded" } } as CatalogTask;
+    const offline = { id: "test", name: "Test", checkedAt: 1, lastSuccessAt: 1, staleAfterMs: 60000, error: "offline" };
+    for (const source of [undefined, offline])
+      expect(health(gone, source, 100000)).toMatchObject({ label: "Завершена", reason: "Одноразовый запуск выполнен", attention: false, tone: "neutral", paused: false });
+    expect(health({ ...gone, lastRun: null })).toMatchObject({ label: "Отсутствует", tone: "danger" });
+    expect(health({ ...gone, scheduleKind: "recurring" })).toMatchObject({ label: "Отсутствует", tone: "danger" });
+  });
+  it("keeps a closed finding calm after it leaves its source, but not an open one", () => {
+    const finding = { ...task, name: "OXI · resolved · example-server", description: "", scheduler: "inventory-audit", state: "paused", missing: true } as CatalogTask;
+    expect(health(finding)).toMatchObject({ label: "Устранено", attention: false, tone: "neutral" });
+    expect(health({ ...finding, state: "blocked" })).toMatchObject({ label: "Отсутствует", tone: "danger" });
+  });
   it("surfaces failed executions despite an enabled schedule", () => {
     expect(
       health({

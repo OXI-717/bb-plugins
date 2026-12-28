@@ -156,60 +156,28 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
   const matchingTasks = tasks.filter((task) => matchesFilters(task, { ...filters, state: "" }, discoveredKeys, display.get(task.key)));
   const archiveTasks = matchingTasks.filter(task => archivedSourceIds.has(task.sourceId));
   const filteredTasks = matchingTasks.filter(task => !archivedSourceIds.has(task.sourceId));
+  const inCategory = (id: ReturnType<typeof category>) => filteredTasks.filter(task => category(task) === id);
+  const closedTasks = inCategory("closed");
+  const allTasks = matchingTasks.filter(task => category(task) !== "closed");
+  // The number on a section is the length of the list it opens.
   const views = [
-    { id: "current", label: t.list.views.current, count: filteredTasks.filter(task => category(task) === "current").length },
-    { id: "registry", label: t.list.views.registry, count: filteredTasks.filter(task => category(task) === "registry" && task.state === "blocked").length },
-    {
-      id: "attention",
-      label: t.list.views.attention,
-      count: filteredTasks.filter(task => states.get(task.key)!.attention).length,
-    },
-    {
-      id: "running",
-      label: t.list.views.running,
-      count: filteredTasks.filter(hasCurrentRun).length,
-    },
-    {
-      id: "paused",
-      label: t.list.views.paused,
-      count: filteredTasks.filter(task => states.get(task.key)!.paused).length,
-    },
-    {
-      id: "unmonitored",
-      label: t.list.views.unmonitored,
-      count: filteredTasks.filter(task => category(task) === "unmonitored").length,
-    },
-    {
-      id: "missing",
-      label: t.list.views.missing,
-      count: filteredTasks.filter(task => task.missing).length,
-    },
-    { id: "executions", label: t.list.views.executions, count: filteredTasks.filter(task => category(task) === "executions").length },
-    { id: "completed", label: t.list.views.completed, count: filteredTasks.filter(task => category(task) === "completed").length },
-    { id: "reviewed", label: t.list.views.reviewed, count: filteredTasks.filter(task => isReviewed(task)).length },
-    { id: "archive", label: t.list.views.archive, count: archiveTasks.length },
-    { id: "", label: t.list.views.all, count: matchingTasks.length },
+    { id: "current", label: t.list.views.current, tasks: inCategory("current") },
+    { id: "registry", label: t.list.views.registry, tasks: inCategory("registry").filter(task => task.state === "blocked") },
+    { id: "attention", label: t.list.views.attention, tasks: filteredTasks.filter(task => states.get(task.key)!.attention) },
+    { id: "running", label: t.list.views.running, tasks: filteredTasks.filter(hasCurrentRun) },
+    { id: "paused", label: t.list.views.paused, tasks: filteredTasks.filter(task => states.get(task.key)!.paused) },
+    { id: "unmonitored", label: t.list.views.unmonitored, tasks: inCategory("unmonitored") },
+    { id: "missing", label: t.list.views.missing, tasks: inCategory("missing") },
+    { id: "executions", label: t.list.views.executions, tasks: inCategory("executions") },
+    { id: "completed", label: t.list.views.completed, tasks: inCategory("completed") },
+    { id: "reviewed", label: t.list.views.reviewed, tasks: filteredTasks.filter(task => isReviewed(task) && category(task) !== "closed") },
+    { id: "closed", label: t.list.views.closed, tasks: closedTasks },
+    { id: "archive", label: t.list.views.archive, tasks: archiveTasks },
+    { id: "", label: t.list.views.all, tasks: allTasks },
   ];
-  const matched = (filters.state === "archive" ? archiveTasks : filters.state === "" ? matchingTasks : filteredTasks)
-    .filter(
-      (task) =>
-        !filters.state || filters.state === "archive" ||
-        (["current", "completed", "executions", "registry"].includes(filters.state)
-          ? category(task) === filters.state && (filters.state !== "registry" || task.state === "blocked")
-          : filters.state === "reviewed"
-          ? isReviewed(task)
-          : filters.state === "attention"
-          ? states.get(task.key)!.attention
-          : filters.state === "paused"
-            ? states.get(task.key)!.paused
-            : filters.state === "unmonitored"
-              ? category(task) === "unmonitored"
-            : filters.state === "missing"
-              ? task.missing
-            : filters.state === "running"
-              ? hasCurrentRun(task)
-              : task.state === filters.state),
-    )
+  const count = (id: string) => views.find(view => view.id === id)!.tasks.length;
+  // A filter saved by an older version can hold a bare scheduler state.
+  const matched = [...(views.find(view => view.id === filters.state)?.tasks ?? filteredTasks.filter(task => task.state === filters.state))]
     .sort(
       (a, b) =>
         Number(states.get(b.key)!.attention) -
@@ -259,8 +227,8 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
         {data && !canRefreshBb && <p id="catalog-refresh-unavailable" className="text-sm text-muted-foreground">{t.list.refreshUnavailable}</p>}
         {data && <section className="rounded-md border bg-card p-3 space-y-1" aria-label={t.list.summary}>
           <div className="hidden flex-wrap gap-x-4 gap-y-1 text-sm font-medium sm:flex">
-            <button className="hover:underline" onClick={() => setFilters(f => ({ ...f, state: "current" }))}>{t.list.currentCount(filteredTasks.filter(task => category(task) === "current").length)}</button>
-            <button className="hover:underline" onClick={() => setFilters(f => ({ ...f, state: "attention" }))}>{t.list.attentionCount(filteredTasks.filter(task => states.get(task.key)?.attention).length)}</button>
+            <button className="hover:underline" onClick={() => setFilters(f => ({ ...f, state: "current" }))}>{t.list.currentCount(count("current"))}</button>
+            <button className="hover:underline" onClick={() => setFilters(f => ({ ...f, state: "attention" }))}>{t.list.attentionCount(count("attention"))}</button>
           </div>
           <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{t.list.statesHelp}</summary>
             <p className="mt-2">{t.list.statesHelpText}</p>
@@ -328,7 +296,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
           className="h-11 w-full rounded-md border bg-background px-3 text-sm md:hidden"
           value={filters.state}
           onChange={e => setFilters({ ...filters, state: e.target.value })}>
-          {views.map(view => <option key={view.id} value={view.id}>{view.label} ({view.count})</option>)}
+          {views.map(view => <option key={view.id} value={view.id}>{view.label} ({view.tasks.length})</option>)}
         </select>
         <nav
           aria-label={t.list.sections}
@@ -346,12 +314,12 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
               {view.label}
               <span
                 className={
-                  view.id === "attention" && view.count
+                  view.id === "attention" && view.tasks.length
                     ? "text-destructive"
                     : "text-muted-foreground"
                 }
               >
-                {view.count}
+                {view.tasks.length}
               </span>
             </Button>
           ))}
@@ -363,7 +331,7 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
             placeholder={t.list.searchPlaceholder}
             maxLength={2000}
             value={filters.query}
-            onChange={(e) => setFilters({ ...filters, query: e.target.value, state: "" })}
+            onChange={(e) => setFilters({ ...filters, query: e.target.value, state: filters.state === "closed" ? "closed" : "" })}
           />
           <Button className="sm:hidden" size="sm" variant="outline" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(value => !value)}>{t.list.filters}{[filters.source, filters.scope, filters.host, filters.project].filter(Boolean).length ? ` (${[filters.source, filters.scope, filters.host, filters.project].filter(Boolean).length})` : ""}</Button>
           <div className={`${filtersOpen ? "flex" : "hidden"} flex-wrap gap-2 sm:flex`}>
@@ -443,22 +411,25 @@ export function CatalogPage({ subPath = "" }: { subPath?: string }) {
         </div>}
         {data && (
           <p className="text-xs text-muted-foreground">
-            {t.list.shown(matched.length, filteredTasks.length)}
+            {t.list.shown(matched.length, filters.state === "closed" ? closedTasks.length : allTasks.length)}
+            {filters.state === "" && closedTasks.length > 0 && <>{" "}
+              <button className="underline" onClick={() => setFilters({ ...filters, state: "closed" })}>{t.list.closedApart(closedTasks.length)}</button>
+            </>}
           </p>
         )}
         {data && matched.length === 0 && (
           <div className="py-8 text-center text-sm text-muted-foreground">
             <p>
             {tasks.length
-              ? filteredTasks.length
+              ? matchingTasks.length
                 ? t.list.emptySection
                 : t.list.emptyFilters
               : t.list.emptyCatalog}
             </p>
-            {filteredTasks.length > 0 && (
+            {allTasks.length > 0 && (
               <Button size="sm" variant="outline" className="mt-3"
                 onClick={() => setFilters({ ...filters, state: "" })}>
-                {t.list.showAll(filteredTasks.length)}
+                {t.list.showAll(allTasks.length)}
               </Button>
             )}
           </div>
