@@ -15,9 +15,9 @@ async function chat(){
   cleanups.push(()=>pool.dispose());
   const {sdk,behavior,registrations}=pool.host.harness;
   type Launch={executor:string;token:string};
-  let status='idle',kept:Launch|undefined,stopFails=false;
+  let status='idle',archivedAt:number|null=null,kept:Launch|undefined,stopFails=false;
   const stops:string[]=[];
-  const thread=()=>makeThreadResponse({id:scope.threadId,providerId:'acp-agy',projectId:scope.projectId,status:status as 'idle'});
+  const thread=()=>makeThreadResponse({id:scope.threadId,providerId:'acp-agy',projectId:scope.projectId,status:status as 'idle',archivedAt});
   // The repeat of refused turns has tests of its own.
   sdk.stub('threads.list',(async()=>[]) as never);
   let statusDelay=0,statusReads=0;
@@ -52,11 +52,38 @@ async function chat(){
     if(finish){await send(launch.token,{action:'release',leaseId:reply.leaseId,stopped:true});await settle('idle');}
     return launch.executor;
   };
+  const archive=async(on:boolean)=>{archivedAt=on?1:null;await behavior.emitThreadEvent(on?'thread.archived':'thread.unarchived',{thread:thread()} as never);};
   const configure=async(executor:object)=>expect((await pool.runCli(['native','configure',JSON.stringify(executor)])).exitCode).toBe(0);
   const move=(accountId:string,expectedAccountId:string)=>pool.client('native.moveThread',{threadId:scope.threadId,accountId,expectedAccountId,historyLoss:'accepted'});
-  return {pool,stops,stop,message,move,configure,settle,dispatch,running:()=>{status='active';},failStops:(value:boolean)=>{stopFails=value;},
+  return {pool,stops,stop,send,archive,message,move,configure,settle,dispatch,running:()=>{status='active';},failStops:(value:boolean)=>{stopFails=value;},
     slowStatus:(ms:number)=>{statusDelay=ms;},statusReads:()=>statusReads};
 }
+
+describe('an archived chat',()=>{
+  it('keeps its key until its process has given the slot back',async()=>{
+    const f=await chat();
+    const env=await f.pool.host.harness.behavior.resolveProviderEnv('acp-agy',scope),value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
+    const token=value('OXI_AGY_NATIVE_TOKEN');
+    const {leaseId}=await f.send(token,{action:'acquire',executorId:value('OXI_AGY_NATIVE_EXECUTOR'),sessionId:randomUUID()});
+    await f.settle('idle');
+    await f.archive(true);
+    expect((await f.send(token,{action:'poll',leaseId})).code).toBe(200);
+    expect((await f.send(token,{action:'release',leaseId,stopped:true})).code).toBe(200);
+    await f.settle('idle');
+    expect((await f.send(token,{action:'poll',leaseId})).code).toBe(401);
+  });
+  it('starts with its new key after the return, also when its last launch had failed',async()=>{
+    const f=await chat();
+    await f.message();
+    await f.configure({...EXECUTOR,enabled:false});
+    expect(await f.message({hooked:false})).toBe('native-chat-account-unavailable');
+    await f.archive(true);
+    await f.configure(EXECUTOR);
+    await f.archive(false);
+    expect(await f.message()).toBe(EXECUTOR.id);
+    expect(f.stops).toHaveLength(1);
+  });
+});
 
 describe('a chat whose account has changed',()=>{
   it('goes on with the new account at the next message, also after the old one refused it',async()=>{

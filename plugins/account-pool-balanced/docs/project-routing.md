@@ -56,6 +56,12 @@ switch also admits unbound clients to that account, without giving them a projec
 identity. Revoking the client also revokes its project tokens. Rotating a machine token rotates its project tokens with the same
 10-minute grace period. Removing a machine removes its project tokens.
 
+The token that BB supplies to a chat ends with the chat. Pooler removes it when the
+chat is archived or deleted, or right after the turn, answer or Antigravity process
+that still runs then. A chat that returns from the archive gets a new token with its
+next message. Tokens of chats that ended while the plugin was off are removed in the
+background after the next start. Without a clear answer from BB no token is removed.
+
 Standalone `client-add` also accepts `--project PROJECT_ID`; standalone account
 imports accept the same `projects` field. Projects are operator-defined IDs there.
 

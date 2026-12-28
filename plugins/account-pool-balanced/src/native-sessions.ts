@@ -619,6 +619,8 @@ export class NativeSessions {
     const from=this.labelOf(auto.from);
     return {by:'pool' as const,because:auto.because,...(from?{from}:{})};
   }
+  /** A process of this chat holds a slot or waits for one. It needs its key until it has given the slot back. */
+  holdsThread(threadId:string):boolean{return this.state.leases.some(({caller})=>caller.threadId===threadId);}
   private threadLeases({hostId,projectId,threadId}:NativeThreadScope){
     return this.state.leases.filter(({kind,state,caller})=>kind==='task'&&state!=='queued'&&
       caller.hostId===hostId&&caller.projectId===projectId&&caller.threadId===threadId);

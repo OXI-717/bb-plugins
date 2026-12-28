@@ -60,6 +60,8 @@ const LEGACY_THREAD_TOKEN_PREFIX = "hub-thread-token-";
  * update, so a file per thread made every update longer with every thread. */
 const THREAD_TOKENS_FILE = /^thread-tokens-[0-9a-f]\.json$/u;
 const THREAD_KEY_PREFIX = "thread_scope_";
+/** The longest time between the request of BB for a key and the first use of it by the process. */
+const THREAD_START_MS = 60_000;
 const LEGACY_READ_BATCH = 64;
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
 const HUB_TOKEN_LAST_USED_PERSIST_MS = 60 * 1_000;
@@ -654,6 +656,9 @@ export class HubTokenStore {
   /** Files whose last use is being written behind the answers. */
   private readonly lastUseWrites = new Map<string, Promise<void>>();
   private readonly legacyThreadKeys = new Set<string>();
+  /** When a thread key was last given to BB for a start: its place in the order of all, and the time. */
+  private readonly threadKeysGiven = new Map<string, { order: number; at: number }>();
+  private threadKeyOrder = 0;
   private initialization: Promise<void> | null = null;
 
   constructor(
@@ -1011,12 +1016,56 @@ export class HubTokenStore {
     return this.serialized(hostId,async()=>{
       await this.forHostRecord(hostId);
       return this.serialized(key,async()=>{
+        this.threadKeysGiven.set(key,{order:++this.threadKeyOrder,at:this.now()});
         const existing=this.read(key);
         if(existing!==null)return existing.value;
         const token=storedHubTokenSchema.parse({...this.create(key),machineHostId:hostId,...(projectId===null?{}:{projectId}),threadId:thread});
         await this.write(key,token);return token.value;
       });
     },this.groupLocks);
+  }
+
+  private threadKeys(threadId?: string): StoredHubToken[] {
+    return [...this.tokens.values()].filter(token => token.hostId.startsWith(THREAD_KEY_PREFIX) &&
+      token.threadId !== undefined && (threadId === undefined || token.threadId === threadId));
+  }
+
+  /** The threads that have a key. */
+  threadIds(): string[] {
+    return [...new Set(this.threadKeys().map(token => token.threadId!))];
+  }
+
+  hasThreadKey(threadId: string): boolean {
+    return this.threadKeys(threadId).length > 0;
+  }
+
+  /** The present moment for `removeThreads`: a key given out later is not removed. */
+  threadKeyMark(): number {
+    return this.threadKeyOrder;
+  }
+
+  /** BB has just asked for the key and nobody has used it yet, so a start may be on its way. */
+  threadKeyAwaitsUse(threadId: string): boolean {
+    return this.threadKeys(threadId).some(({ hostId, lastUsedAt }) => {
+      const given = this.threadKeysGiven.get(hostId);
+      return given !== undefined && this.now() - given.at < THREAD_START_MS && (lastUsedAt ?? -1) < given.at;
+    });
+  }
+
+  /** Ends the keys of these threads, except those given out after the mark. The next start of such a thread gets a new one. */
+  async removeThreads(threadIds: readonly string[], mark: number): Promise<void> {
+    await this.initialize();
+    const ended = new Set(threadIds);
+    const machines = new Set(this.threadKeys().filter(token => ended.has(token.threadId!)).map(token => token.machineHostId!));
+    for (const machine of machines) {
+      await this.serialized(machine, async () => {
+        const keys = this.threadKeys().filter(token => token.machineHostId === machine && ended.has(token.threadId!)).map(token => token.hostId);
+        await this.holding(keys, async () => {
+          const old = keys.filter(key => this.tokens.has(key) && (this.threadKeysGiven.get(key)?.order ?? 0) <= mark);
+          if (old.length) await this.saveThreads(new Map(old.map(key => [key, null])));
+        });
+      }, this.groupLocks);
+    }
   }
 
   async projectForToken(presented: string | null): Promise<string | null> {
@@ -1209,6 +1258,7 @@ export class HubTokenStore {
     this.quotaRevisions.delete(hostId);
     this.scopeRevisions.delete(hostId);
     this.persistedLastUsedAt.delete(hostId);
+    this.threadKeysGiven.delete(hostId);
     return old;
   }
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.185
+
+**The pool key of a chat now ends with the chat.** BB gives every chat its own key for the pool. It used to stay valid until the key of the machine was replaced or the machine was removed, so the pool kept thousands of keys of old chats.
+
+- The key goes at once when the chat is archived or deleted. If a turn, an answer or an Antigravity process of the chat still runs, it goes right after that, so nothing is cut off.
+- A chat that comes back from the archive gets a new key with its next message. Nothing has to be done.
+- Keys of chats that ended earlier are removed in the background, beginning a minute after the start. BB is asked in small groups in between its other work, and the look is repeated once a day.
+- A key is removed only when BB itself says that its chat is archived or gone. If BB does not answer or its list is empty, all keys stay and Pooler looks again ten minutes later.
+
 ## 0.4.182
 
 **Account Pooler no longer slows the BB server a little more with every request.** Every request and every network check left records on signals that live as long as the plugin, and they stayed until the next update or restart. All of BB waits while Node 22 goes through them at a full garbage collection. In a test on Node 22.22.1 a million such records took 180 MB and made each full collection half a second longer. After a burst of 16,000 network checks BB also stood still for 5.6 seconds once, which it logs as `unattributed`; now it is 0.02.

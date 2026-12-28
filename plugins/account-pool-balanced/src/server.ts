@@ -50,6 +50,7 @@ import { NativePollLog } from "./native-poll-log.js";
 import { createUpstreamHosts, keptOrigins, UPSTREAM_ORIGINS_ENV, type KeptOrigins } from "./upstream-hosts.js";
 import { registerNetworkRetry } from "./network-retry.js";
 import { registerNativeThreadRelease } from "./native-thread-release.js";
+import { registerThreadKeyRetention } from "./thread-key-retention.js";
 import { RELAY_PREFIX, RELAY_ROUTES } from "./codex-relay.js";
 import { remoteCodexClient, remotePinFromEnv } from "./remote-codex.js";
 import { remoteSubscriptionClient, type RemoteSubscriptionClient } from "./remote-subscription.js";
@@ -753,6 +754,12 @@ export function createAccountPoolPlugin(
         bb.realtime.publish(ACCOUNT_POOL_ACCOUNTS_CHANGED, {}),
     });
     onAdmissionLimitsChanged = () => hub.admissionLimitsChanged();
+    registerThreadKeyRetention(bb, {
+      tokens: hubTokens,
+      busy: threadId => hub.answersThread(threadId) || nativeSessions.holdsThread(threadId),
+      // The ACP bridge can repeat a failed launch with the key it was given before.
+      returned: ({ id, providerId }) => { if (providerId.startsWith("acp-")) threadRelease.note(id); },
+    });
     if (transport !== null) {
       bb.providers.experimental_contributeEnv("acp-oxi-devin-pool", async context => {
         if (!(await operations.isRoutingEnabled("devin")) || await isThreadBypassed(context)) return [];
