@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { canReplayCodexResponses, inspectCodexSse } from './codex-sse-prefix.js';
+import { codexReplay, inspectCodexSse } from './codex-sse-prefix.js';
 
 const encoder = new TextEncoder();
 const headers = { 'content-type': 'text/event-stream; charset=utf-8' };
@@ -100,12 +100,18 @@ describe('Codex Responses prefix', () => {
   });
 
   it('limits request replay to stateless Responses without server-side tools', () => {
-    const safe = (body: object, path = '/v1/responses') => canReplayCodexResponses(encoder.encode(JSON.stringify(body)), path);
-    expect(safe({ store: false, tools: [{ type: 'function' }] })).toBe(true);
+    const input = [{ type: 'message', content: [{ type: 'input_text', text: 'Hi' }] }];
+    const safe = (body: object) => codexReplay({ stream: true, input, ...body });
+    const both = { sameRoute: true, otherAccount: true }, same = { sameRoute: true, otherAccount: false }, no = { sameRoute: false, otherAccount: false };
+    expect(safe({ store: false, tools: [{ type: 'function' }] })).toEqual(both);
+    expect(safe({ store: false, tools: null, input: 'Hi' })).toEqual(both);
     for (const opts of [{ previous_response_id: 'resp_test' }, { conversation: 'conv_test' },
-      { background: true }, { tools: [{ type: 'web_search' }] }, { store: true }]) expect(safe({ store: false, ...opts })).toBe(false);
-    expect(safe({})).toBe(false);
-    expect(safe({ store: false }, '/v1/responses/compact')).toBe(false);
+      { background: true }, { store: true }, { stream: false }, { tools: {} }, { tools: [null] }]) expect(safe({ store: false, ...opts })).toEqual(no);
+    // Bound to the account or the provider's own tools: only the same route may repeat it.
+    for (const opts of [{ tools: [{ type: 'web_search' }] }, { turn_state: 'state' }, { client_metadata: { 'x-codex-turn-state': 'state' } }, { input: undefined },
+      { input: [{ type: 'reasoning', encrypted_content: 'x' }] }, { input: [{ id: 'msg_1', content: 'Hi' }] }]) expect(safe({ store: false, ...opts })).toEqual(same);
+    expect(safe({})).toEqual(no);
+    for (const value of [null, [], 'text', undefined]) expect(codexReplay(value)).toEqual(no);
   });
 });
 

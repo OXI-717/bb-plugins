@@ -521,13 +521,18 @@ export function createGeoFetcher(proxyUrl?: string, timeoutMs?: number): GeoFetc
 const defaultGeoFetcher: GeoFetcher = createGeoFetcher();
 
 const storeTails = new Map<string, Promise<void>>();
+/**
+ * The lease port of a profile store. Linux hands out ports from 32768 and macOS from 49152 to outgoing
+ * connections, and one stays taken for some time after its connection has closed. The lease stays below both.
+ */
+export const profileStorePort = (root: string) => 20000 + createHash("sha256").update(root).digest().readUInt32BE(0) % 12000;
 async function withProfileStore<T>(root: string, action: () => Promise<T>): Promise<T> {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const key = await realpath(root);
   const result = (storeTails.get(key) ?? Promise.resolve()).then(async () => {
     // Kernel-owned loopback lease: released even if a CLI/RPC process crashes.
     // Hash collisions or an occupied port only cause a bounded, closed failure.
-    const port = 40000 + createHash("sha256").update(key).digest().readUInt32BE(0) % 20000;
+    const port = profileStorePort(key);
     const deadline = Date.now() + 10000;
     const lock = createServer(socket => socket.destroy());
     while (true) {

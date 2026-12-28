@@ -1,4 +1,5 @@
 import { EnvHttpProxyAgent,buildConnector,type Dispatcher } from "undici";
+import { assertBodyKept, bodyPieces } from "./sent-body.js";
 
 /** Set only by keepEncoding() below; an upstream value under this name is always dropped. */
 export const KEPT_ENCODING_HEADER = "x-bb-pool-kept-encoding";
@@ -33,23 +34,23 @@ export function keepEncoding(dispatcher: Dispatcher): Dispatcher {
 
 /**
  * Fetch copies the bytes it is given, and copies them again when it may follow a redirect. For
- * large prompts those copies force full garbage collections. Give the caller's bytes to the
- * dispatcher instead, in the form fetch itself uses: one chunk with a known Content-Length.
- * Every dispatch, a redirect included, starts from the whole body. The caller must not change it.
+ * large prompts those copies force full garbage collections. Give the dispatcher the bytes
+ * in pieces instead, with the Content-Length that fetch itself sends. Every dispatch, a redirect included,
+ * starts from the whole body. The caller must not change it, and may release it after the answer.
  */
 export function fetchWithoutCopy(input: Parameters<typeof fetch>[0], init: KeepEncodingInit | undefined, base: Dispatcher): Promise<Response> {
   const dispatcher = init?.keepEncoding ? keepEncoding(base) : base;
   const body = init?.body;
+  if (body instanceof ArrayBuffer) assertBodyKept(body);
   if (!(body instanceof ArrayBuffer) || body.byteLength === 0) return fetch(input, { ...init, dispatcher } as RequestInit);
-  const bytes = new Uint8Array(body);
+  const size = body.byteLength;
   const sending = dispatcher.compose(dispatch => (request, handler) => {
     // After a 303 fetch asks with GET and no body.
     if (request.method === "GET" || request.method === "HEAD") return dispatch(request, handler);
-    const chunks = (async function* () { yield bytes; })();
     return dispatch({
       ...request,
-      headers: { ...request.headers as Record<string, string>, "content-length": String(bytes.byteLength) },
-      body: chunks as unknown as Dispatcher.DispatchOptions["body"],
+      headers: { ...request.headers as Record<string, string>, "content-length": String(size) },
+      body: bodyPieces(body) as unknown as Dispatcher.DispatchOptions["body"],
     }, handler);
   });
   return fetch(input, { ...init, body: null, dispatcher: sending } as RequestInit);

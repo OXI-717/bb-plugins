@@ -3,13 +3,14 @@ import { CatalogTrace, gatewayLabel, type CatalogDiagnostic, type CatalogTimelin
 import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS, CATALOG_TIMEOUT_MS, CatalogExpired, catalogKey, CodexModels, inTime, type CatalogRead } from './codex-models.js';
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { anonymousAnswer, profileRule } from './profile-answers.js';
+import { releaseBody } from './sent-body.js';
 import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, readRequestBody, releaseAfter, RequestTooLarge } from './request-limit.js';
 import { createUpstreamHosts, keptOrigins, type UpstreamHosts } from './upstream-hosts.js';
 import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
 import { accountDay, dayFigures } from './codex-usage-history.js';
 import { codexVersion, requestKind, type CodexTokens } from './codex-usage.js';
 import { CodexHealth, type HealthOutcome } from './codex-health.js';
-import { canReplayCodexResponses, portableCodexInput, inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
+import { inspectCodexSse, type CodexSseOverload } from "./codex-sse-prefix.js";
 import { clientHash, inClientScope, clientRouteAllowed, clientRouteBound, isExternalClient, requiresClientVpn, type ClientAccountScope } from "./client-scope.js";
 import {PoolMaintenanceError, type PoolMaintenance} from './maintenance.js';
 import { followSignals, linkSignals, withSignals } from './linked-signal.js';
@@ -428,6 +429,7 @@ export class AccountPoolHub {
   private stopped = new AbortController();
   private readonly codexHealth = new CodexHealth(()=>this.options.now());
   private readonly inFlightByAccount = new Map<string, number>();
+  private readonly answersByThread = new Map<string, number>();
   private admittedModelRequests = 0;
   private readonly largeRequests = new LargeRequests();
   private readonly activeControllers = new Set<AbortController>();
@@ -831,9 +833,10 @@ export class AccountPoolHub {
       const body = await readBody();
       const refusal = adapter.guardRequest?.(request, body);
       if (refusal !== null && refusal !== undefined) return refusal;
-      const response = await forward(body);
+      // No attempt is left that could send the body again.
+      const response = await forward(body).finally(() => releaseBody(body.buffer));
       if (!large) return response;
-      // The body stays in memory for as long as the answer is on its way.
+      // The place stays taken for as long as the answer is on its way.
       delivering = true;
       return releaseAfter(response, request.signal, place.release);
     } catch (error) {
@@ -1623,10 +1626,10 @@ export class AccountPoolHub {
         projectRole(account, projectId) === 'reserve';
       const endpoint = new URL(request.url).pathname;
       const replayable = adapter.provider === 'codex' && model !== null && MODEL_ID.test(model) &&
-        request.method === 'POST' && canReplayCodexResponses(body,endpoint,true,true);
+        request.method === 'POST' && endpoint.endsWith('/v1/responses') && parsed.codexReplay?.sameRoute === true;
       const portable = replayable && !rulePinned.length && !request.headers.has('x-codex-turn-state') &&
         !parsed.parentAffinityId &&
-        canReplayCodexResponses(body,endpoint,true) && portableCodexInput(body);
+        parsed.codexReplay?.otherAccount === true;
       const blocked = (id:string) => this.codexHealth.blocked(projectId!,id,model!);
       const reserveFor = (home:string) => {
         if (!portable || !reserveAllowed(home)) return;
@@ -1883,14 +1886,15 @@ export class AccountPoolHub {
             signal.throwIfAborted();
           }
           try {
+            const sent = parsed.forAccount(selected.account, secret);
             const opening = this.fetchUpstream(
               request,
-              parsed.forAccount(selected.account, secret),
+              sent,
               selected.account,
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,threadId,ownBody:sent!==body,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -3100,7 +3104,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;threadId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, lifetimes: readonly AbortSignal[],
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -3149,6 +3153,8 @@ export class AccountPoolHub {
     let requestOver = () => {};
     this.activeControllers.add(controller);
     this.increment(account.id);
+    const { threadId } = admission;
+    if (threadId !== null) this.answersByThread.set(threadId, (this.answersByThread.get(threadId) ?? 0) + 1);
     const releaseClient = admission.client?.lease?.hold();
     let released = false;
     let upstreamStarted = false;
@@ -3166,6 +3172,10 @@ export class AccountPoolHub {
       controller.signal.removeEventListener("abort", abortRelease);
       this.activeControllers.delete(controller);
       this.decrement(account.id);
+      if (threadId !== null) {
+        const open = (this.answersByThread.get(threadId) ?? 1) - 1;
+        if (open > 0) this.answersByThread.set(threadId, open); else this.answersByThread.delete(threadId);
+      }
       releaseClient?.();
       try { settle(outcome); }
       // This response has outlived the plugin version that opened it, and the database is closed.
@@ -3202,6 +3212,7 @@ export class AccountPoolHub {
       // Every attempt sends the same bytes: nothing on the way changes them, so none needs its own copy.
       const upstreamBody = body.buffer instanceof ArrayBuffer && body.byteLength === body.buffer.byteLength
         ? body.buffer : new Uint8Array(body).buffer;
+      const requestBytes = body.byteLength;
       const url = this.upstreamUrl(adapter, request, body, account, secret);
       const allHeaders = adapter.requestHeaders(request.headers, account, secret);
       const headers = catalog ? sharedReadHeaders(allHeaders) : allHeaders;
@@ -3406,7 +3417,10 @@ export class AccountPoolHub {
           if (!delivered) void opening.then(r => r.body?.cancel(), () => {}).catch(() => {});
         }
       };
-      const response = transport ? await deliverCatalog(transport) : await opening;
+      const response = transport ? await deliverCatalog(transport) : await opening.finally(() => {
+        // Made for this account only: the next attempt gets its own.
+        if (admission.ownBody || upstreamBody !== body.buffer) releaseBody(upstreamBody);
+      });
       upstreamStatus=response.status;
       let forwarded=response;
       if(response.ok&&adapter.transformResponse){
@@ -3424,7 +3438,7 @@ export class AccountPoolHub {
             maxWaitMs: replayPrelude ? Math.max(0, replayPrelude.deadline - performance.now()) : 0,
             onJsonCompleted: ()=>{ completed=true; },
             onUsage: counted=>{ tokens=counted; },
-            requestBytes:body.byteLength, signal:controller.signal,
+            requestBytes, signal:controller.signal,
             onEvent: event=>{
               const ms=Math.max(0,this.options.now()-openedAt);
               if (event==='output') metrics.firstOutputMs ??= ms;
@@ -3437,7 +3451,7 @@ export class AccountPoolHub {
         : null;
       // Only read on the way: no wait, no retry and no health decision.
       const compact = trace.requestKind === 'compact' && account.provider === 'codex'
-        ? await inspectCodexSse(forwarded, {maxWaitMs:0, requestBytes:body.byteLength, signal:controller.signal, onUsage:counted=>{ tokens=counted; }})
+        ? await inspectCodexSse(forwarded, {maxWaitMs:0, requestBytes, signal:controller.signal, onUsage:counted=>{ tokens=counted; }})
         : null;
       admission.retry.reason ??= inspected?.reason;
       return {
@@ -3771,6 +3785,11 @@ export class AccountPoolHub {
     const next = Math.max(0, (this.inFlightByAccount.get(accountId) ?? 1) - 1);
     if (next === 0) this.inFlightByAccount.delete(accountId);
     else this.inFlightByAccount.set(accountId, next);
+  }
+
+  /** An answer for this BB thread is on its way. */
+  answersThread(threadId: string): boolean {
+    return this.answersByThread.has(threadId);
   }
 
   inFlightCount(): number {
