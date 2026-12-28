@@ -63,7 +63,7 @@ async function setup(mode: string, times = {login: 30_000, link: 15_000, answer:
 }
 async function started(mode: string, times?: {login: number; link: number; answer: number}, more?: Partial<TalkingClient>) {
   const made = await setup(mode, times, more), answer = await made.start();
-  if (answer.state !== 'started') throw Error(`Not started: ${answer.reason}`);
+  if (answer.state !== 'started') throw Error(`Not started: ${JSON.stringify(answer)}`);
   return {...made, id: answer.loginId, answer};
 }
 const back = (query: string) => `http://127.0.0.1:41234/back?${query}`;
@@ -102,6 +102,7 @@ it('learns that a browser on the same machine finished the sign-in', async () =>
   const {login, start} = await setup('browser-here'), answer = await start();
   // The stand-in may be done before its link is handed over.
   if (answer.state === 'started') await vi.waitFor(() => expect(login.progress(answer.loginId)).toEqual({state: 'complete'}), {timeout: 5_000});
+  else expect(answer).toEqual({state: 'complete'});
   await gone();
 });
 
@@ -185,6 +186,27 @@ it('a new sign-in ends the earlier one', async () => {
   expect(login.progress(next.loginId)).toEqual({state: 'waiting'});
   await gone(earlier);
 });
+
+it('ends an ordinary program that does not mind its closed input', async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'host-login-'));
+  const file = path.join(directory, 'client');
+  await writeFile(file, `#!/usr/bin/env python3
+import os, subprocess
+child = subprocess.Popen(['sleep', '60'])
+with open(os.path.dirname(os.path.abspath(__file__)) + '/pids', 'w') as file: file.write(f'{os.getpid()} {child.pid}')
+print('ready', flush=True)
+child.wait()
+`);
+  await chmod(file, 0o700);
+  const login = new HostLogin(), release = vi.fn(), opened = {link: AUTHORIZE, takes: 'code' as const, check: (pasted: string) => ({send: pasted})};
+  logins.push(login);
+  const answer = await login.start({command: [file], env: {PATH: process.env.PATH}, over: 'pipes', read: printed => printed.includes('ready') ? opened : null, failure: () => null},
+    () => ({dispose: release}));
+  if (answer.state !== 'started') throw Error('Not started');
+  login.cancel(answer.loginId);
+  expect(login.progress(answer.loginId)).toEqual({state: 'failed', reason: 'cancelled'});
+  await gone();
+}, 20_000);
 
 it('says that there is no client', async () => {
   const retain = vi.fn();

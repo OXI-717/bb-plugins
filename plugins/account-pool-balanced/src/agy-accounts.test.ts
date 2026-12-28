@@ -17,7 +17,7 @@ async function setup(more: Parameters<typeof agyMachinesFixture>[0] = {}) {
   };
   const signIn = async (place: AgyPlace, who: string) => {
     const login = await agy.loginStart(place);
-    if (login.state !== 'started') throw Error(login.reason);
+    if (login.state !== 'started') throw Error('Not started');
     expect(await agy.loginSubmit({...place, loginId: login.loginId, pasted: `code-for-${who}`})).toEqual({state: 'complete'});
     return agy.check(place);
   };

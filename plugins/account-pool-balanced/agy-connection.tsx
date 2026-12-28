@@ -100,7 +100,7 @@ export function AgyMachines({ account, signIn, ...shared }: Shared & { account: 
         <MachineFacts machine={machine} status={shared.status} time={shared.time} />
         {failed?.hostId === machine.hostId && <p role="alert" className="text-xs text-destructive-text">{t.refusals[failed.code]}</p>}
         {machine.state !== null && <div className="flex flex-wrap gap-2">
-          {step !== null && step !== "check" && <Button size="sm" disabled={busy !== null} onClick={() => step === "login" ? signIn() : void run(machine.hostId, step)}>
+          {step !== null && step !== "check" && !waitsForInstaller(failed, machine.hostId) && <Button size="sm" disabled={busy !== null} onClick={() => step === "login" ? signIn() : void run(machine.hostId, step)}>
             {working !== null && working !== "check" ? t.working[working] : t.actions[step === "login" && machine.accepted ? "loginAgain" : step]}</Button>}
           {machine.state !== "absent" && <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(machine.hostId, "check")}>
             {working === "check" ? t.working.check : t.actions.check}</Button>}
@@ -120,6 +120,8 @@ export function AgyMachinesBlock({ attention, content }: { attention: boolean; c
   </details>;
 }
 export const agyAttention = (account: AgyAccountView) => account.machines.some(machine => agyNextStep(machine) !== null);
+/** Another click on the same button would not help: somebody else repairs this. */
+const waitsForInstaller = (failed: { hostId: string; code: string } | null, hostId: string) => failed?.hostId === hostId && failed.code === "repair-by-installer";
 const nameOf = (status: AgyStatus, hostId: string) => status.machines.find(machine => machine.hostId === hostId)?.name ?? hostId;
 
 type DialogProps = Shared & {
@@ -213,7 +215,7 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, close }
   const more = account.exit === null || account.machines.some(({ state }) => state === "legacy") ? []
     : status.machines.filter(machine => machine.state === "ready" && !account.machines.some(({ hostId }) => hostId === machine.hostId) &&
       status.exits.some(exit => exit.id === account.exit!.id && exit.hostIds.includes(machine.hostId)));
-  const current = account.machines.find(machine => agyNextStep(machine) !== null);
+  const current = account.machines.find(machine => agyNextStep(machine) !== null && !waitsForInstaller(failed, machine.hostId));
   const finished = account.machines.length > 0 && account.machines.every(machine => machine.accepted && agyNextStep(machine) === null && machine.state !== null);
   const signedIn = async (hostId: string) => { await run(hostId, "check"); setSigning(null); };
   return <DialogFrame title={t.accountTitle(nameAccount(accountId))} className="sm:max-w-xl"
@@ -231,7 +233,8 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, close }
               signedIn={() => signedIn(hostId)} close={() => setSigning(null)} /> : <>
               <MachineFacts machine={machine} status={status} time={time} />
               {failed?.hostId === hostId && <p role="alert" className="text-xs text-destructive-text">{t.refusals[failed.code]}</p>}
-              {step !== null && machine !== current ? <p className="text-xs text-muted-foreground">{t.waits}</p>
+              {waitsForInstaller(failed, hostId) ? <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => void run(hostId, "check")}>{t.actions.check}</Button>
+                : step !== null && machine !== current ? <p className="text-xs text-muted-foreground">{t.waits}</p>
                 : step !== null ? <Button size="sm" disabled={busy !== null || signing !== null} onClick={() => step === "login" ? setSigning(hostId) : void run(hostId, step)}>
                   {working !== null ? t.working[working] : t.actions[step === "login" && machine.accepted ? "loginAgain" : step]}</Button>
                 : machine.state === "signed-in" && <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => setSigning(hostId)}>{t.actions.loginAgain}</Button>}
@@ -250,11 +253,13 @@ function SignIn({ rpc, place, name, link, signedIn, close }: {
   rpc: AgyConnectionRpc; place: AgyPlace; name: string; link: (url: string) => ReactNode; signedIn: () => Promise<void>; close: () => void;
 }) {
   const t = useCopy().agyConnection, common = useCopy().common;
-  const { step, failure, refusal, pasted, paste, sending, submit, again } = useHostLogin({
+  const { step, failure, refusal, pasted, paste, sending, already, submit, again } = useHostLogin({
     start: () => rpc.start(place), progress: loginId => rpc.progress({ ...place, loginId }),
     submit: (loginId, text) => rpc.submit({ ...place, loginId, pasted: text }), cancel: loginId => rpc.cancel({ ...place, loginId }),
   }, signedIn);
   const address = step?.takes === "address";
+  // The check that follows closes this part.
+  if (already) return <p role="status">{t.alreadySignedIn}</p>;
   return <div className="space-y-3">
     {failure !== null ? <p role="alert" className="text-destructive-text">{t.failures[failure]}</p> : <>
       <p className="text-muted-foreground">{t.where(name)}</p>

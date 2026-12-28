@@ -37,7 +37,7 @@ async function start(executors: object[] = []) {
   const cli = (...argv: string[]) => pool.runCli(argv);
   const signIn = async (place: {accountId: string; hostId: string}) => {
     const login = await call<HostLoginStart>('agyAccounts.loginStart', place);
-    if (login.state !== 'started') throw Error(login.reason);
+    if (login.state !== 'started') throw Error('Not started');
     expect(await call('agyAccounts.loginSubmit', {...place, loginId: login.loginId, pasted: SECRET})).toEqual({state: 'complete'});
     expect(await call('agyAccounts.check', place)).toEqual({state: 'done'});
   };
@@ -52,7 +52,7 @@ async function start(executors: object[] = []) {
 
 describe('a new Antigravity account from the page', () => {
   it('works on each machine only after its check, and no switch goes around that', async () => {
-    const {machines, call, cli, signIn, connect} = await start();
+    const {pool, machines, call, cli, signIn, connect} = await start();
     expect((await cli('native', 'mode', 'off')).exitCode).toBe(0);
     const accountId = await connect('host-one', 'host-two');
     const registry = async () => JSON.parse((await cli('native', 'status', '--json')).stdout) as {managed: boolean; executors: Array<{enabled: boolean; label: string}>};
@@ -84,6 +84,7 @@ describe('a new Antigravity account from the page', () => {
     const journal = JSON.stringify(await call('journal.list', {limit: 200}));
     for (const action of ['native.connect-machine', 'native.login']) expect(journal).toContain(action);
     expect(journal).not.toContain(SECRET);
+    expect(JSON.stringify(pool.logs())).not.toContain(SECRET);
     await call('account.remove', {id: accountId});
     // Signed-in profiles stay on their machines with their exit.
     expect((await call<AgyStatus>('agyAccounts.status')).exits.find(({id}) => id === 'exit-a')!.free).toBe(false);

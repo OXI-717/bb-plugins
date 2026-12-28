@@ -14,7 +14,7 @@ async function chat(){
   const pool=await startNativeOwnerPool([EXECUTOR,OTHER]);
   cleanups.push(()=>pool.dispose());
   const {sdk,behavior,registrations}=pool.host.harness;
-  type Launch={executor:string;token:string};
+  type Launch={executor:string;account:string;token:string};
   let status='idle',archivedAt:number|null=null,kept:Launch|undefined,stopFails=false;
   const stops:string[]=[];
   const thread=()=>makeThreadResponse({id:scope.threadId,providerId:'acp-agy',projectId:scope.projectId,status:status as 'idle',archivedAt});
@@ -32,7 +32,7 @@ async function chat(){
   sdk.stub('threads.stop',stop as never);
   const send=async(token:string,body:object)=>{
     const response=await behavior.fetchHttp('POST','/native/agy',{headers:{'x-bb-account-pool-token':token},body:JSON.stringify(body)});
-    return {code:response.status,...await response.json() as {leaseId?:string;state?:string;error?:unknown}};
+    return {code:response.status,...await response.json() as {leaseId?:string;accountId?:string;state?:string;error?:unknown}};
   };
   const settle=async(next:'idle'|'error')=>{
     status=next;
@@ -45,10 +45,12 @@ async function chat(){
   const message=async({hooked=true,finish=true}={})=>{
     if(hooked)expect(await dispatch()).toEqual({action:'proceed'});
     const env=await behavior.resolveProviderEnv('acp-agy',scope),value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
-    const launch=kept??{executor:value('OXI_AGY_NATIVE_EXECUTOR'),token:value('OXI_AGY_NATIVE_TOKEN')};
+    const launch=kept??{executor:value('OXI_AGY_NATIVE_EXECUTOR'),account:value('OXI_AGY_NATIVE_ACCOUNT'),token:value('OXI_AGY_NATIVE_TOKEN')};
     status='active';
     const reply=await send(launch.token,{action:'acquire',executorId:launch.executor,sessionId:randomUUID()});
     if(reply.code!==200){kept=launch;await settle('error');return JSON.stringify(reply).match(/native-[a-z-]+/)?.[0];}
+    // As the launcher does: it has chosen the profile by this name before it asked.
+    expect(launch.account).toBe(reply.accountId);
     if(finish){await send(launch.token,{action:'release',leaseId:reply.leaseId,stopped:true});await settle('idle');}
     return launch.executor;
   };

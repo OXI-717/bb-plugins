@@ -225,6 +225,9 @@ const IDLE_CHECK_MS=1_500;
 /** `held`: no turn runs, only messages wait in the queue of BB. */
 export interface NativeTurnState {finished:boolean;failed?:boolean;held?:boolean;since:number}
 /** A chat that has begun: its account, whether that account is closed to it, and where it could go. */
+/** What a launcher is told before it asks for a place. Both come from one look: it refuses a pair that does not match. */
+export interface NativeLaunch {executorId:string;accountId:string}
+const launchOf=({id:executorId,accountId}:{id:string;accountId:string}):NativeLaunch=>({executorId,accountId});
 export interface NativeHomeChat {threadId:string;accountId:string;closed:boolean;accounts:NativeThreadChoices['accounts'];autoMove?:NativeAutoMove}
 /** Stands for every project no executor names. Not a valid project identifier. */
 const ANY_PROJECT='*';
@@ -1117,26 +1120,28 @@ export class NativeSessions {
       l.caller.threadId===undefined||l.caller.projectId===null).length}}:{};
   }
   async available(caller:NativeCaller){return this.serial(()=>this.state.managed&&this.state.executors.some(e=>this.allowed(e,caller)));}
-  /** The executor for the next launch of this caller. A chat that has begun stays where its history
+  async executorFor(caller:NativeCaller){return (await this.launchFor(caller))?.executorId??null;}
+  /** The executor for the next launch of this caller, with its account. A chat that has begun stays where its history
    * is; only a new one is given to whichever permitted account can start it now. */
-  async executorFor(caller:NativeCaller){
+  async launchFor(caller:NativeCaller):Promise<NativeLaunch|null>{
     const [home,asking]=await Promise.all([this.threadHome(caller),this.asking(caller)]);
     return this.serial(()=>{
       const {threadId}=caller;
       const held=threadId===undefined?undefined:this.state.leases.filter(l=>l.kind==='task'&&l.state!=='queued'&&
         l.caller.hostId===caller.hostId&&l.caller.projectId===caller.projectId&&l.caller.threadId===threadId).at(-1);
-      if(held&&!this.leftBehind(home,held.executor.accountId))return held.executor.id;
+      if(held&&!this.leftBehind(home,held.executor.accountId))return launchOf(held.executor);
       // Also when it is switched off: the launch is then refused with that reason, not moved.
-      if(home)return this.homeExecutor(home,caller).id;
+      if(home)return launchOf(this.homeExecutor(home,caller));
       const matches=this.state.executors.filter(e=>this.allowed(e,caller));
       const now=this.now();
       for(const [key,plan] of this.plans)if(plan.until<=now)this.plans.delete(key);
       const plan=this.plans.get(planKey(caller));
-      if(plan&&matches.some(e=>e.id===plan.executorId))return plan.executorId;
+      const planned=plan&&matches.find(e=>e.id===plan.executorId);
+      if(planned)return launchOf(planned);
       const executor=this.choose(matches,asking);
       if(executor&&threadId!==undefined&&this.plans.size<MAX_LEASES)
         this.plans.set(planKey(caller),{threadId,executorId:executor.id,accountId:executor.accountId,until:now+PLAN_MS});
-      return executor?.id??null;
+      return executor?launchOf(executor):null;
     });
   }
   /** Executors whose quota can be read. On the server's own machine also the ones that are switched off:
@@ -1152,11 +1157,13 @@ export class NativeSessions {
         ? this.state.accountRouting[executor.accountId]?.label : undefined) ?? executor.label,
     }));
   }
-  async catalogExecutorFor(hostId:string,projectId:string|null=null){return this.serial(()=>{
+  async catalogExecutorFor(hostId:string,projectId:string|null=null){return (await this.catalogLaunchFor(hostId,projectId))?.executorId??null;}
+  async catalogLaunchFor(hostId:string,projectId:string|null=null):Promise<NativeLaunch|null>{return this.serial(()=>{
     const matches=this.state.executors.filter(e=>e.enabled&&e.hostId===hostId&&e.catalogCallerIds.length>0&&
       (projectId===null||this.permitsProject(e,projectId)));
     // A model list spends no quota, so the account's state does not matter.
-    return this.pick(matches,projectId)??this.first(matches,projectId,hostId)?.id??null;
+    const picked=this.pick(matches,projectId),executor=matches.find(e=>e.id===picked)??this.first(matches,projectId,hostId);
+    return executor?launchOf(executor):null;
   });}
   private routing(executor:Executor) {
     return Object.hasOwn(this.state.accountRouting,executor.accountId)?this.state.accountRouting[executor.accountId]:{role:'primary' as const,priority:this.state.preferredExecutors[executor.hostId]===executor.id?0:10};

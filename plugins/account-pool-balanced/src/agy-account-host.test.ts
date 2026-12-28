@@ -69,8 +69,35 @@ it('makes a profile, signs in with a code and checks it', async () => {
   const made = await calls();
   expect(made[0]![0]).toEqual(['create', ID, '--exit', 'exit-a']);
   // Neither a proxy nor anything of BB or of other providers reaches the command.
-  const allowed = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'PATH', 'TERM'];
+  const allowed = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'PATH'];
   for (const [, names] of made) expect(names.filter(name => !allowed.includes(name))).toEqual([]);
+});
+
+it('says at once that the client is signed in already', async () => {
+  await put({signedIn: true, accounts: {[ID]: {state: 'signed-in', exit: 'exit-a', email: 'anna@example.com'}}});
+  expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'complete'});
+  // A good end without this answer is none.
+  await writeFile(path.join(root, 'command'), '#!/bin/sh\nexit 0\n');
+  expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'failed', reason: 'client-failed'});
+});
+
+it('talks to the command without a terminal, so that nothing repeats the code', async () => {
+  await put({accounts: {[ID]: {state: 'empty', exit: 'exit-a'}}});
+  const command = path.join(root, 'command'), logs = (['log', 'warn', 'error'] as const).map(name => vi.spyOn(console, name).mockImplementation(() => {}));
+  // Everything that the command and its channels print, as the plugin gets it.
+  await writeFile(path.join(root, 'inner'), AGY_COMMAND);
+  await chmod(path.join(root, 'inner'), 0o700);
+  await writeFile(command, '#!/bin/bash\n[ -t 0 ] || [ -t 1 ] && touch "${0%/*}/terminal"\nset -o pipefail\n"${0%/*}/inner" "$@" | tee -a "${0%/*}/printed"\n');
+  for (const code of ['wrong-code', 'code-for-anna']) {
+    const login = await call('agyLoginStart', {id: ID});
+    const answer = await call('agyLoginSubmit', {loginId: login.loginId, pasted: code});
+    expect(answer.state).toBe(code === 'wrong-code' ? 'failed' : 'complete');
+    expect(await readFile(path.join(root, 'typed'), 'utf8')).toBe(code);
+    expect(JSON.stringify([answer, await call('agyLoginProgress', {loginId: login.loginId})])).not.toContain(code);
+    expect(await readFile(path.join(root, 'printed'), 'utf8')).not.toContain(code);
+  }
+  await expect(readFile(path.join(root, 'terminal'))).rejects.toThrow();
+  for (const log of logs) {expect(log).not.toHaveBeenCalled(); log.mockRestore();}
 });
 
 it('signs in a client that takes the address of a page on this machine', async () => {
@@ -107,6 +134,11 @@ it('does not touch a sign-in made the old way', async () => {
   expect((await call('agyDescribe')).machine.accounts).toEqual([{id: ID, state: 'legacy', exit: null}]);
   expect(await call('agyCheck', {id: ID})).toMatchObject({check: {email: 'old@example.com', login: 'ok'}});
   for (const method of ['agyRepair', 'agyRemoveEmpty'] as const) expect(await call(method, {id: ID})).toEqual({state: 'refused', code: 'legacy'});
+});
+
+it('tells that only the installer can repair', async () => {
+  await put({accounts: {[ID]: {state: 'broken', exit: 'exit-a'}}, refuse: {repair: 'repair-by-installer'}});
+  expect(await call('agyRepair', {id: ID})).toEqual({state: 'refused', code: 'repair-by-installer'});
 });
 
 it('repairs, and removes a profile without a sign-in', async () => {

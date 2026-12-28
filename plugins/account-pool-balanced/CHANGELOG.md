@@ -2,16 +2,21 @@
 
 ## Unreleased
 
+**The former gateway for Antigravity is removed together with its Google sign-in.** It kept Google tokens on the pool server and sent Antigravity requests through the pool. The page of that sign-in, the routes `/agy/v1beta/...`, the variables `OXI_AGY_POOL_BASE_URL` and `OXI_AGY_POOL_AUTH_TOKEN` and `bb pool account add --provider agy --login` are gone.
+
+- An account signed in that way no longer works: remove it and connect it anew.
+- Until the first Antigravity account is connected, Pooler sets nothing for Antigravity chats, and Google's client keeps to its own sign-in.
+- `/budget/agy` now answers `supported: false`, because the numbers came from that sign-in. The quotas of Antigravity accounts are in `bb pool status` as before.
+
 **An Antigravity account is connected with buttons.** Until now this took a terminal on every machine. **Antigravity → Add account** asks for the machines and for a free network exit, leads through the Google sign-in on each machine and checks the result. Google's official client signs in on its machine and keeps the keys there; Pooler neither sees nor stores them.
 
 - A new account is off on each machine until that machine passes its first check: sign-in, network, models and hooks. Then it switches on by itself. Neither the switch nor the command line goes around that.
 - A connection that was left halfway goes on from the same place. No second account appears. A second machine can be added later.
 - One exit belongs to one account and is the same on all its machines. Both machines must be signed in with the same email, and no other account of the pool may have it.
 - The card shows the four points for each machine with the time of the last check, and at most one button to put things right: **Sign in**, **Sign in again** or **Repair**. Checks run only by button and right after a sign-in or a repair.
+- A chat of Antigravity is told its account together with its executor, in `OXI_AGY_NATIVE_ACCOUNT` next to `OXI_AGY_NATIVE_EXECUTOR`. A launcher can choose the profile and the exit before it asks for a place. Older launchers ignore it.
 - An account that was connected before is shown as connected the old way and can be checked. Nothing about it changes.
 - The page needs the command `oxi-agy-account` on the machine. Where it is missing, the page says on which machine. See [connecting an Antigravity account](docs/antigravity.md).
-
-**The former Google sign-in of Pooler is removed.** It kept Google tokens on the pool server and sent Antigravity requests through the pool. Its page, the routes `/agy/v1beta/...`, the variables `OXI_AGY_POOL_BASE_URL` and `OXI_AGY_POOL_AUTH_TOKEN` and `bb pool account add --provider agy --login` are gone. An account signed in that way no longer works: remove it and connect it anew. `/budget/agy` now answers `supported: false`, because the numbers came from that sign-in; the quotas of Antigravity accounts are in `bb pool status` as before.
 
 ## 0.4.186
 

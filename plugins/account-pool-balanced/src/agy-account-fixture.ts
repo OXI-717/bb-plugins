@@ -1,5 +1,6 @@
 /** The machine's command as this plugin sees it, for tests and the preview stand. It keeps its accounts in a file beside itself.
- * `state.json`: {exits, accounts: {id: {state, exit, email?}}, check?: {item: code}, refuse?: {action: code}, input?, client?}. */
+ * `state.json`: {exits, accounts: {id: {state, exit, email?}}, check?: {item: code}, refuse?: {action: code}, input?, client?,
+ * signedIn?: it asks nothing of an account that is signed in}. */
 export const AGY_COMMAND = `#!/usr/bin/env python3
 import json, os, re, sys
 here = os.path.dirname(os.path.abspath(__file__)); store = here + '/state.json'
@@ -43,6 +44,7 @@ if action == 'remove-empty':
     if account['state'] != 'empty': no('signed-in')
     del accounts[id]; save(state); say(ok=True); sys.exit(0)
 assert action == 'login'
+if state.get('signedIn') and account['state'] == 'signed-in': say(ok=True); sys.exit(0)
 kind = state.get('input', 'code')
 back = 'https://sign-in.example.com/callback' if kind == 'code' else 'http://127.0.0.1:41234/callback'
 print('a word of the client itself', flush=True)

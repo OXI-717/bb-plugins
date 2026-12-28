@@ -24,7 +24,7 @@ const places = () => [path.join('/usr/local/bin', NAME), path.join(homedir(), '.
 const PASSED = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR'];
 const env = (): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(PASSED.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
-  PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color',
+  PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
 });
 
 const objectOf = (text: string): Record<string, unknown> | null => {
@@ -48,7 +48,10 @@ const FAILURES: Readonly<Record<string, HostLoginFailure>> = {'unknown-account':
 /** The command prints one JSON object per line: the link first, the outcome last. */
 const lines = (printed: string): Record<string, unknown>[] => printed.slice(0, printed.lastIndexOf('\n') + 1).split(/\r?\n/)
   .flatMap(line => {const found = objectOf(line.trim()); return found ? [found as Record<string, unknown>] : [];});
-const reads: Pick<HostLoginClient, 'read' | 'failure'> = {
+const last = (printed: string) => lines(printed + '\n').reverse().find(line => typeof line.ok === 'boolean');
+const talk: Omit<HostLoginClient, 'command' | 'env'> = {
+  // Whatever terminal Google's client needs, the command keeps inside.
+  over: 'pipes',
   read(printed) {
     const event = lines(printed).find(line => line.event === 'url'), url = typeof event?.url === 'string' ? event.url : '';
     if (!url.startsWith(AUTHORIZE) || !URL.canParse(url)) return null;
@@ -59,9 +62,10 @@ const reads: Pick<HostLoginClient, 'read' | 'failure'> = {
     return check && {link: link.href, takes: address ? 'address' : 'code', check};
   },
   failure(printed) {
-    const code = lines(printed + '\n').reverse().find(line => line.ok === false)?.code;
+    const code = last(printed)?.code;
     return typeof code !== 'string' ? null : FAILURES[code] ?? hostLoginFailureSchema.safeParse(code).data ?? null;
   },
+  succeeded: printed => last(printed)?.ok === true,
 };
 
 export class AgyAccountHost {
@@ -77,7 +81,7 @@ export class AgyAccountHost {
     agyRemoveEmpty: async ({id}: {id: string}) => this.act('remove-empty', id),
     agyLoginStart: async ({id}: {id: string}, context: {experimental_retainWorker(): {dispose(): unknown}}) => {
       const command = await this.command();
-      return this.login.start(command === null ? null : {command: [command, 'login', id], env: env(), ...reads}, () => context.experimental_retainWorker());
+      return this.login.start(command === null ? null : {command: [command, 'login', id], env: env(), ...talk}, () => context.experimental_retainWorker());
     },
     agyLoginProgress: async ({loginId}: {loginId: string}) => this.login.progress(loginId),
     agyLoginSubmit: async ({loginId, pasted}: {loginId: string; pasted: string}) => this.login.submit(loginId, pasted),

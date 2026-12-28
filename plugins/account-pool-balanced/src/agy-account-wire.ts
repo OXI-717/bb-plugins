@@ -10,7 +10,7 @@ const profile = z.object({id: agyAccountIdSchema}).strict();
 
 /** Why the machine's command refused. A word this version does not know counts as `failed`. */
 const AGY_REFUSALS = ['bad-request', 'unknown-account', 'unknown-exit', 'exit-busy', 'exit-unavailable', 'other-data', 'legacy', 'signed-in', 'busy',
-  'client-missing', 'client-unsigned', 'no-answer', 'failed'] as const;
+  'client-missing', 'client-unsigned', 'repair-by-installer', 'no-answer', 'failed'] as const;
 export const agyRefusalSchema = z.enum(AGY_REFUSALS);
 export type AgyRefusal = z.infer<typeof agyRefusalSchema>;
 

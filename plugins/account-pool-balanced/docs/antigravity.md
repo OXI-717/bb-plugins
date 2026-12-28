@@ -42,6 +42,7 @@ account appears. A second machine can be added later over the same exit.
 | Connected the old way | The profile was made before this command. Here it can only be checked. |
 | The client has been updated | Google's client renewed itself. Chats work. |
 | The client is not signed by Google | Sign-in and chats are stopped on this machine. |
+| The installer on the server repairs this | The command must not repair it by itself. The card offers only **Check**, to see whether it is done. |
 
 ## What the machine needs
 
@@ -50,15 +51,16 @@ that runs BB. It is not part of this plugin. It answers in JSON and speaks versi
 `describe`, `create <id> --exit <exit id>`, `login <id>`, `check <id>`, `repair <id>` and `remove-empty <id>`.
 
 The page can name only an account, one of the exits that the machine itself offers, and what was pasted. It sends no path, port,
-variable or command. The pasted text goes to the client's input and is forgotten: it is neither stored nor logged nor
-repeated in an error. `bb pool journal` records that a machine was connected, a sign-in and its outcome, and a repair.
+variable or command. The command runs without a terminal, so nothing repeats what was pasted: it goes to the command's input and
+is forgotten, neither stored nor logged nor repeated in an error. A command that finds the account signed in may say so at once, and
+the page goes straight to the check. `bb pool journal` records that a machine was connected, a sign-in and its outcome, and a repair.
 
 Whatever keeps the client inside its exit is the work of the command on that machine. On a Mac it guards against
 mistakes, not against a program that wants to get around it.
 
 ## The former sign-in
 
-Up to 0.4.184 Pooler could sign in to Google itself, keep the tokens on the server and send the requests of
-Antigravity through its own gateway, `/agy/v1beta`. That way is gone with its page, routes, `OXI_AGY_POOL_*` variables and code.
+Earlier versions of Pooler could sign in to Google themselves, keep the tokens on the server and send the requests of
+Antigravity through a gateway of their own, `/agy/v1beta`. That way is gone with its page, routes, `OXI_AGY_POOL_*` variables and code.
 `bb pool account add --provider agy --login` no longer exists. An account signed in that way does not work any more:
 remove it and connect it as above.

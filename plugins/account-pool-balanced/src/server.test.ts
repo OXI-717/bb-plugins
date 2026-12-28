@@ -9577,7 +9577,7 @@ describe("cached provider readiness", () => {
     expect(await read()).toMatchObject({reason:"routing-disabled"});
     expect(calls).toBe(0);
   });
-  it.each(["claude-code","codex","acp-agy","acp-oxi-cursor","acp-opencode-go","acp-opencode-kimi","acp-opencode-zai","acp-opencode-neuraldeep"])("keeps %s on the managed route with no usable account",async providerId=>{
+  it.each(["claude-code","codex","acp-oxi-cursor","acp-opencode-go","acp-opencode-kimi","acp-opencode-zai","acp-opencode-neuraldeep"])("keeps %s on the managed route with no usable account",async providerId=>{
     const f=await createFixture({upstreamUrl:"https://upstream.example",options:{fetch:async()=>Response.json({})}});
     await f.host.harness.behavior.callRpc("account.disable",{id:f.account.id});
     const scope={hostId:"host-one",projectId:"project-one",threadId:"thread-one"};

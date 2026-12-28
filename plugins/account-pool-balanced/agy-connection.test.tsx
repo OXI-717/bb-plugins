@@ -162,6 +162,43 @@ it("tells a wrong code from a failure and gives up a sign-in that is left", asyn
   expect(screen.getByRole("alert").textContent).toMatch(/выход/i);
 });
 
+it("says that the machine is signed in already and checks it", async () => {
+  const f = await setup({ machines: { "host-one": { keepsSignIn: true } } }), accountId = await f.made(["host-one"]);
+  const screen = await f.show(accountId);
+  // Signed in meanwhile, by another window.
+  Object.assign(f.machines["host-one"]!.accounts[accountId]!, { state: "signed-in", email: "anna@example.com" });
+  let go = () => {};
+  f.rpc.check.mockImplementationOnce(async place => { await new Promise<void>(resolve => { go = resolve; }); return f.agy.check(place); });
+  press(screen, "Войти");
+  expect(await screen.findByText("Уже выполнен вход. Проверяю…")).toBeTruthy();
+  expect(screen.queryByLabelText(/^2\./)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Завершить|Отмена|заново/ })).toBeNull();
+  go();
+  expect(await screen.findByText("Готово, аккаунт работает")).toBeTruthy();
+  expect(f.pool[accountId]!.enabled).toEqual(["host-one"]);
+  expect(f.rpc.cancel).not.toHaveBeenCalled();
+});
+
+it("leaves to the installer what only it repairs, and goes on with the other machine", async () => {
+  const f = await setup(), accountId = await f.made();
+  Object.assign(f.machines["host-one"]!.accounts[accountId]!, { state: "broken" });
+  f.machines["host-one"]!.refuse = { agyRepair: "repair-by-installer" };
+  const refused = async (screen: Screen) => {
+    press(screen, "Починить");
+    expect((await screen.findByRole("alert")).textContent).toBe("Это чинит установщик на сервере.");
+    expect(machine(screen, "Laptop").getAllByRole("button").map(({ textContent }) => textContent)).toEqual(["Проверить"]);
+  };
+  await refused(await f.show(accountId, true));
+  const screen = await f.show(accountId);
+  await refused(screen);
+  expect(machine(screen, "Server").getByRole("button", { name: "Войти" })).toBeTruthy();
+  // The installer has been there.
+  Object.assign(f.machines["host-one"]!, { refuse: {} });
+  f.machines["host-one"]!.accounts[accountId]!.state = "empty";
+  fireEvent.click(machine(screen, "Laptop").getByRole("button", { name: "Проверить" }));
+  expect(await machine(screen, "Laptop").findByRole("button", { name: "Войти" })).toBeTruthy();
+});
+
 it("adds the second machine later over the same exit", async () => {
   const f = await setup(), accountId = await f.made(["host-one"]), screen = await f.show(accountId);
   press(screen, "Войти");

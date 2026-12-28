@@ -22,6 +22,8 @@ export function useHostLogin(calls: HostLoginCalls, signedIn: () => Promise<void
   const [pasted, setPasted] = useState("");
   const [sending, setSending] = useState(false);
   const [done, setDone] = useState(false);
+  /** The machine had nothing to ask: its client is signed in. */
+  const [already, setAlready] = useState(false);
   const access = useRef({ calls, signedIn }); access.current = { calls, signedIn };
   const busy = useRef(false);
   /** The sign-in that still waits on the machine. */
@@ -45,10 +47,11 @@ export function useHostLogin(calls: HostLoginCalls, signedIn: () => Promise<void
         await settled.current(progress);
       }, PROGRESS_MS);
     };
-    setStep(null); setFailure(null); setRefusal(null); setPasted("");
+    setStep(null); setFailure(null); setRefusal(null); setPasted(""); setAlready(false);
     access.current.calls.start().then(answer => {
       if (!live) { if (answer.state === "started") cancel(answer.loginId); return; }
       if (answer.state === "failed") return setFailure(answer.reason);
+      if (answer.state === "complete") { setAlready(true); return settled.current(answer); }
       open.current = answer.loginId;
       setStep(answer);
       watch(answer.loginId);
@@ -66,7 +69,7 @@ export function useHostLogin(calls: HostLoginCalls, signedIn: () => Promise<void
     await settle(await calls.submit(step.loginId, text).catch((): HostLoginAnswer => ({ state: "failed", reason: "no-answer" })));
     busy.current = false; setSending(false);
   };
-  return { step, failure, refusal, pasted, sending, done, submit,
+  return { step, failure, refusal, pasted, sending, done, already, submit,
     paste: (text: string) => { setPasted(text); setRefusal(null); },
     again: () => setAttempt(attempt + 1) };
 }

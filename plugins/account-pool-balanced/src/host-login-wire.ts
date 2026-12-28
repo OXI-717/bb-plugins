@@ -20,6 +20,8 @@ const complete = z.object({state: z.literal('complete')}).strict();
 export const hostLoginStartSchema = z.discriminatedUnion('state', [
   z.object({state: z.literal('started'), loginId: z.string().uuid(), authorizeUrl: z.string().url().max(8192),
     takes: hostLoginTakesSchema, expiresAt: z.number().int()}).strict(),
+  /** Nothing to do: the client is signed in already. */
+  complete,
   failed,
 ]);
 export type HostLoginStart = z.infer<typeof hostLoginStartSchema>;

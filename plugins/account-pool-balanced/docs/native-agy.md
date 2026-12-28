@@ -164,6 +164,9 @@ or disconnect during this stage cancels the body reader and stops admission
 with `408 native-request-timeout`. A late identity or body cannot start a
 transaction. Once dispatched, an acquire or release runs to completion.
 
+- before it: `OXI_AGY_NATIVE_EXECUTOR` names the executor of this launch and `OXI_AGY_NATIVE_ACCOUNT`
+  its accountId, both read at once and both empty when nothing may start. A launcher can choose
+  the profile and its exit by the account, and must refuse if the accountId of the answer differs;
 - `acquire`: executorId, a fresh UUID sessionId and kind=task (default) or catalog;
   returns queued or active,
   leaseId, hostId, accountId, ttlMs=30000 and heartbeatMs=5000. A `poll` can return

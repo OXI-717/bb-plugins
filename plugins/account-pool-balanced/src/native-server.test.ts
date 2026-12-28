@@ -62,11 +62,13 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
     const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:'project-one',threadId:'thread-one'});
     expect(env.find(e=>e.name==='OXI_AGY_NATIVE_REQUIRED')?.value).toBe('1');
     expect(env.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-one');
+    expect(env.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('subscription-one');
     expect(env.some(e=>e.name==='OXI_AGY_POOL_AUTH_TOKEN')).toBe(false);
     // Real discovery sends null scope; the fake host helper types only threads.
     const discoveryContext={hostId:'host-one',projectId:null,threadId:null};
     const discovery=await host.harness.behavior.resolveProviderEnv('acp-agy',discoveryContext as unknown as Parameters<typeof host.harness.behavior.resolveProviderEnv>[1]);
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-one');
+    expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('subscription-one');
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('1');
     expect(discovery.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
     for(const projectId of ['project-one','other-project']){
@@ -75,6 +77,7 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
       expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('1');
       expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')?.value).toBe('');
       expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe(projectId==='project-one'?'native-one':'');
+      expect(scoped.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe(projectId==='project-one'?'subscription-one':'');
     }
     expect(env.find(e=>e.name==='OXI_AGY_NATIVE_CATALOG_ONLY')?.value).toBe('0');
     const token=env.find(e=>e.name==='OXI_AGY_NATIVE_TOKEN')!.value as string;
@@ -110,6 +113,7 @@ it('real registration binds CLI, BB env, authenticated HTTP and forbids the old 
     });
     expect(denied.status).toBe(403);
     expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('');
+    expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('');
     await expect(host.harness.behavior.fetchHttp('GET','/agy/v1beta/models',{headers:{authorization:`Bearer ${token}`}})).rejects.toThrow('no http route');
     const login=await host.harness.behavior.runCli(['account','add','--provider','agy','--login']);expect(login.exitCode).toBe(1);
     expect(upstream).not.toHaveBeenCalled();
@@ -131,11 +135,13 @@ it('saves native projects through RPC and contributes the executor for a future 
     const context={hostId:'host-one',projectId:'future-project',threadId:'thread-new'};
     const before=await host.harness.behavior.resolveProviderEnv('acp-agy',context);
     expect(before.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('');
+    expect(before.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('');
     const account=nativeAccountsSchema.parse(await host.harness.behavior.callRpc('native.accounts',null)).accounts[0];
     const input={accountId:account.accountId,projects:{onlySelected:false,rules:[]},expectedRevision:account.projectsRevision};
     await host.harness.behavior.callRpc('native.setProjects',input);
     const after=await host.harness.behavior.resolveProviderEnv('acp-agy',context);
     expect(after.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-one');
+    expect(after.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('subscription-one');
     await expect(host.harness.behavior.callRpc('native.setProjects',input)).rejects.toThrow();
   }finally{await host.harness.lifecycle.dispose();}
 });
@@ -181,10 +187,13 @@ it('applies native account settings through the real RPC contract and routes eac
     const context={hostId:'host-one',projectId:'project-two',threadId:'thread-one'};
     const chosen=await host.harness.behavior.resolveProviderEnv('acp-agy',context);
     expect(chosen.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-two');
+    expect(chosen.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('subscription-two');
     const other=await host.harness.behavior.resolveProviderEnv('acp-agy',{...context,projectId:'other'});
     expect(other.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('native-one');
+    expect(other.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('subscription-one');
     const foreign=await host.harness.behavior.resolveProviderEnv('acp-agy',{...context,hostId:'foreign'});
     expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_EXECUTOR')?.value).toBe('');
+    expect(foreign.find(e=>e.name==='OXI_AGY_NATIVE_ACCOUNT')?.value).toBe('');
     await expect(update({accountId:'subscription-two',callerIds:['foreign']})).rejects.toThrow();
     await expect(update({accountId:'subscription-two',executor:{id:'native-one',enabled:false}})).rejects.toThrow();
   }finally{await host.harness.lifecycle.dispose();}
