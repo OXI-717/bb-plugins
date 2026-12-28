@@ -90,7 +90,7 @@ export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
 function nativeAccounts(name: string): Google[] {
   const state = (admission: NativeAdmissionState, index: number) => googleAccount({ accountId: admission, label: `${admission}@example.com`, priority: index, ...googleStates[admission] });
   switch (name) {
-    case "fresh": case "status-fail": return [googleAccount()];
+    case "fresh": case "status-fail": case "google-ultra": return [googleAccount()];
     // A prepared account that has never signed in.
     case "google-exit": return [googleAccount({ quota: undefined, quotaWindows: { fiveHour: null, weekly: null }, quotaStatus: { observedAt: null, stale: false, error: null },
       executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] })];

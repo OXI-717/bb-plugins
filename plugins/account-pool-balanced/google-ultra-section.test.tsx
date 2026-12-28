@@ -45,7 +45,7 @@ it("shows nothing where the launcher is not installed", async () => {
 
 it("asks a machine that was silent at first again, seldom and not for ever", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const silent = { unanswered: true, machines: [] }, status = vi.fn<GoogleUltraRpc["status"]>().mockResolvedValue(silent);
+  const silent = { unanswered: true, machines: [] }, status = vi.fn<GoogleUltraRpc["status"]>(async () => ({ ...silent }));
   const { ui } = setup(undefined, { status });
   const pass = (minutes: number) => act(async () => { await vi.advanceTimersByTimeAsync(minutes * 60_000); });
   // React sets the next timer when an `act` ends.
