@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createFakePluginHost, makeHostResponse, makeThreadResponse } from '@get-bb/plugin-sdk/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAccountPoolPlugin } from './server.js';
@@ -356,6 +358,17 @@ describe('on its own', () => {
     go();
     await Promise.all([archived, back, f.event('unarchived', 'chat-2')]);
     expect(f.returned.mock.calls.map(([{ id }]) => id)).toEqual(['chat-0', 'chat-1']);
+  });
+
+  it('keeps nothing of the removals that are over', async () => {
+    setFlagsFromString('--expose-gc');
+    const collectGarbage = runInNewContext('gc') as () => void;
+    const f = await keys(3), results: WeakRef<object>[] = [];
+    f.store.removeThreads = async () => { const result = {}; results.push(new WeakRef(result)); return result as never; };
+    for (const id of f.ids) { f.chats.set(id, { archivedAt: 1 }); await f.event('archived', id); }
+    await new Promise(resolve => setTimeout(resolve, 20));
+    collectGarbage();
+    expect(results.map(result => result.deref())).toEqual([undefined, undefined, undefined]);
   });
 
   it('removes the keys of a chat on all machines, together with files of an older version', async () => {

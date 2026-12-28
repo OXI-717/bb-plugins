@@ -55,7 +55,8 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
   /** The event with which a chat last came back from the archive. */
   const returnedAt = new Map<string, number>();
   const running = new Set<Promise<unknown>>();
-  let removal: Promise<unknown> = Promise.resolve();
+  /** Settles after every removal so far. It carries no value, or it would keep the results of all of them. */
+  let removal: Promise<void> = Promise.resolve();
 
   const stateOf = async (threadId: string): Promise<"ended" | "wait" | "live" | "unknown"> => {
     let archived = true;
@@ -95,7 +96,7 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
     const gone = threadIds.filter(id => (returnedAt.get(id) ?? 0) <= asked.events);
     if (closing.signal.aborted || !gone.length) return;
     const run = tokens.removeThreads(gone, asked.keys);
-    removal = Promise.allSettled([removal, run]);
+    removal = Promise.allSettled([removal, run]).then(() => undefined);
     await run;
     for (const id of gone) done(id, asked);
   };

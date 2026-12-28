@@ -9,6 +9,7 @@
 - A chat that comes back from the archive gets a new key with its next message. Nothing has to be done.
 - Keys of chats that ended earlier are removed in the background, beginning a minute after the start. BB is asked in small groups in between its other work, and the look is repeated once a day.
 - A key is removed only when BB itself says that its chat is archived or gone. If BB does not answer or its list is empty, all keys stay and Pooler looks again ten minutes later.
+- `bb pool browser` no longer says that the profiles are busy when an unrelated connection happens to use the port that guards them. The guard now stands on a port that the system does not hand out to connections.
 
 ## 0.4.184
 
