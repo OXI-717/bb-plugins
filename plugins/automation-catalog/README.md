@@ -16,7 +16,9 @@ An independent BB inventory and management-entry plugin. No BB fork or patched d
 
 The catalog starts empty until a collector source is connected. Collecting and viewing never call a model. If a collector fails, the last verified snapshot stays and missing timestamps are marked as unavailable.
 
-From the command line, `bb automation-catalog list` shows the inventory and `bb automation-catalog detail <key>` shows one entry with its run history.
+From the command line, `bb automation-catalog list` shows up to 100 entries and `bb automation-catalog detail <key>` shows one entry with its run history.
+
+`truncated: true` in the answer of `list` means that more entries follow; a note on stderr says the same. Before you decide that an entry is absent, narrow the list with `--project <id>` or `--source <id>` until `truncated` is false, or read everything with `bb plugin rpc call automation-catalog catalog_list --json`. `--offset <n>` skips entries, and `total` counts them after the filters.
 
 ## Use the panel
 
