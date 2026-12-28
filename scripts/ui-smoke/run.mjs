@@ -12,20 +12,21 @@ import {attempt} from './browser.mjs';
 const started = performance.now();
 const {values, positionals} = parseArgs({
   allowPositionals: true,
-  options: {engine: {type: 'string', default: 'chromium'}, receipts: {type: 'string'}},
+  options: {engine: {type: 'string', default: 'chromium'}, theme: {type: 'string', default: 'all'},
+    receipts: {type: 'string'}},
 });
 const [plugin] = positionals;
-const {engine} = values;
+const {engine, theme: part} = values;
 if (positionals.length !== 1 || !/^[a-z0-9][a-z0-9-]*$/.test(plugin) ||
-    !['chromium', 'webkit'].includes(engine)) {
-  console.error('run.mjs <plugin> [--engine chromium|webkit] [--receipts DIR]');
+    !['chromium', 'webkit'].includes(engine) || !['all', 'light', 'dark'].includes(part)) {
+  console.error('run.mjs <plugin> [--engine chromium|webkit] [--theme all|light|dark] [--receipts DIR]');
   process.exit(2);
 }
 
 const root = resolve(import.meta.dirname, '../..');
 const cwd = resolve(root, 'plugins', plugin);
-const receipts = resolve(values.receipts ?? resolve(root, '.task-runner/ui-smoke', plugin, engine));
-const card = {plugin, engine, status: 'BLOCKED', scenarios: []};
+const receipts = resolve(values.receipts ?? resolve(root, '.task-runner/ui-smoke', plugin, engine, ...(part === 'all' ? [] : [part])));
+const card = {plugin, engine, theme: part, status: 'BLOCKED', scenarios: []};
 const types = {'.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript'};
 let browser, server, stage = 'setup';
 
@@ -63,9 +64,11 @@ async function run() {
   stage = 'manifest';
   const spec = JSON.parse(await readFile(resolve(cwd, 'preview/smoke.json'), 'utf8'));
   const {checks} = await import(pathToFileURL(resolve(cwd, 'preview/checks.mjs')));
-  if (!spec.scenarios.length || !spec.screens.length || !spec.themes.length ||
+  // CI can run the two themes apart, so a third one would run nowhere.
+  if (!spec.scenarios.length || !spec.screens.length || [...spec.themes].sort().join() !== 'dark,light' ||
       spec.canaries.map(c => c.failure).sort().join() !== 'overflow,pageerror' ||
       spec.scenarios.some(s => s.failure || !s.expect)) throw new Error('Incomplete manifest');
+  const themes = spec.themes.filter(theme => part === 'all' || theme === part);
   stage = 'build';
   const [command, ...args] = spec.build;
   execFileSync(command, args, {cwd, timeout: 30000, stdio: 'pipe'});
@@ -99,7 +102,7 @@ async function run() {
 
   stage = 'canaries';
   for (const scenario of spec.canaries) {
-    const row = await record(scenario, spec.screens[0], spec.themes[0]);
+    const row = await record(scenario, spec.screens[0], themes[0]);
     row.expectedFailure = scenario.failure;
     if (row.status !== 'FAIL' || !row.errors.some(e => e.startsWith(scenario.failure))) {
       console.error('Blind runner: missing expected ' + scenario.failure);
@@ -108,7 +111,7 @@ async function run() {
   }
   stage = 'scenarios';
   for (const screen of spec.screens) {
-    for (const theme of spec.themes) {
+    for (const theme of themes) {
       for (const scenario of spec.scenarios) {
         const row = await record(scenario, screen, theme);
         if (row.status !== 'PASS' || !row.assertions) return 1;
@@ -131,5 +134,7 @@ try {
   if (server?.listening) await new Promise(done => server.close(done));
   card.elapsedMs = Math.round(performance.now() - started);
   await writeFile(resolve(receipts, 'card.json'), JSON.stringify(card, null, 2) + '\n');
-  console.log(plugin, engine, card.status, card.elapsedMs + ' ms');
+  const canaries = card.scenarios.filter(row => row.expectedFailure).length;
+  console.log(plugin, engine, part, card.status, card.scenarios.length - canaries + ' scenarios,',
+    canaries + ' canaries,', card.elapsedMs + ' ms');
 }
