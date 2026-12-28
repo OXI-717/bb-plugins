@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.182
+
+**Account Pooler no longer slows the BB server a little more with every request.** Every request and every network check left records on signals that live as long as the plugin, and they stayed until the next update or restart. All of BB waits while Node 22 goes through them at a full garbage collection. In a test on Node 22.22.1 a million such records took 180 MB and made each full collection half a second longer. After a burst of 16,000 network checks BB also stood still for 5.6 seconds once, which it logs as `unattributed`; now it is 0.02.
+
+- A finished request leaves nothing behind. In the same test the memory of the pool stays level over 4,800 requests; before, it grew by about 1.6 KB with each.
+- A client that leaves, a pause, a stop of the plugin and all time limits end a request as before, also while its answer is still being read.
+- VPN Guard 0.1.55 does the same for its own checks. Install both; the order does not matter.
+
 ## 0.4.181
 
 **A begun Antigravity chat goes on by itself when its account is off or out of quota.** This needs `pinnedFailover` (**Переход между выходами** on the page); with it off such a chat waits, as in 0.4.180.

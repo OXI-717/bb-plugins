@@ -5,6 +5,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, vi } from "vitest";
 import { accountPoolConfigSchema, type AccountPoolConfig, type PoolProvider } from "./contracts.js";
 import { createHub } from "./hub.js";
+import type { PoolMaintenance } from "./maintenance.js";
 import { AccountStore, PoolAffinityStore, QuotaStore, QUOTA_MIGRATIONS } from "./store.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -13,7 +14,7 @@ afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await 
 export type Sent = { url: URL; init: RequestInit; headers: Headers };
 
 /** One account of a provider behind a real hub, for a machine of BB or for an issued key. */
-export async function providerHub(provider: PoolProvider, answer: (sent: Sent) => Response | Promise<Response>, config: Partial<AccountPoolConfig> = {}) {
+export async function providerHub(provider: PoolProvider, answer: (sent: Sent) => Response | Promise<Response>, config: Partial<AccountPoolConfig> = {}, maintenance?: PoolMaintenance) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "provider-hub-"));
   const host = createFakePluginHost({ pluginId: "fixture-pool", dataDir: dir });
   cleanups.push(async () => { await host.harness.lifecycle.dispose(); await fs.rm(dir, { recursive: true, force: true }); });
@@ -36,7 +37,7 @@ export async function providerHub(provider: PoolProvider, answer: (sent: Sent) =
   };
   let caller = "fixture-host";
   const hub = createHub({ route: "/pool", accounts, quotas: new QuotaStore(db, Date.now), affinity: new PoolAffinityStore(db),
-    getSettings: () => settings, hubTokens: { authenticate: async () => caller, list: async () => [] }, fetch: upstream });
+    ...(maintenance && { maintenance }), getSettings: () => settings, hubTokens: { authenticate: async () => caller, list: async () => [] }, fetch: upstream });
   vi.spyOn(hub, "refreshUsage").mockResolvedValue();
   const running = new AbortController(), done = hub.start(running.signal);
   cleanups.push(async () => { running.abort(); await done; });

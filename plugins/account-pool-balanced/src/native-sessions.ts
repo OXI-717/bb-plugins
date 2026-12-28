@@ -4,6 +4,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import {accountPolicySchema, accountProjectsSchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, POOL_TOKEN_HEADER, type Account, type AccountPolicy, type AccountProjects, type WeeklyBudgetChange} from './contracts.js';
+import {followSignals} from './linked-signal.js';
 import {GuardRequiredError} from './network-errors.js';
 import {hardReasons,type NativeGuardDenial} from './native-guard.js';
 import {drainsAllProjects,projectRole,projectTier} from './project-policy.js';
@@ -238,12 +239,14 @@ type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;
 async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
   timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
   const controller=new AbortController();
-  const signal=caller?AbortSignal.any([caller,controller.signal]):controller.signal;
+  // The caller may be the plugin itself, whose signal outlives every check.
+  const unfollow=followSignals(controller,[caller]);
+  const {signal}=controller;
   const check=()=>{
     if(performance.now()>=deadline)controller.abort();
     if(signal.aborted)throw timeout();
   };
-  check();
+  try{check();}catch(error){unfollow();throw error;}
   let stop!:()=>void;
   const stopped=new Promise<never>((_,reject)=>{stop=()=>reject(timeout());});
   signal.addEventListener('abort',stop,{once:true});
@@ -255,6 +258,7 @@ async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefine
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort',stop);
+    unfollow();
   }
 }
 
