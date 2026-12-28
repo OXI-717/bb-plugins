@@ -427,29 +427,32 @@ export async function inspectCodexSse(response: Response, options: Options = {})
   return {response:new Response(body,{status:response.status,statusText:response.statusText,headers:response.headers}),overload,reason,
     eventStream:eventStream===true && !options.signal?.aborted};
 }
-/** A rejected first attempt must not replay server-side tools or reuse account-bound state. */
-export function canReplayCodexResponses(body: Uint8Array, endpoint: string, requireStreaming = false, sameRoute = false): boolean {
-  if (!endpoint.endsWith('/v1/responses')) return false;
-  try {
-    const value = JSON.parse(decoder.decode(body));
-    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-      (!requireStreaming || value.stream === true) && value.previous_response_id == null && value.conversation == null && value.store === false &&
-      (value.background == null || value.background === false) &&
-      (sameRoute || value.client_metadata?.['x-codex-turn-state'] == null && value.turn_state == null) && (value.tools == null ||
-        (Array.isArray(value.tools) && value.tools.every((tool: { type?: string } | null) => typeof tool?.type === 'string' && (sameRoute || tool.type === 'function'))));
-  } catch { return false; }
+/** Whether a Codex request may be sent again after its first attempt was rejected. */
+export interface CodexReplay {
+  /** On the same route: no server-side tools and no state kept by the provider. */
+  sameRoute: boolean;
+  /** Also with another account: only function tools and self-contained input. */
+  otherAccount: boolean;
+}
+export function codexReplay(value: unknown): CodexReplay {
+  const no = {sameRoute:false,otherAccount:false};
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return no;
+  const request = value as Record<string, any>;
+  if (request.stream !== true || request.previous_response_id != null || request.conversation != null || request.store !== false ||
+    (request.background != null && request.background !== false)) return no;
+  const tools = (allowed: (type: string) => boolean) => request.tools == null || (Array.isArray(request.tools) &&
+    request.tools.every((tool: { type?: unknown } | null) => typeof tool?.type === 'string' && allowed(tool.type)));
+  if (!tools(() => true)) return no;
+  return {sameRoute:true,otherAccount:request.client_metadata?.['x-codex-turn-state'] == null && request.turn_state == null &&
+    tools(type => type === 'function') && portableInput(request.input)};
 }
 
 /** Only self-contained input can move between accounts. */
-export function portableCodexInput(body: Uint8Array): boolean {
-  try {
-    const { input } = JSON.parse(decoder.decode(body));
-    if (typeof input === 'string') return true;
-    if (!Array.isArray(input)) return false;
-    return input.every(item => item && (item.type === undefined || item.type === 'message') &&
-      item.id == null && item.encrypted_content == null &&
-      (typeof item.content === 'string' || (Array.isArray(item.content) &&
-        item.content.every((part: {type?:string; text?:string}) =>
-          (part?.type === 'input_text' || part?.type === 'output_text') && typeof part.text === 'string'))));
-  } catch { return false; }
+function portableInput(input: unknown): boolean {
+  if (typeof input === 'string') return true;
+  return Array.isArray(input) && input.every(item => item && (item.type === undefined || item.type === 'message') &&
+    item.id == null && item.encrypted_content == null &&
+    (typeof item.content === 'string' || (Array.isArray(item.content) &&
+      item.content.every((part: {type?:string; text?:string}) =>
+        (part?.type === 'input_text' || part?.type === 'output_text') && typeof part.text === 'string'))));
 }

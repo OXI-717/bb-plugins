@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.186
+
+**Large prompts no longer hold up the BB server while their answers are on the way.** The pool kept every request in memory until its answer had ended, so a few long conversations at once made Node go through all of its memory again and again, and all of BB waited for that.
+
+- The memory of a request is given back as soon as no other attempt can need it, while the answer still arrives. If the provider answers before it has read everything, the request is sent to the end first.
+- What a provider receives is unchanged. Requests up to 256 KB take the same way as before.
+- After a refusal the next account gets exactly the same bytes, as before.
+- A Codex request is read once on its way through the pool. Before, it was read up to four times.
+- The key of an archived or deleted chat no longer stays for up to a day if BB asks for it at the very moment Pooler looks whether the chat has ended. Pooler asks about the chat again after 15 seconds.
+
 ## 0.4.185
 
 **The pool key of a chat now ends with the chat.** BB gives every chat its own key for the pool. It used to stay valid until the key of the machine was replaced or the machine was removed, so the pool kept thousands of keys of old chats.

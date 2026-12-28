@@ -371,6 +371,7 @@ export function createCodexAdapter(options: {
         affinityId: parsed.affinityId,
         parentAffinityId: parsed.parentAffinityId,
         codex: parsed.codex,
+        codexReplay: parsed.codexReplay,
         forAccount: () => body,
       };
     },

@@ -8,6 +8,7 @@ import type {
   PoolProvider,
 } from "./contracts.js";
 import type { CodexLabels } from "./codex-usage.js";
+import type { CodexReplay } from "./codex-sse-prefix.js";
 import { retryAfterMilliseconds } from "./quota.js";
 import type { AccountStore, QuotaStore } from "./store.js";
 
@@ -115,6 +116,7 @@ export interface ProviderAdapter {
     affinityId: string | null;
     parentAffinityId: string | null;
     codex?: CodexLabels;
+    codexReplay?: CodexReplay;
     forAccount: (account: Account, secret: AccountSecret) => Uint8Array;
   };
   upstreamUrl(
