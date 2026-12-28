@@ -212,7 +212,7 @@ function LoginDialog({ hostId, name, rpc, link, signedIn, result, close }: {
           {step === null ? <p role="status">{t.preparing}</p> : <>
             <div className="space-y-2"><p>{t.stepOpen}</p>{link(step.authorizeUrl)}</div>
             <div className="space-y-2">
-              <label className="block space-y-2"><span>{t.stepPaste}</span>
+              <label className="block space-y-2"><span className="block">{t.stepPaste}</span>
                 <Input type="password" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:…" value={address} disabled={sending}
                   aria-invalid={refusal === null ? undefined : true}
                   onChange={event => { setAddress(event.target.value); setRefusal(null); }}
