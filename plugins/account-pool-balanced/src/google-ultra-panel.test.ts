@@ -33,6 +33,19 @@ it('names only machines with the launcher, the pool server first', async () => {
   expect((await panel.status()).machines).toHaveLength(1);
 });
 
+it('does not take silence for a missing launcher', async () => {
+  let answer: unknown = Error('timeout');
+  const {panel} = setup(async (_method, _input, {hostId}) => {
+    if (hostId === 'server' && answer instanceof Error) throw answer;
+    return hostId === 'server' ? answer : null;
+  });
+  await expect(panel.status()).rejects.toThrow('No machine told');
+  answer = info;
+  expect((await panel.status()).machines.map(machine => machine.hostId)).toEqual(['server']);
+  const none = setup(async () => null);
+  expect(await none.panel.status()).toEqual({machines: []});
+});
+
 it('starts only on a connected machine', async () => {
   const {panel, calls, hosts} = setup(async () => ({state: 'failed', reason: 'client-failed'}));
   hosts[1]!.status = 'disconnected';

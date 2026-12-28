@@ -26,14 +26,17 @@ export class GoogleUltraPanel {
 
   async status(): Promise<GoogleUltraStatus> {
     const [hosts, server] = await Promise.all([this.access.hosts(), this.access.server().catch(() => null)]);
-    const machines = await Promise.all(hosts.map(async host => {
-      const info = host.status === 'connected'
-        ? await this.ask<GoogleUltraInfo | null>(host.id, 'googleUltraInfo').catch(() => undefined) : undefined;
+    let unanswered = false;
+    const machines = (await Promise.all(hosts.map(async host => {
+      const info = host.status === 'connected' ? await this.ask<GoogleUltraInfo | null>(host.id, 'googleUltraInfo')
+        .catch(() => {unanswered = true; return undefined;}) : undefined;
       if (info) this.known.add(host.id);
       else if (info === null) this.known.delete(host.id);
       return this.known.has(host.id) ? [{hostId: host.id, name: host.name, info: info ?? null}] : [];
-    }));
-    return {machines: machines.flat().sort((a, b) =>
+    }))).flat();
+    // "Nowhere installed" would be a guess, and the page would not ask again. An error makes it repeat the question.
+    if (unanswered && machines.length === 0) throw Error('No machine told whether it has Google AI Ultra.');
+    return {machines: machines.sort((a, b) =>
       Number(b.hostId === server) - Number(a.hostId === server) || a.name.localeCompare(b.name))};
   }
 

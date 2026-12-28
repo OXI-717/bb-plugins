@@ -43,6 +43,15 @@ it("shows nothing where the launcher is not installed", async () => {
   expect(ui.container.innerHTML).toBe("");
 });
 
+it("appears once a machine that was silent at first answers", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const status = vi.fn<GoogleUltraRpc["status"]>().mockRejectedValueOnce(new Error("silent")).mockRejectedValueOnce(new Error("silent"))
+    .mockResolvedValue({ machines: [{ hostId: "host_one", name: "Server", info: { login: null, projects: [] } }] });
+  const { ui } = setup(undefined, { status });
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(ui.getByRole("status").textContent).toBe("Не подключён");
+});
+
 it("says before the first sign-in which account Google expects and what is missing", async () => {
   const { ui } = setup({ login: null, projects: [] });
   expect((await ui.findByRole("status")).textContent).toBe("Не подключён");
@@ -85,7 +94,7 @@ it("signs in and shows the result without a reload", async () => {
   await dialog.findByText("Вход выполнен");
   expect(rpc.submit).toHaveBeenCalledWith({ hostId: "host_one", loginId: ID, pasted: ADDRESS });
   expect(dialog.getByText("someone@gmail.com · Подключён до T7")).toBeTruthy();
-  expect(dialog.getByText("Включите хотя бы один проект, без этого модель не запустится.")).toBeTruthy();
+  expect(dialog.getByText("В новом чате разрешённого проекта выберите «OXI · Google AI Ultra».")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(ui.queryByRole("dialog")).toBeNull());
   expect(ui.getByRole("status").textContent).toBe("Подключён до T7");
