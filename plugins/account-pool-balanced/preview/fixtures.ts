@@ -230,7 +230,7 @@ export function fixture(name: string) {
     }),
     "projects.list": rpc["projects.list"].output.parse(name === "google-ultra" ? [{id: "project-one", name: "Example project"},
       {id: "project-two", name: `Example project with a long name ${"and-more-".repeat(8)}`}] : []),
-    "googleUltra.status": rpc["googleUltra.status"].output.parse({machines: name === "google-ultra"
+    "googleUltra.status": rpc["googleUltra.status"].output.parse({unanswered: false, machines: name === "google-ultra"
       ? [{hostId: "host_example1", name: "example-server", info: {login: null, projects: []}}] : []}),
     "googleUltra.loginStart": rpc["googleUltra.loginStart"].output.parse({state: "started", loginId: "11111111-1111-4111-8111-111111111111",
       authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${"example".repeat(12)}`, takes: "address", expiresAt: now + hour}),

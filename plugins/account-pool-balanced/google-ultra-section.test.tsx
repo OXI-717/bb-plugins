@@ -12,7 +12,7 @@ const signedIn = (email: string | null = "someone@gmail.com", age = DAY): Google
 function setup(info: GoogleUltraInfo | null | undefined, more: Partial<GoogleUltraRpc> = {}) {
   const machines = info === undefined ? [] : [{ hostId: "host_one", name: "Server", info }];
   const rpc = {
-    status: vi.fn(async () => ({ machines })),
+    status: vi.fn(async () => ({ unanswered: false, machines })),
     projects: vi.fn(async () => [{ id: "proj_b", name: "Beta" }, { id: "proj_a", name: "Alpha" }]),
     start: vi.fn(async () => ({ state: "started" as const, loginId: ID, authorizeUrl: LINK, takes: "address" as const, expiresAt: Date.now() + 600_000 })),
     progress: vi.fn(async () => ({ state: "waiting" as const })),
@@ -43,13 +43,26 @@ it("shows nothing where the launcher is not installed", async () => {
   expect(ui.container.innerHTML).toBe("");
 });
 
-it("appears once a machine that was silent at first answers", async () => {
+it("asks a machine that was silent at first again, seldom and not for ever", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const status = vi.fn<GoogleUltraRpc["status"]>().mockRejectedValueOnce(new Error("silent")).mockRejectedValueOnce(new Error("silent"))
-    .mockResolvedValue({ machines: [{ hostId: "host_one", name: "Server", info: { login: null, projects: [] } }] });
+  const silent = { unanswered: true, machines: [] }, status = vi.fn<GoogleUltraRpc["status"]>().mockResolvedValue(silent);
   const { ui } = setup(undefined, { status });
-  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
-  expect(ui.getByRole("status").textContent).toBe("Не подключён");
+  const pass = (minutes: number) => act(async () => { await vi.advanceTimersByTimeAsync(minutes * 60_000); });
+  // React sets the next timer when an `act` ends.
+  await pass(0);
+  await pass(0.9);
+  expect(status).toHaveBeenCalledTimes(1);
+  await pass(0.2);
+  expect(status).toHaveBeenCalledTimes(2);
+  for (const minutes of [6, 16, 60]) await pass(minutes);
+  expect(status).toHaveBeenCalledTimes(4);
+  expect(ui.container.innerHTML).toBe("");
+  cleanup();
+  const later = setup(undefined, { status: vi.fn<GoogleUltraRpc["status"]>().mockResolvedValueOnce(silent)
+    .mockResolvedValue({ unanswered: false, machines: [{ hostId: "host_one", name: "Server", info: { login: null, projects: [] } }] }) });
+  await pass(0);
+  await pass(1.1);
+  expect(later.ui.getByRole("status").textContent).toBe("Не подключён");
 });
 
 it("says before the first sign-in which account Google expects and what is missing", async () => {

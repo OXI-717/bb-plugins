@@ -27,6 +27,8 @@ export const googleUltraHostMethods = {
 
 const machine = z.object({hostId: id}).strict();
 export const googleUltraStatusSchema = z.object({
+  /** A connected machine did not tell whether it has the launcher, so the list may lack it. */
+  unanswered: z.boolean(),
   /** Machines that have the launcher, the pool server first. Empty: the page shows nothing. */
   machines: z.array(z.object({hostId: id, name: z.string().max(256),
     /** Null: the machine did not answer now. */

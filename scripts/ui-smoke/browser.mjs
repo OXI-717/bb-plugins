@@ -83,7 +83,7 @@ export async function attempt(browser, origin, spec, scenario, screen, theme, ch
       assertions += layout.targets;
     } catch (e) {
       if (!faults.has('pageerror'))
-        errors.add(e.name === 'TimeoutError' ? 'missing landmark or expected state' : 'scenario exception');
+        errors.add(e.name === 'TimeoutError' ? 'missing landmark or expected state: ' + (/waiting for .+/.exec(e.message)?.[0] ?? 'unnamed') : 'scenario exception');
     }
     await page.screenshot({path: screenshot, animations: 'disabled'});
   } catch {

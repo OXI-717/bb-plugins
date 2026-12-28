@@ -14,6 +14,8 @@ import { useCopy } from "./use-copy";
 /** Google asks for a new sign-in every seven days. */
 const LOGIN_TERM_MS = 7 * 24 * 60 * 60_000;
 const PROGRESS_MS = 3_000;
+/** When to ask again while a machine has not told whether it has the client. */
+const ASK_AGAIN_MS = [60_000, 5 * 60_000, 15 * 60_000];
 /** Google said no to the account. Its page asks for the account anew each time. */
 const REFUSED: ReadonlySet<string> = new Set<HostLoginFailure>(["declined", "admin-blocked", "account-not-allowed", "no-access"]);
 
@@ -42,6 +44,12 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
   const t = useCopy().googleUltra;
   // Each reading starts the client's launcher on every machine, so the page asks once and after its own changes.
   const read = useKeptData(rpc.status, { poll: false });
+  const asked = useRef(0), { data, refresh } = read;
+  useEffect(() => {
+    if (!data?.unanswered || asked.current >= ASK_AGAIN_MS.length) return;
+    const timer = setTimeout(() => { asked.current++; void refresh(); }, ASK_AGAIN_MS[asked.current]);
+    return () => clearTimeout(timer);
+  }, [data, refresh]);
   const [chosen, setChosen] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"login" | "logout" | null>(null);
   const machines = read.data?.machines ?? [];

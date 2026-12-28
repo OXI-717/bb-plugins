@@ -17,10 +17,10 @@ it('names only machines with the launcher, the pool server first', async () => {
     if (hostId === 'laptop') {if (laptop instanceof Error) throw laptop; return laptop;}
     return info;
   });
-  expect(await panel.status()).toEqual({machines: [{hostId: 'server', name: 'Server', info}]});
-  // A machine that never had it does not appear because of a failure.
+  expect(await panel.status()).toEqual({unanswered: false, machines: [{hostId: 'server', name: 'Server', info}]});
+  // A machine that never had it does not appear because of a failure, but the page learns that the list may be short.
   laptop = Error('timeout');
-  expect((await panel.status()).machines).toHaveLength(1);
+  expect(await panel.status()).toEqual({unanswered: true, machines: [{hostId: 'server', name: 'Server', info}]});
   laptop = info;
   expect((await panel.status()).machines.map(machine => machine.hostId)).toEqual(['server', 'laptop']);
   // One that had it is shown as silent.
@@ -31,19 +31,6 @@ it('names only machines with the launcher, the pool server first', async () => {
   hosts[0]!.status = 'connected';
   laptop = null;
   expect((await panel.status()).machines).toHaveLength(1);
-});
-
-it('does not take silence for a missing launcher', async () => {
-  let answer: unknown = Error('timeout');
-  const {panel} = setup(async (_method, _input, {hostId}) => {
-    if (hostId === 'server' && answer instanceof Error) throw answer;
-    return hostId === 'server' ? answer : null;
-  });
-  await expect(panel.status()).rejects.toThrow('No machine told');
-  answer = info;
-  expect((await panel.status()).machines.map(machine => machine.hostId)).toEqual(['server']);
-  const none = setup(async () => null);
-  expect(await none.panel.status()).toEqual({machines: []});
 });
 
 it('starts only on a connected machine', async () => {
