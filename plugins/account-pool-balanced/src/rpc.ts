@@ -19,6 +19,8 @@ import {nativeCallersUpdateInputSchema,nativeCallersUpdateResultSchema,nativeExe
   type NativePriorityReserve,type NativePriorityReserveUpdateInput,type NativePriorityReserveUpdateResult,type NativePriorityThreads,
   type NativeReleaseUncertainInput,type NativeReleaseUncertainResult} from './native-management-wire.js';
 import type {AgyOAuthLogin} from "./agy-oauth-login.js";
+import {googleUltraRpc} from "./google-ultra-wire.js";
+import type {GoogleUltraPanel} from "./google-ultra-panel.js";
 import {nativeAddAccountInputSchema,nativeAddAccountResultSchema,nativeEgressInputSchema,nativeEgressViewSchema,nativeSetEgressInputSchema,
   nativeSetEgressResultSchema,type NativeAddAccountResult,type NativeEgressRef,type NativeEgressView,type NativeSetEgressResult} from './native-egress-wire.js';
 import { defineRpcContract, type PluginRpcHandlers } from "@get-bb/plugin-sdk";
@@ -292,6 +294,7 @@ export const accountPoolRpcContract = defineRpcContract({
     input: adminJournalListInputSchema,
     output: adminJournalPageSchema,
   },
+  ...googleUltraRpc,
 });
 
 /** Exhaustive classification of every RPC method in `accountPoolRpcContract`. */
@@ -305,10 +308,13 @@ export const RPC_JOURNAL_METHODS: Record<
   "egress.status": "read", "browser.open": "read", "thread.accountChoices": "read", "thread.account": "read",
   "account.list": "read", "projects.list": "read", "account.refreshUsage": "read", "vpnPolicy.get": "read",
   "config.get": "read", "status.get": "read", "status.routedThreads": "read", "remoteSubscription.refresh": "read",
-  "journal.list": "read",
+  "journal.list": "read", "googleUltra.status": "read", "googleUltra.loginProgress": "read",
   "login.start": "session", "login.reauthorize": "session", "agyLogin.openBrowser": "session",
   "agyLogin.start": "session", "agyLogin.cancel": "session", "codexLogin.start": "session",
   "codexLogin.cancel": "session", "grokLogin.start": "session", "grokLogin.cancel": "session",
+  // The panel writes one entry for a sign-in, whichever call learns its end.
+  "googleUltra.loginStart": "session", "googleUltra.loginSubmit": "session", "googleUltra.loginCancel": "session",
+  "googleUltra.setProject": "google-ultra.project", "googleUltra.logout": "google-ultra.logout",
   "account.add": "account.add", "account.remove": "account.remove", "account.enable": "account.enable",
   "account.disable": "account.disable", "account.setModelRules": "account.model-rules",
   "account.setProjects": "account.projects", "account.setAutopilotAllowed": "account.autopilot",
@@ -433,8 +439,10 @@ export function createRpcHandlers(
   codexResetStatus: () => CodexResetStatus = () => ({ source: codexResetSource, state: "disabled" }),
   subscription?: Pick<RemoteSubscriptionClient, "status" | "set" | "refresh" | "clear"> | null,
   adminJournal?: Pick<AdminJournal, "list">,
+  googleUltra?: Pick<GoogleUltraPanel, "status" | "start" | "progress" | "submit" | "cancel" | "setProject" | "logout">,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const external = () => { if (!subscription) throw Error(PINNED_SUBSCRIPTION); return subscription; };
+  const ultra = () => { if (!googleUltra) throw Error("Google AI Ultra sign-in unavailable"); return googleUltra; };
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
     "codexResets.status": () => codexResetStatus(),
@@ -570,5 +578,12 @@ export function createRpcHandlers(
       if (!adminJournal) throw Error("Admin journal unavailable.");
       return adminJournal.list(input);
     },
+    "googleUltra.status": () => ultra().status(),
+    "googleUltra.loginStart": input => ultra().start(input),
+    "googleUltra.loginProgress": input => ultra().progress(input),
+    "googleUltra.loginSubmit": input => ultra().submit(input),
+    "googleUltra.loginCancel": input => ultra().cancel(input),
+    "googleUltra.setProject": input => ultra().setProject(input),
+    "googleUltra.logout": input => ultra().logout(input),
   };
 }

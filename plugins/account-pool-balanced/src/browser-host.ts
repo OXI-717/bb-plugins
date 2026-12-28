@@ -9,6 +9,7 @@ import {providerSchema} from './contracts.js';
 import {BrowserLaunchError,closedSignInHosts,extractBrowserLaunchErrorCode,ianaTimezone,openAccountBrowser,listBrowserProfiles,resolveAccount,safeBrowserUrl,type BrowserProfileInfo,type OpenAccountBrowserResult} from './browser-profiles.js';
 import {readVpnEvidence} from './vpn-policy.js';
 import {browserExitMethods,exitKeySchema} from './browser-exit-wire.js';
+import {googleUltraHostMethods} from './google-ultra-wire.js';
 import {POOL_SERVER,type BrowserExitTunnels} from './browser-exit-tunnels.js';
 import {EgressUnavailable,type BrowserExit} from './account-egress.js';
 
@@ -33,6 +34,7 @@ export const browserHostContract=defineRpcContract({
  open:{input:openInput,output:z.object({opened:z.literal(true)}).strict()},
  list:{input:listInput,output:z.array(rowSchema).max(256)},
  ...browserExitMethods,
+ ...googleUltraHostMethods,
 });
 type OpenInput=z.infer<typeof openInput>;
 export type BrowserRoute=Pick<OpenInput,'proxyUrl'|'exitKey'|'timezone'>;

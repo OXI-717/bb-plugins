@@ -228,7 +228,12 @@ export function fixture(name: string) {
     "native.accounts": rpc["native.accounts"].output.parse({
       managed: true, accounts: nativeAccounts(name), selectionRevision: "c".repeat(64),
     }),
-    "projects.list": rpc["projects.list"].output.parse([]),
+    "projects.list": rpc["projects.list"].output.parse(name === "google-ultra" ? [{id: "project-one", name: "Example project"},
+      {id: "project-two", name: `Example project with a long name ${"and-more-".repeat(8)}`}] : []),
+    "googleUltra.status": rpc["googleUltra.status"].output.parse({machines: name === "google-ultra"
+      ? [{hostId: "host_example1", name: "example-server", info: {login: null, projects: []}}] : []}),
+    "googleUltra.loginStart": rpc["googleUltra.loginStart"].output.parse({state: "started", loginId: "11111111-1111-4111-8111-111111111111",
+      authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${"example".repeat(12)}`, expiresAt: now + hour}),
     "journal.list": rpc["journal.list"].output.parse(journal(name === "english" ? accounts[0]!.id : null)),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
     "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),

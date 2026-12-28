@@ -44,6 +44,8 @@ if (scenario.startsWith("__canary_")) {
   let subscription = data["status.get"].remoteSubscription;
   const movedChats = new Set<string>();
   let switchedOff = false;
+  const ultra = data["googleUltra.status"];
+  const ultraMachine = () => ultra.machines[0]!.info!;
   let reservedSlots: number | undefined;
   let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
   const slot = renderSlot(app.settingsSections[0]!, {}, {
@@ -70,6 +72,20 @@ if (scenario.startsWith("__canary_")) {
       },
       "journal.list": () => data["journal.list"],
       "projects.list": () => data["projects.list"],
+      "googleUltra.status": () => structuredClone(ultra),
+      "googleUltra.loginStart": () => data["googleUltra.loginStart"],
+      "googleUltra.loginProgress": () => ({state: "waiting"}),
+      "googleUltra.loginCancel": () => null,
+      "googleUltra.loginSubmit": input => {
+        if (!(input as {address: string}).address.includes("code=")) return {state: "refused", reason: "not-address"};
+        ultraMachine().login = {email: "someone@gmail.com", at: Date.now()};
+        return {state: "complete"};
+      },
+      "googleUltra.setProject": input => {
+        const {projectId, enabled} = input as {projectId: string; enabled: boolean};
+        ultraMachine().projects = [...ultraMachine().projects!.filter(id => id !== projectId), ...enabled ? [projectId] : []];
+        return {state: "done"};
+      },
       "account.refreshUsage": () => ({account: null}),
       "account.add": () => data["native.accounts"].accounts[0]!.summary,
       "egress.bind": input => { bound = input as typeof bound; return null; },

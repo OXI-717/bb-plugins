@@ -98,6 +98,7 @@ import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { BrowserExitHost } from "./browser-exit-host.js";
+import { GoogleUltraPanel } from "./google-ultra-panel.js";
 import { BrowserExitTunnels, POOL_SERVER } from "./browser-exit-tunnels.js";
 import { openAccountBrowser, listBrowserProfiles, checkBrowserExit, BrowserLaunchError } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
@@ -1083,6 +1084,13 @@ export function createAccountPoolPlugin(
       isNativeAccount: id => nativeSessions.hasAccount(id),
       getConfig: () => config.get(),
     });
+    const googleUltra = new GoogleUltraPanel({
+      hosts: () => bb.sdk.hosts.list(),
+      server: () => serverHost.identity(),
+      projects: () => bb.sdk.projects.list({ includePersonal: true }),
+      call: (method, input, call) => browserHost.call(method, input as never, call),
+      record: (hostId, refusal) => adminJournal.record({ action: "google-ultra.login", outcome: refusal === null ? "ok" : "refused", reasonCode: refusal, after: { hostId } }),
+    });
     registerManagementRpc(bb,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
@@ -1129,7 +1137,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal),
+      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal,googleUltra),
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
