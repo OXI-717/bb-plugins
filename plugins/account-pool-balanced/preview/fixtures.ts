@@ -233,7 +233,7 @@ export function fixture(name: string) {
     "googleUltra.status": rpc["googleUltra.status"].output.parse({machines: name === "google-ultra"
       ? [{hostId: "host_example1", name: "example-server", info: {login: null, projects: []}}] : []}),
     "googleUltra.loginStart": rpc["googleUltra.loginStart"].output.parse({state: "started", loginId: "11111111-1111-4111-8111-111111111111",
-      authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${"example".repeat(12)}`, expiresAt: now + hour}),
+      authorizeUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${"example".repeat(12)}`, takes: "address", expiresAt: now + hour}),
     "journal.list": rpc["journal.list"].output.parse(journal(name === "english" ? accounts[0]!.id : null)),
     "native.priorityReserve": rpc["native.priorityReserve"].output.parse(reserve(5, chosen)),
     "native.priorityThreads": rpc["native.priorityThreads"].output.parse({threads: [...others, ...conductors, ...saved], conductors: marked}),

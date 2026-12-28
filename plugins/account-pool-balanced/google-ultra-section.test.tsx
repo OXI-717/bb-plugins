@@ -14,7 +14,7 @@ function setup(info: GoogleUltraInfo | null | undefined, more: Partial<GoogleUlt
   const rpc = {
     status: vi.fn(async () => ({ machines })),
     projects: vi.fn(async () => [{ id: "proj_b", name: "Beta" }, { id: "proj_a", name: "Alpha" }]),
-    start: vi.fn(async () => ({ state: "started" as const, loginId: ID, authorizeUrl: LINK, expiresAt: Date.now() + 600_000 })),
+    start: vi.fn(async () => ({ state: "started" as const, loginId: ID, authorizeUrl: LINK, takes: "address" as const, expiresAt: Date.now() + 600_000 })),
     progress: vi.fn(async () => ({ state: "waiting" as const })),
     submit: vi.fn(async () => { machines[0]!.info = signedIn("someone@gmail.com", 0); return { state: "complete" as const }; }),
     cancel: vi.fn(async () => null),
@@ -43,11 +43,11 @@ it("shows nothing where the launcher is not installed", async () => {
   expect(ui.container.innerHTML).toBe("");
 });
 
-it("says before the first sign-in which account will do", async () => {
+it("says before the first sign-in which account Google expects and that nothing starts yet", async () => {
   const { ui } = setup({ login: null, projects: [] });
   expect((await ui.findByRole("status")).textContent).toBe("Не подключён");
-  expect(ui.getByText(/Подходит только личный аккаунт Google с адресом @gmail\.com/)).toBeTruthy();
-  expect(ui.getByText(/для обучения моделей, их могут читать люди/)).toBeTruthy();
+  expect(ui.getByText(/Google обещает пилот для личных @gmail\.com; с другим адресом может отказать/)).toBeTruthy();
+  expect(ui.getByText("Ни один проект не включён, поэтому модель не запускается.")).toBeTruthy();
   expect(ui.queryByRole("button", { name: "Выйти на этой машине" })).toBeNull();
 });
 
@@ -58,13 +58,15 @@ it.each([
   expect((await setup(info).ui.findByRole("status")).textContent).toBe(text);
 });
 
-it("warns about an account that is not a personal one", async () => {
+it("only warns about an address on another domain", async () => {
   const { ui } = setup(signedIn("someone@example.com"));
-  expect((await ui.findByRole("alert")).textContent).toContain("Это не адрес @gmail.com");
+  expect((await ui.findByRole("status")).textContent).toBe("Подключён до T6");
+  expect(ui.getByText(/с другим адресом может отказать/)).toBeTruthy();
+  expect(ui.queryByRole("alert")).toBeNull();
   cleanup();
   const good = setup(signedIn());
   await good.ui.findByRole("status");
-  expect(good.ui.queryByRole("alert")).toBeNull();
+  expect(good.ui.queryByText(/с другим адресом может отказать/)).toBeNull();
 });
 
 it("signs in and shows the result without a reload", async () => {
@@ -81,7 +83,7 @@ it("signs in and shows the result without a reload", async () => {
   fireEvent.click(finish);
   expect(field.value).toBe("");
   await dialog.findByText("Вход выполнен");
-  expect(rpc.submit).toHaveBeenCalledWith({ hostId: "host_one", loginId: ID, address: ADDRESS });
+  expect(rpc.submit).toHaveBeenCalledWith({ hostId: "host_one", loginId: ID, pasted: ADDRESS });
   expect(dialog.getByText("someone@gmail.com · Подключён до T7")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(ui.queryByRole("dialog")).toBeNull());
@@ -101,9 +103,10 @@ it("keeps the sign-in after a foreign address, and starts anew after a refusal o
   fireEvent.change(field, { target: { value: ADDRESS } });
   expect(dialog.queryByRole("alert")).toBeNull();
   fireEvent.keyDown(field, { key: "Enter" });
-  await waitFor(() => expect(dialog.getByRole("alert").textContent).toContain("Нужен личный аккаунт с адресом @gmail.com и своей подпиской Ultra"));
+  await waitFor(() => expect(dialog.getByRole("alert").textContent).toContain("Вход отклонён: Google не пускает этот аккаунт"));
   expect(rpc.start).toHaveBeenCalledTimes(1);
-  fireEvent.click(dialog.getByRole("button", { name: "Начать заново" }));
+  // One click: the next link is there at once.
+  fireEvent.click(dialog.getByRole("button", { name: "Войти другим аккаунтом" }));
   await dialog.findByRole("link", { name: "Google" });
   expect(rpc.start).toHaveBeenCalledTimes(2);
 });
@@ -122,7 +125,7 @@ it("closing the window ends the sign-in, also one whose link is still being prep
   fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
   await waitFor(() => expect(slow.ui.queryByRole("dialog")).toBeNull());
   expect(slow.rpc.cancel).not.toHaveBeenCalled();
-  await act(async () => give({ state: "started", loginId: ID, authorizeUrl: LINK, expiresAt: Date.now() + 600_000 }));
+  await act(async () => give({ state: "started", loginId: ID, authorizeUrl: LINK, takes: "address" as const, expiresAt: Date.now() + 600_000 }));
   expect(slow.rpc.cancel).toHaveBeenCalledWith({ hostId: "host_one", loginId: ID });
 });
 
@@ -143,6 +146,9 @@ it("allows and forbids projects one by one", async () => {
   fireEvent.click(await ui.findByRole("button", { name: "Разрешённые проекты: 1" }));
   const beta = await ui.findByRole("switch", { name: "Разрешить Google AI Ultra в проекте Beta" });
   expect(ui.getAllByRole("switch").map(item => item.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+  // The warning stands next to the switches, and there is no switch for all of them.
+  expect(ui.getByText(/Google может просматривать запросы и код и обучать на них модели/)).toBeTruthy();
+  expect(ui.queryByRole("button", { name: /все/i })).toBeNull();
   fireEvent.click(beta);
   await ui.findByRole("button", { name: "Разрешённые проекты: 2" });
   expect(rpc.setProject).toHaveBeenCalledWith({ hostId: "host_one", projectId: "proj_b", enabled: true });

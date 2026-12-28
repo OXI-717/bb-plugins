@@ -1,13 +1,14 @@
 # Changelog
 
-## NEXT
+## 0.4.184
 
 **Google AI Ultra in OpenCode is signed in with a button.** Until now this took a terminal on the machine. The section **Google AI Ultra** stands below the Antigravity accounts and is shown only where the `opencode-route` command is installed. Requests of this plan do not go through the pool.
 
 - **Sign in** opens the Google page and takes the address of the page that opens afterwards. That page does not load, and the window says so. A wrong or foreign address is refused before it reaches the client.
-- Each refusal by Google has its own text: an unsuitable account, access that was not allowed, a stale code, no connection. Only a personal `@gmail.com` account with its own Ultra subscription will do, and the page says this before the sign-in.
+- Each refusal by Google has its own text: a ban by the administrator of the domain, an account that is not let in, no access to the plan, a stale code, no connection. **Sign in with another account** starts anew with one click, and the Google page always asks for the account.
+- Google promises the pilot to personal `@gmail.com` accounts. Another address is not blocked, the page only says that Google may refuse it.
 - The section shows until when the sign-in lasts: Google asks for a new one every seven days.
-- **Allowed projects** are switched on one by one, with a warning that Google may train on this code and people may read it. Nothing is allowed by default, and an existing list is kept.
+- **Allowed projects** are switched on one by one. Next to the switches stands the warning that Google may read prompts and code and train models on them. Nothing is allowed by default, the page says that the model does not start then, and an existing list is kept.
 - The sign-in runs in the client on its machine and the tokens stay there. Pooler neither stores nor logs the pasted address. `bb pool journal` records sign-ins, sign-outs and changes of the list. See [Google AI Ultra](docs/google-ultra.md).
 ## 0.4.182
 

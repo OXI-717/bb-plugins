@@ -46,20 +46,20 @@ it('writes one journal entry for a sign-in, whichever call learns its end', asyn
   const {panel, record} = setup(async () => answer);
   await panel.progress({hostId: 'server', loginId});
   answer = {state: 'refused', reason: 'other-login'};
-  await panel.submit({hostId: 'server', loginId, address: 'x'});
+  await panel.submit({hostId: 'server', loginId, pasted: 'x'});
   expect(record).not.toHaveBeenCalled();
   answer = {state: 'complete'};
-  await panel.submit({hostId: 'server', loginId, address: 'x'});
+  await panel.submit({hostId: 'server', loginId, pasted: 'x'});
   await panel.progress({hostId: 'server', loginId});
   expect(record.mock.calls).toEqual([['server', null]]);
   answer = {state: 'failed', reason: 'code-rejected'};
-  await panel.submit({hostId: 'server', loginId: loginId.replace(/1/g, '2'), address: 'x'});
+  await panel.submit({hostId: 'server', loginId: loginId.replace(/1/g, '2'), pasted: 'x'});
   expect(record).toHaveBeenLastCalledWith('server', 'code-rejected');
 });
 
 it('does not pass on an error that repeats the address', async () => {
   const {panel, record} = setup(async (_method, input) => {throw Error(`call failed: ${JSON.stringify(input)}`);});
-  const answer = await panel.submit({hostId: 'server', loginId, address: `http://127.0.0.1:1/x?code=${CODE}`});
+  const answer = await panel.submit({hostId: 'server', loginId, pasted: `http://127.0.0.1:1/x?code=${CODE}`});
   expect(answer).toEqual({state: 'failed', reason: 'no-answer'});
   expect(JSON.stringify(record.mock.calls)).not.toContain(CODE);
 });

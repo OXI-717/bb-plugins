@@ -71,7 +71,7 @@ priority threads, callers, the sign-in machine, stuck places and the access chec
 
 ## Google AI Ultra in OpenCode
 
-The page can sign OpenCode in to a personal Google AI Ultra plan, show how long the
+The page can sign OpenCode in to a Google AI Ultra plan, show how long the
 sign-in lasts, sign out and choose the allowed projects. The requests do not go
 through the pool. The section is shown only where the `opencode-route` command is
 installed. See [Google AI Ultra](docs/google-ultra.md).

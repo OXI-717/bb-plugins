@@ -2,7 +2,7 @@ import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, expect, it, vi} from 'vitest';
-import {HostLogin, readLink, readReturn, type HostLoginClient} from './host-login.js';
+import {HostLogin, readLink, returnAddress, type HostLoginClient} from './host-login.js';
 
 const PROMPT = 'Paste the address';
 const AUTHORIZE = 'https://accounts.example.com/auth';
@@ -46,19 +46,23 @@ afterEach(async () => {
   directory = '';
 });
 
-async function setup(mode: string, times = {login: 30_000, link: 15_000, answer: 15_000}) {
+const opens: HostLoginClient['open'] = link => {
+  const check = returnAddress(link, '/back', error => error === 'managed' ? 'account-not-allowed' : 'declined');
+  return check && {link: link.href, check};
+};
+async function setup(mode: string, times = {login: 30_000, link: 15_000, answer: 15_000}, more: Partial<HostLoginClient> = {}) {
   directory = await mkdtemp(path.join(tmpdir(), 'host-login-'));
   const file = path.join(directory, 'client');
   await writeFile(file, CLIENT);
   await chmod(file, 0o700);
-  const client: HostLoginClient = {command: [file, mode], env: {PATH: process.env.PATH, TERM: 'xterm'}, authorizeUrl: AUTHORIZE, returnPath: '/back',
-    prompt: PROMPT, failures: [[/bad_code/, 'code-rejected']], refused: error => error === 'managed' ? 'account-not-allowed' : 'declined'};
+  const client: HostLoginClient = {command: [file, mode], env: {PATH: process.env.PATH, TERM: 'xterm'}, authorizeUrl: AUTHORIZE, takes: 'address', open: opens,
+    prompt: PROMPT, failures: [[/bad_code/, 'code-rejected']], ...more};
   const release = vi.fn(), login = new HostLogin(async () => client, times);
   logins.push(login);
   return {login, release, start: () => login.start(() => ({dispose: release}))};
 }
-async function started(mode: string, times?: {login: number; link: number; answer: number}) {
-  const made = await setup(mode, times), answer = await made.start();
+async function started(mode: string, times?: {login: number; link: number; answer: number}, more?: Partial<HostLoginClient>) {
+  const made = await setup(mode, times, more), answer = await made.start();
   if (answer.state !== 'started') throw Error(`Not started: ${answer.reason}`);
   return {...made, id: answer.loginId, answer};
 }
@@ -83,6 +87,15 @@ it('gives the link of the client, types the address into its terminal and ends w
   expect(login.progress(id)).toEqual({state: 'complete'});
   expect(release).toHaveBeenCalledTimes(1);
   await gone();
+});
+
+it('signs in a client that waits for a code, with the check of its description', async () => {
+  const {login, id, answer} = await started('good', undefined, {takes: 'code',
+    open: () => ({link: 'https://accounts.example.com/shown', check: pasted => /^[\w/-]+$/.test(pasted) ? {send: pasted} : {refused: 'not-address'}})});
+  expect(answer).toMatchObject({takes: 'code', authorizeUrl: 'https://accounts.example.com/shown'});
+  expect(await login.submit(id, 'two words')).toEqual({state: 'refused', reason: 'not-address'});
+  expect(await login.submit(id, CODE)).toEqual({state: 'complete'});
+  expect(await readFile(path.join(directory, 'typed'), 'utf8')).toBe(`${CODE}\r`);
 });
 
 it('learns that a browser on the same machine finished the sign-in', async () => {
@@ -180,23 +193,23 @@ it('says that there is no client', async () => {
 });
 
 it('reads only a whole link that returns to this machine', () => {
-  const client = {authorizeUrl: AUTHORIZE, returnPath: '/back'};
+  const client = {authorizeUrl: AUTHORIZE, open: opens};
   const link = (to: string, rest = '&state=s') => `${AUTHORIZE}?redirect_uri=${encodeURIComponent(to)}${rest}`;
   const good = link('http://127.0.0.1:5/back');
-  expect(readLink(`a ${good}\n`, client)).toMatchObject({state: 's', link: good});
+  expect(readLink(`a ${good}\n`, client)).toMatchObject({link: good});
   for (const text of [good, `${link('http://127.0.0.1:5/other')}\n`, `${link('http://localhost:5/back')}\n`, `${link('https://127.0.0.1:5/back')}\n`,
     `${link('http://127.0.0.1/back')}\n`, `${link('http://127.0.0.1:5/back?x=1')}\n`, `${link('http://127.0.0.1:5/back', '')}\n`,
     `${good.replace('accounts.example.com', 'accounts.example.com.evil.example')}\n`]) expect(readLink(text, client), text).toBeNull();
 });
 
 it('reads only the address of this sign-in', () => {
-  const expected = {page: new URL('http://127.0.0.1:41234/back'), state: 's'};
-  expect(readReturn(back('state=s&code=4%2Fa'), expected)).toEqual({url: back('state=s&code=4%2Fa')});
-  expect(readReturn(back('state=s&error=access_denied'), expected)).toEqual({error: 'access_denied'});
+  const {check} = opens(new URL(`${AUTHORIZE}?redirect_uri=${encodeURIComponent('http://127.0.0.1:41234/back')}&state=s`))!;
+  expect(check(back('state=s&code=4%2Fa'))).toEqual({send: back('state=s&code=4%2Fa')});
+  expect(check(back('state=s&error=access_denied'))).toEqual({failed: 'declined'});
   for (const address of ['', back('state=s'), back('code=1'), back('state=s&state=s&code=1'), back('state=s&code=1&code=2'),
     `${back('state=s&code=1')}\u001b[A`, `${back('state=s&code=1')} x`, 'file:///back?state=s', 'javascript:alert(1)'])
-    expect(readReturn(address, expected), address).toEqual({refused: 'not-address'});
+    expect(check(address), address).toEqual({refused: 'not-address'});
   for (const address of ['http://localhost:41234/back?state=s&code=1', 'http://127.0.0.1/back?state=s&code=1', 'http://127.0.0.1:41234/other?state=s&code=1',
     'http://u:p@127.0.0.1:41234/back?state=s&code=1', `${back('state=s&code=1')}#x`, back('state=S&code=1')])
-    expect(readReturn(address, expected), address).toEqual({refused: 'other-login'});
+    expect(check(address), address).toEqual({refused: 'other-login'});
 });

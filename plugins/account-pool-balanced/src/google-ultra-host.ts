@@ -8,7 +8,7 @@ import path from 'node:path';
 import {promisify} from 'node:util';
 import {z} from 'zod';
 import type {GoogleUltraInfo} from './google-ultra-wire.js';
-import {HostLogin, type HostLoginClient} from './host-login.js';
+import {HostLogin, returnAddress, type HostLoginClient} from './host-login.js';
 import type {HostLoginFailure} from './host-login-wire.js';
 
 const run = promisify(execFile);
@@ -35,12 +35,14 @@ async function find(name: string): Promise<string | null> {
   return null;
 }
 
-/** What Google returns when an organisation manages the account or does not let it into this client. */
-const MANAGED = new Set(['admin_policy_enforced', 'org_internal', 'restricted_client', 'unauthorized_client']);
+/** What Google returns when the administrator of the account's domain, or Google itself, does not let it into this client. */
+const REFUSED = new Map<string, HostLoginFailure>([['admin_policy_enforced', 'admin-blocked'], ['org_internal', 'account-not-allowed'],
+  ['restricted_client', 'account-not-allowed'], ['unauthorized_client', 'account-not-allowed']]);
 const FAILURES: HostLoginClient['failures'] = [
   [/didn't grant access to your plan/i, 'no-access'],
-  [/unauthorized_client|admin_policy_enforced|restricted_client/i, 'account-not-allowed'],
-  [/invalid_grant|sign-in expired|unexpected identity|expected tokens|refresh token/i, 'code-rejected'],
+  [/admin_policy_enforced/i, 'admin-blocked'],
+  [/unauthorized_client|restricted_client|org_internal/i, 'account-not-allowed'],
+  [/invalid_grant|sign-in expired/i, 'code-rejected'],
   [/sign-in was cancelled|sign-in didn't finish/i, 'declined'],
   [/couldn't reach Google/i, 'network'],
 ];
@@ -49,9 +51,15 @@ const loginClient = async (): Promise<HostLoginClient | null> => {
   const route = await find('opencode-route');
   return route === null ? null : {
     command: [route, ROUTE, '--login'], env: clientEnv(),
-    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth', returnPath: '/oauth2callback',
+    authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth', takes: 'address',
+    open: link => {
+      const check = returnAddress(link, '/oauth2callback', error => REFUSED.get(error) ?? 'declined');
+      // The client's own link lets Google take the last account without a question, and a second approval of the same
+      // account may bring no lasting sign-in. Google reads this from the link only, the client does not see it.
+      link.searchParams.set('prompt', 'select_account consent');
+      return check && {link: link.href, check};
+    },
     prompt: 'paste the URL it was redirected to', failures: FAILURES,
-    refused: (error): HostLoginFailure => MANAGED.has(error) ? 'account-not-allowed' : 'declined',
   };
 };
 
@@ -123,7 +131,7 @@ export class GoogleUltraHost {
     googleUltraLoginStart: async (_input: object, context: {experimental_retainWorker(): {dispose(): unknown}}) =>
       this.login.start(() => context.experimental_retainWorker()),
     googleUltraLoginProgress: async ({loginId}: {loginId: string}) => this.login.progress(loginId),
-    googleUltraLoginSubmit: async ({loginId, address}: {loginId: string; address: string}) => this.login.submit(loginId, address),
+    googleUltraLoginSubmit: async ({loginId, pasted}: {loginId: string; pasted: string}) => this.login.submit(loginId, pasted),
     googleUltraLoginCancel: async ({loginId}: {loginId: string}) => {this.login.cancel(loginId); return {};},
     googleUltraSetProject: async ({projectId, enabled}: {projectId: string; enabled: boolean}) => ({state: await this.setProject(projectId, enabled)}),
     googleUltraLogout: async () => ({state: await this.logout()}),

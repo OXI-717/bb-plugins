@@ -48,9 +48,9 @@ export class GoogleUltraPanel {
     return progress;
   }
 
-  async submit({hostId, loginId, address}: Login & {address: string}): Promise<HostLoginAnswer> {
+  async submit({hostId, loginId, pasted}: Login & {pasted: string}): Promise<HostLoginAnswer> {
     // An error of the call could carry its input. The page only needs to know that the machine is silent.
-    const answer = await this.ask<HostLoginAnswer>(hostId, 'googleUltraLoginSubmit', {loginId, address})
+    const answer = await this.ask<HostLoginAnswer>(hostId, 'googleUltraLoginSubmit', {loginId, pasted})
       .catch((): HostLoginAnswer => ({state: 'failed', reason: 'no-answer'}));
     if (answer.state === 'complete' || answer.state === 'failed') this.note(loginId, hostId, answer.state === 'failed' ? answer.reason : null);
     return answer;

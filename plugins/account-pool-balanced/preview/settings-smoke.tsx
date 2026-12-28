@@ -77,7 +77,7 @@ if (scenario.startsWith("__canary_")) {
       "googleUltra.loginProgress": () => ({state: "waiting"}),
       "googleUltra.loginCancel": () => null,
       "googleUltra.loginSubmit": input => {
-        if (!(input as {address: string}).address.includes("code=")) return {state: "refused", reason: "not-address"};
+        if (!(input as {pasted: string}).pasted.includes("code=")) return {state: "refused", reason: "not-address"};
         ultraMachine().login = {email: "someone@gmail.com", at: Date.now()};
         return {state: "complete"};
       },

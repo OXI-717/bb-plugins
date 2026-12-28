@@ -12,8 +12,7 @@ connected machine has the `opencode-route` command with the
 ## Sign in
 
 1. Press **Sign in** and wait for the link, usually about ten seconds.
-2. Open the Google page and sign in with a personal `@gmail.com` account that has
-   its own Ultra subscription.
+2. Open the Google page and choose the account with the Ultra subscription.
 3. Google then opens an address that starts with `http://127.0.0.1`. The page does
    not load, because it points at the machine of the client. Copy the whole address
    from the address bar and paste it into the window.
@@ -23,14 +22,24 @@ time stop the client on the machine. Google asks for a new sign-in every seven
 days; the section shows the date. That date is counted from the sign-in, Google
 does not report it.
 
-Google checks the subscription on the first request, not at the sign-in. An
-address outside `@gmail.com` is therefore shown with a warning.
+Google promises the pilot to personal `@gmail.com` accounts. An address on another
+domain is not blocked: the page warns that Google may refuse it.
+
+A refusal is shown with its reason: the administrator of the domain does not allow
+the client, Google does not let the account in, access was not allowed, or the
+sign-in went through without access to the plan. **Sign in with another account**
+starts anew. Nothing has to be cleaned up before: the newest sign-in counts.
+
+Some refusals stay on the Google page and never return. Then the reason is only
+there. Whether the subscription itself is accepted, Google shows on the first
+request in OpenCode; Pooler does not see that answer.
 
 ## Allowed projects
 
-OpenCode starts this plan only in the projects switched on here. Google may use
-prompts and code of these projects to train models, and people may read them. Do not
-allow work code or private code. Nothing is allowed by default. A project that was
+OpenCode starts this plan only in the projects switched on here, each by itself.
+Google may read prompts and code of these projects and train models on them, so
+switch on only projects without an NDA. Nothing is allowed by default, and then the
+model does not start. A project that was
 removed from BB stays in the list until it is switched off.
 
 A damaged list, or one that other users of the machine can open, is reported and

@@ -14,6 +14,8 @@ import { useCopy } from "./use-copy";
 /** Google asks for a new sign-in every seven days. */
 const LOGIN_TERM_MS = 7 * 24 * 60 * 60_000;
 const PROGRESS_MS = 3_000;
+/** Google said no to the account. Its page asks for the account anew each time. */
+const REFUSED: ReadonlySet<string> = new Set<HostLoginFailure>(["declined", "admin-blocked", "account-not-allowed", "no-access"]);
 
 type Login = { hostId: string; loginId: string };
 export interface GoogleUltraRpc {
@@ -21,7 +23,7 @@ export interface GoogleUltraRpc {
   projects: () => Promise<Array<{ id: string; name: string }>>;
   start: (hostId: string) => Promise<HostLoginStart>;
   progress: (login: Login) => Promise<HostLoginProgress>;
-  submit: (input: Login & { address: string }) => Promise<HostLoginAnswer>;
+  submit: (input: Login & { pasted: string }) => Promise<HostLoginAnswer>;
   cancel: (login: Login) => Promise<unknown>;
   setProject: (input: { hostId: string; projectId: string; enabled: boolean }) => Promise<GoogleUltraChange>;
   logout: (hostId: string) => Promise<GoogleUltraChange>;
@@ -66,13 +68,13 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 space-y-1">
             <p className="flex items-center gap-2 font-medium">
-              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${login === null ? "bg-muted-foreground" : over || foreign(login) ? "bg-warning" : "bg-success"}`} />
+              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${login === null ? "bg-muted-foreground" : over ? "bg-warning" : "bg-success"}`} />
               <span role="status">{login === null ? t.none : until === null ? t.undated : over ? t.over(time(until)) : t.until(time(until))}</span>
             </p>
             <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{login?.email ? `${login.email} · ${machine.name}` : machine.name}</p>
             {login === null ? <p className="text-xs text-muted-foreground">{t.personalOnly}</p>
               : <p className="text-xs text-muted-foreground">{t.weekly}</p>}
-            {foreign(login) && <p role="alert" className="text-xs text-warning-text">{t.foreign}</p>}
+            {foreign(login) && <p className="text-xs text-warning-text">{t.foreign}</p>}
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">
             <Button size="sm" variant={login === null || over ? undefined : "outline"} onClick={() => setDialog("login")}>{login === null ? t.signIn : t.signInAgain}</Button>
@@ -87,7 +89,7 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
       {dialog === "login" && <LoginDialog hostId={machine.hostId} name={machine.name} rpc={rpc} link={link} signedIn={read.refresh} close={() => setDialog(null)}
         result={login === null ? null : <>
           <p className="[overflow-wrap:anywhere]">{[login.email, until === null ? null : t.until(time(until))].filter(Boolean).join(" · ")}</p>
-          {foreign(login) && <p role="alert" className="text-warning-text">{t.foreign}</p>}
+          {foreign(login) && <p className="text-warning-text">{t.foreign}</p>}
         </>} />}
       {dialog === "logout" && <LogoutDialog name={machine.name} logout={() => rpc.logout(machine.hostId)} settled={read.refresh} close={() => setDialog(null)} />}
     </Dialog>
@@ -119,7 +121,7 @@ function ProjectList({ allowed, load, save, refresh }: {
     setSaving(null);
   };
   return <div className="space-y-2">
-    <p className="rounded-md border border-warning/40 p-3 text-xs leading-relaxed">{t.training}</p>
+    {allowed?.length === 0 && <p className="text-xs text-warning-text">{t.noProjects}</p>}
     {allowed === null ? <p role="alert" className="text-xs text-destructive-text">{t.listUnusable}</p>
       : <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border border-border px-4">
         <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-left text-sm font-medium text-foreground">
@@ -127,7 +129,7 @@ function ProjectList({ allowed, load, save, refresh }: {
           {t.projects(allowed.length)}
         </CollapsibleTrigger>
         <CollapsibleContent className="space-y-2 border-t border-border py-3">
-          {allowed.length === 0 && <p className="text-xs text-muted-foreground">{t.noProjects}</p>}
+          <p className="rounded-md border border-warning/40 p-3 text-xs leading-relaxed">{t.training}</p>
           {unnamed !== null && <p role="alert" className="text-xs text-destructive-text">{t.catalogError}</p>}
           <ul className="max-h-80 divide-y divide-border overflow-y-auto">
             {rows.map(({ id, name }) => <li key={id} className="flex min-h-11 items-center justify-between gap-3 py-1.5 pr-1">
@@ -196,12 +198,12 @@ function LoginDialog({ hostId, name, rpc, link, signedIn, result, close }: {
     busy.current = true; setSending(true); setRefusal(null);
     const text = address.trim();
     setAddress("");
-    await settle(await rpc.submit({ hostId, loginId: step.loginId, address: text }).catch((): HostLoginAnswer => ({ state: "failed", reason: "no-answer" })));
+    await settle(await rpc.submit({ hostId, loginId: step.loginId, pasted: text }).catch((): HostLoginAnswer => ({ state: "failed", reason: "no-answer" })));
     busy.current = false; setSending(false);
   };
   return <DialogFrame title={t.loginTitle} className="sm:max-w-xl" footer={done ? <Button onClick={close}>{t.done}</Button> : <>
     <Button variant="outline" onClick={close}>{common.cancel}</Button>
-    {failure !== null ? <Button onClick={() => setAttempt(attempt + 1)}>{t.again}</Button>
+    {failure !== null ? <Button onClick={() => setAttempt(attempt + 1)}>{t[REFUSED.has(failure) ? "otherAccount" : "again"]}</Button>
       : <Button disabled={!step || sending || !address.trim()} onClick={() => void submit()}>{sending ? t.sending : t.finish}</Button>}
   </>}>
     <div className="space-y-4 text-sm">

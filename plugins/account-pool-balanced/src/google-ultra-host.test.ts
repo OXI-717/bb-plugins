@@ -20,7 +20,8 @@ assert sys.argv[1:] == ['opencode-google-ultra', '--login'] and sys.stdin.isatty
 print('https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Foauth2callback&state=state-one')
 print("If the browser can't reach this machine, paste the URL it was redirected to", flush=True)
 address = input()
-if '${CODE}' not in address: print('Google sign-in failed: ' + ('unauthorized_client' if 'work' in address else 'invalid_grant')); sys.exit(1)
+if '${CODE}' not in address: print(next((text for name, text in {'work': 'Google sign-in failed: unauthorized_client', 'blocked': 'Google sign-in failed: admin_policy_enforced',
+    'unapproved': "Google didn't grant access to your plan. Sign in again and approve access."}.items() if name in address), 'Google sign-in failed: invalid_grant')); sys.exit(1)
 db.execute("INSERT INTO credential VALUES ('cred_new', 'google-ai-plan', 'someone@gmail.com', ?, 1, ?)", ('${TOKEN}', int(time.time() * 1000)))
 db.commit()
 `;
@@ -74,10 +75,12 @@ it('signs in through the launcher and shows the address and the date, never the 
   expect(await call('googleUltraInfo')).toEqual({login: null, projects: []});
   const before = Date.now(), {loginId, authorizeUrl} = await call('googleUltraLoginStart');
   expect(authorizeUrl).toMatch(/^https:\/\/accounts\.google\.com\//);
+  // Without it Google may take the last account silently and give no lasting sign-in for a known one.
+  expect(new URL(authorizeUrl).searchParams.getAll('prompt')).toEqual(['select_account consent']);
   expect(await call('googleUltraLoginProgress', {loginId})).toEqual({state: 'waiting'});
   // BB would end an idle worker before a person signs in.
   expect(retained).toBe(1);
-  expect(await call('googleUltraLoginSubmit', {loginId, address: back(CODE)})).toEqual({state: 'complete'});
+  expect(await call('googleUltraLoginSubmit', {loginId, pasted: back(CODE)})).toEqual({state: 'complete'});
   expect(retained).toBe(0);
   const info = await call('googleUltraInfo');
   expect(info).toEqual({login: {email: 'someone@gmail.com', at: expect.any(Number)}, projects: []});
@@ -88,9 +91,14 @@ it('signs in through the launcher and shows the address and the date, never the 
   expect(calls.flatMap(([, names]) => names).filter(name => /^BB_|GEMINI/.test(name))).toEqual([]);
 });
 
-it.each([['stale', 'code-rejected'], ['work', 'account-not-allowed']])('explains the refusal of the code "%s"', async (code, reason) => {
+it.each([['stale', 'code-rejected'], ['work', 'account-not-allowed'], ['blocked', 'admin-blocked'], ['unapproved', 'no-access']])('explains the refusal of the code "%s"', async (code, reason) => {
   const {loginId} = await call('googleUltraLoginStart');
-  expect(await call('googleUltraLoginSubmit', {loginId, address: back(code)})).toEqual({state: 'failed', reason});
+  expect(await call('googleUltraLoginSubmit', {loginId, pasted: back(code)})).toEqual({state: 'failed', reason});
+});
+
+it.each([['admin_policy_enforced', 'admin-blocked'], ['org_internal', 'account-not-allowed'], ['access_denied', 'declined'], ['__proto__', 'declined']])('explains the refusal %s in the address', async (error, reason) => {
+  const {loginId} = await call('googleUltraLoginStart');
+  expect(await call('googleUltraLoginSubmit', {loginId, pasted: `http://127.0.0.1:41234/oauth2callback?state=state-one&error=${error}`})).toEqual({state: 'failed', reason});
 });
 
 it('takes no command, path or variable from a request', async () => {
