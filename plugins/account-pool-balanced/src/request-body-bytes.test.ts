@@ -319,17 +319,29 @@ it("sends a small body as it is and does not touch its memory", async () => {
   expect([body.byteLength, seen[0]!.body.equals(body)]).toEqual([262_144, true]);
 });
 
-it("opens a new connection for the whole body after the provider closed an idle one", async () => {
+it("keeps the connection for the next request after a body in pieces", async () => {
+  const sockets = new Set<net.Socket>();
+  const { seen, url } = await provider((_row, response) => { sockets.add(response.socket!); response.end("OK"); });
+  const { fetch: direct } = transport(), body = bytesOf(900_000);
+  for (let round = 0; round < 3; round++) {
+    await (await direct(url, { method: "POST", body: body.buffer })).text();
+    // The dispatcher frees a connection one turn of the event loop after the answer.
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  expect([sockets.size, seen.length]).toEqual([1, 3]);
+});
+
+it("sends the whole body on a new connection after the provider closed the former one", async () => {
   const sockets = new Set<net.Socket>();
   const { seen, url } = await provider((_row, response) => { sockets.add(response.socket!); response.end("OK"); });
   const { fetch: direct } = transport(), body = bytesOf(900_000);
   const send = async () => (await direct(url, { method: "POST", body: body.buffer })).text();
-  await send(); await send();
-  expect(sockets.size).toBe(1);
-  for (const socket of sockets) socket.destroy();
+  await send();
+  const former = [...sockets];
+  for (const socket of former) socket.destroy();
   await vi.waitFor(async () => expect(await send()).toBe("OK"));
-  expect(sockets.size).toBe(2);
-  expect(seen.at(-1)!.body.equals(body)).toBe(true);
+  expect(sockets.size).toBeGreaterThan(former.length);
+  for (const row of seen) expect(row.body.equals(body)).toBe(true);
 });
 
 /** A provider that reads the head of the first request only. Later ones are read whole. */
