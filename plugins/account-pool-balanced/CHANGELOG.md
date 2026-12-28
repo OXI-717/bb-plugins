@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.188
+
+- The quota check of an Antigravity account tells the launcher the account, in `OXI_AGY_NATIVE_ACCOUNT`, as a chat already does. A launcher that chooses the profile and the exit by account would otherwise refuse the quota of an account connected with the button. Older launchers ignore the variable.
+
 ## 0.4.187
 
 **The former gateway for Antigravity is removed together with its Google sign-in.** It kept Google tokens on the pool server and sent Antigravity requests through the pool. The page of that sign-in, the routes `/agy/v1beta/...`, the variables `OXI_AGY_POOL_BASE_URL` and `OXI_AGY_POOL_AUTH_TOKEN` and `bb pool account add --provider agy --login` are gone.
