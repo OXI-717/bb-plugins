@@ -59,14 +59,17 @@ export const agyAccountHostMethods = {
   agyCheck: {input: profile, output: checked},
   agyRepair: {input: profile, output: outcome},
   agyRemoveEmpty: {input: profile, output: outcome},
-  agyLoginStart: {input: profile, output: hostLoginStartSchema},
+  /** `again`: a new sign-in in place of the one that is there, which works until the new one succeeds. */
+  agyLoginStart: {input: profile.extend({again: z.boolean()}).strict(), output: hostLoginStartSchema},
   agyLoginProgress: {input: hostLoginIdSchema, output: hostLoginProgressSchema},
   agyLoginSubmit: {input: hostLoginSubmitSchema, output: hostLoginAnswerSchema},
   agyLoginCancel: {input: hostLoginIdSchema, output: nothing},
 };
 
 const place = z.object({accountId: z.string().regex(/^[A-Za-z0-9_-]{1,80}$/), hostId}).strict();
-export const agyLastCheckSchema = agyCheckSchema.extend({at: z.number().int().nonnegative()}).strict();
+export const agyLastCheckSchema = agyCheckSchema.extend({at: z.number().int().nonnegative(),
+  /** The last email that was seen here. It stays when the sign-in has ended. */
+  seen: agyCheckSchema.shape.email}).strict();
 export type AgyLastCheck = z.infer<typeof agyLastCheckSchema>;
 /** A sign-in that must not be used: another machine of this account has another one, or another account has the same. */
 const conflict = z.enum(['other-email', 'email-taken']);
@@ -123,7 +126,7 @@ export const agyAccountRpc = {
   'agyAccounts.connect': {input: agyConnectInputSchema, output: agyConnectResultSchema},
   'agyAccounts.check': {input: place, output: outcome},
   'agyAccounts.repair': {input: place, output: outcome},
-  'agyAccounts.loginStart': {input: place, output: hostLoginStartSchema},
+  'agyAccounts.loginStart': {input: place.extend({again: z.boolean()}).strict(), output: hostLoginStartSchema},
   'agyAccounts.loginProgress': {input: hostLoginIdSchema.extend(place.shape).strict(), output: hostLoginProgressSchema},
   'agyAccounts.loginSubmit': {input: hostLoginSubmitSchema.extend(place.shape).strict(), output: hostLoginAnswerSchema},
   'agyAccounts.loginCancel': {input: hostLoginIdSchema.extend(place.shape).strict(), output: z.null()},

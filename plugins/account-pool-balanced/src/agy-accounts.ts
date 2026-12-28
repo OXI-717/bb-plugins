@@ -133,7 +133,8 @@ export class AgyAccounts {
       const accounts = await this.access.accounts();
       if (!accounts.some(item => item.accountId === id && item.hostIds.includes(place.hostId))) return {state: 'refused', code: 'unknown-account'};
       const {email} = answer.check, at = this.now();
-      await this.save(stored => ({...stored, checks: {...stored.checks, [id]: {...own(stored.checks, id), [place.hostId]: {...answer.check, at}}}}));
+      await this.save(stored => ({...stored, checks: {...stored.checks, [id]: {...own(stored.checks, id), [place.hostId]: {...answer.check, at,
+        seen: email ?? own(own(stored.checks, id) ?? {}, place.hostId)?.seen ?? null}}}}));
       if (!this.unchecked(id, place.hostId) || email === null || AGY_CHECK_ITEMS.some(name => answer.check[name] !== 'ok') ||
         this.conflict(id, place.hostId, email, accounts) !== null) return {state: 'done'};
       const connection = own(this.stored.accounts, id)!;
@@ -151,8 +152,8 @@ export class AgyAccounts {
     return answer.state === 'done' ? this.check(place) : answer;
   }
 
-  async loginStart(place: AgyPlace): Promise<HostLoginStart> {
-    return this.ask(place.hostId, 'agyLoginStart', {id: await this.profile(place)});
+  async loginStart({again, ...place}: AgyPlace & {again: boolean}): Promise<HostLoginStart> {
+    return this.ask(place.hostId, 'agyLoginStart', {id: await this.profile(place), again});
   }
   async loginProgress({loginId, ...place}: AgyPlace & {loginId: string}): Promise<HostLoginProgress> {
     const progress = await this.ask<HostLoginProgress>(place.hostId, 'agyLoginProgress', {loginId});

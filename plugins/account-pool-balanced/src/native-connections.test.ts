@@ -36,7 +36,7 @@ async function start(executors: object[] = []) {
   const call = <T>(method: string, input: unknown = null) => pool.call(method, input, CLIENT) as Promise<T>;
   const cli = (...argv: string[]) => pool.runCli(argv);
   const signIn = async (place: {accountId: string; hostId: string}) => {
-    const login = await call<HostLoginStart>('agyAccounts.loginStart', place);
+    const login = await call<HostLoginStart>('agyAccounts.loginStart', {...place, again: false});
     if (login.state !== 'started') throw Error('Not started');
     expect(await call('agyAccounts.loginSubmit', {...place, loginId: login.loginId, pasted: SECRET})).toEqual({state: 'complete'});
     expect(await call('agyAccounts.check', place)).toEqual({state: 'done'});
@@ -118,7 +118,7 @@ it('is closed to everything but the page', async () => {
   const {pool, machines} = await start();
   const place = {accountId: 'native-account-0a1b2c3d', hostId: 'host-one'}, login = {...place, loginId: '11111111-1111-4111-8111-111111111111'};
   const inputs = {status: null, connect: {accountId: null, hostIds: ['host-one'], exitId: 'exit-a'}, check: place, repair: place,
-    loginStart: place, loginProgress: login, loginSubmit: {...login, pasted: 'x'}, loginCancel: login};
+    loginStart: {...place, again: false}, loginProgress: login, loginSubmit: {...login, pasted: 'x'}, loginCancel: login};
   for (const [method, input] of Object.entries(inputs)) {
     await expect(pool.call(`agyAccounts.${method}`, input, {experimental_caller: {kind: 'thread', threadId: 'thread-one'}}), method).rejects.toThrow();
   }

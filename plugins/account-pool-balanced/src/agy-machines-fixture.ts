@@ -17,7 +17,7 @@ export interface FakeMachine {
   wrong: Partial<Pick<AgyCheck, 'login' | 'exit' | 'models' | 'hooks'>>;
   /** What each method refuses with; `silent`: it does not answer in time. */
   refuse: Partial<Record<string, AgyRefusal | 'silent'>>;
-  /** It asks nothing of an account that is signed in. */
+  /** It asks nothing of an account that is signed in, unless a new sign-in is wanted. */
   keepsSignIn?: boolean;
 }
 export interface FakePoolAccount {hostIds: string[]; label: string; email: string | null; enabled: string[]}
@@ -60,7 +60,7 @@ export function agyMachinesFixture(more: {now?: () => number; machines?: Record<
         delete at.accounts[input.id!];
         return done;
       case 'agyLoginStart':
-        if (at.keepsSignIn && profile?.state === 'signed-in') return {state: 'complete'} satisfies HostLoginStart;
+        if (at.keepsSignIn && !(input as {again?: unknown}).again && profile?.state === 'signed-in') return {state: 'complete'} satisfies HostLoginStart;
         signingIn = profile ?? null;
         return {state: 'started', loginId: `11111111-1111-4111-8111-${String(++logins).padStart(12, '0')}`, authorizeUrl: LINK, takes: 'code', expiresAt: (more.now?.() ?? Date.now()) + 600_000} satisfies HostLoginStart;
       case 'agyLoginProgress': return {state: 'waiting'};

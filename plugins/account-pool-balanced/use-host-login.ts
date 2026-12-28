@@ -13,8 +13,8 @@ export interface HostLoginCalls {
 }
 
 /** One sign-in of an official client on its machine: begins with the component that uses it and is cancelled with it.
- * `signedIn` runs before the end is shown. */
-export function useHostLogin(calls: HostLoginCalls, signedIn: () => Promise<void>) {
+ * `signedIn` runs before the end is shown; `already`: nobody had to sign in. */
+export function useHostLogin(calls: HostLoginCalls, signedIn: (already: boolean) => Promise<void>) {
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState<Extract<HostLoginStart, { state: "started" }> | null>(null);
   const [failure, setFailure] = useState<HostLoginFailure | "unreachable" | null>(null);
@@ -28,11 +28,11 @@ export function useHostLogin(calls: HostLoginCalls, signedIn: () => Promise<void
   const busy = useRef(false);
   /** The sign-in that still waits on the machine. */
   const open = useRef<string | null>(null);
-  const settle = async (answer: HostLoginAnswer) => {
+  const settle = async (answer: HostLoginAnswer, already = false) => {
     if (answer.state === "refused") return setRefusal(answer.reason);
     open.current = null;
     if (answer.state === "failed") { setStep(null); setFailure(answer.reason); }
-    if (answer.state === "complete") { await access.current.signedIn(); setDone(true); }
+    if (answer.state === "complete") { await access.current.signedIn(already); setDone(true); }
   };
   const settled = useRef(settle); settled.current = settle;
   useEffect(() => {
@@ -51,7 +51,7 @@ export function useHostLogin(calls: HostLoginCalls, signedIn: () => Promise<void
     access.current.calls.start().then(answer => {
       if (!live) { if (answer.state === "started") cancel(answer.loginId); return; }
       if (answer.state === "failed") return setFailure(answer.reason);
-      if (answer.state === "complete") { setAlready(true); return settled.current(answer); }
+      if (answer.state === "complete") { setAlready(true); return settled.current(answer, true); }
       open.current = answer.loginId;
       setStep(answer);
       watch(answer.loginId);

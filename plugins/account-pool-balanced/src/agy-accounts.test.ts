@@ -16,7 +16,7 @@ async function setup(more: Parameters<typeof agyMachinesFixture>[0] = {}) {
     return answer.accountId;
   };
   const signIn = async (place: AgyPlace, who: string) => {
-    const login = await agy.loginStart(place);
+    const login = await agy.loginStart({...place, again: false});
     if (login.state !== 'started') throw Error('Not started');
     expect(await agy.loginSubmit({...place, loginId: login.loginId, pasted: `code-for-${who}`})).toEqual({state: 'complete'});
     return agy.check(place);
@@ -47,7 +47,7 @@ it('connects a new account on two machines and switches each on after its own fi
   await f.signIn({accountId, hostId: 'host-two'}, 'anna');
   expect(f.pool[accountId]!.enabled).toEqual(BOTH);
   expect((await f.account(accountId)).machines).toEqual(BOTH.map(hostId => ({hostId, state: 'signed-in', accepted: true, conflict: null,
-    check: {email: 'anna@example.com', login: 'ok', exit: 'ok', models: 'ok', hooks: 'ok', at: NOW}})));
+    check: {email: 'anna@example.com', login: 'ok', exit: 'ok', models: 'ok', hooks: 'ok', at: NOW, seen: 'anna@example.com'}})));
   expect(f.journal).toEqual(BOTH.map(hostId => ({accountId, hostId, refusal: null})));
 
   // A later check tells what is wrong but turns no switch, neither off nor back on.
@@ -190,7 +190,7 @@ it('refuses another email on a new machine also when the sign-in of the first on
   await f.signIn(one!, 'anna');
   f.machines['host-one']!.accounts[accountId]!.state = 'sign-in-needed';
   await f.agy.check(one!);
-  expect((await f.account(accountId)).machines[0]).toMatchObject({accepted: true, check: {email: null}});
+  expect((await f.account(accountId)).machines[0]).toMatchObject({accepted: true, check: {email: null, seen: 'anna@example.com'}});
   await f.signIn(two!, 'boris');
   expect((await f.account(accountId)).machines[1]).toMatchObject({accepted: false, conflict: 'other-email'});
   expect(f.pool[accountId]!.enabled).toEqual(['host-one']);
@@ -223,7 +223,7 @@ it('knows an account connected the old way and lets it only be checked', async (
 it('asks a machine only about accounts that Pooler has there', async () => {
   const f = await setup(), accountId = await f.made(['host-one']), before = f.calls.length;
   for (const place of [{accountId, hostId: 'host-two'}, {accountId: 'stranger', hostId: 'host-one'}]) {
-    for (const run of [() => f.agy.check(place), () => f.agy.repair(place), () => f.agy.loginStart(place)]) await expect(run()).rejects.toThrow('not on this machine');
+    for (const run of [() => f.agy.check(place), () => f.agy.repair(place), () => f.agy.loginStart({...place, again: false})]) await expect(run()).rejects.toThrow('not on this machine');
   }
   expect(f.calls).toHaveLength(before);
 });
@@ -255,7 +255,7 @@ it('keeps the pasted text out of errors, the journal and the storage', async () 
     call: async (_method, input) => {throw Error(JSON.stringify(input));}});
   await leaky.initialize();
   expect(await leaky.loginSubmit({...place, loginId: LOGIN, pasted: secret})).toEqual({state: 'failed', reason: 'no-answer'});
-  expect(await f.agy.loginStart(place)).toMatchObject({state: 'started'});
+  expect(await f.agy.loginStart({...place, again: false})).toMatchObject({state: 'started'});
   expect(await f.agy.loginSubmit({...place, loginId: LOGIN, pasted: secret})).toEqual({state: 'complete'});
   expect(JSON.stringify([[...f.saved], f.journal])).not.toContain(secret);
   expect(f.journal.map(({refusal}) => refusal)).toEqual(['no-answer', null]);

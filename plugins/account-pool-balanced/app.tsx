@@ -1724,7 +1724,7 @@ function AccountPoolSettings() {
       connect: (input: AgyConnectInput) => rpc.call("agyAccounts.connect", input),
       check: (input: AgyPlace) => rpc.call("agyAccounts.check", input),
       repair: (input: AgyPlace) => rpc.call("agyAccounts.repair", input),
-      start: (input: AgyPlace) => rpc.call("agyAccounts.loginStart", input),
+      start: (input: AgyPlace & { again: boolean }) => rpc.call("agyAccounts.loginStart", input),
       progress: (input: AgyPlace & { loginId: string }) => rpc.call("agyAccounts.loginProgress", input),
       submit: (input: AgyPlace & { loginId: string; pasted: string }) => rpc.call("agyAccounts.loginSubmit", input),
       cancel: (input: AgyPlace & { loginId: string }) => rpc.call("agyAccounts.loginCancel", input),

@@ -2,7 +2,7 @@
  * `state.json`: {exits, accounts: {id: {state, exit, email?}}, check?: {item: code}, refuse?: {action: code}, input?, client?,
  * signedIn?: it asks nothing of an account that is signed in}. */
 export const AGY_COMMAND = `#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, select, sys
 here = os.path.dirname(os.path.abspath(__file__)); store = here + '/state.json'
 def load():
     with open(store) as file: return json.load(file)
@@ -44,16 +44,20 @@ if action == 'remove-empty':
     if account['state'] != 'empty': no('signed-in')
     del accounts[id]; save(state); say(ok=True); sys.exit(0)
 assert action == 'login'
-if state.get('signedIn') and account['state'] == 'signed-in': say(ok=True); sys.exit(0)
+if words[1:] not in ([], ['--again']): no('bad-request')
+if state.get('signedIn') and not words[1:] and account['state'] == 'signed-in': say(ok=True); sys.exit(0)
 kind = state.get('input', 'code')
 back = 'https://sign-in.example.com/callback' if kind == 'code' else 'http://127.0.0.1:41234/callback'
 print('a word of the client itself', flush=True)
 say(event='url', input=kind, url='https://accounts.google.com/o/oauth2/v2/auth?state=state-one&redirect_uri=' + back.replace(':', '%3A').replace('/', '%2F'))
 typed = sys.stdin.readline().strip()
 if not typed: no('cancelled')
+# Google's client takes the end of its input for a cancel, also while it works.
+if select.select([0], [], [], 0.3)[0]: no('cancelled')
 code = typed.split('code=')[-1]
 with open(here + '/typed', 'w') as file: file.write(typed)
 if code == 'wrong-code': no('code-rejected')
+if code == 'many-plans': no('plan-choice')
 if code == 'lost-exit': no('exit-unavailable')
 if code == 'new-word': no('something-new')
 # The code names who signs in: 'code-for-anna' is anna@example.com.

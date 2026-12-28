@@ -115,7 +115,7 @@ it("begins the sign-in that was asked for in the card", async () => {
   expect(f.signIn).toHaveBeenCalledWith("host-two");
   const screen = await f.show(accountId, false, "host-two");
   expect(await machine(screen, "Server").findByLabelText(/^2\./)).toBeTruthy();
-  expect(f.rpc.start).toHaveBeenCalledWith({ accountId, hostId: "host-two" });
+  expect(f.rpc.start).toHaveBeenCalledWith({ accountId, hostId: "host-two", again: false });
   expect(f.rpc.start).toHaveBeenCalledTimes(1);
 });
 
@@ -184,9 +184,48 @@ it("asks for the same email on the second machine and for another one when it is
   await signIn(screen, "boris");
   expect(machine(screen, "Server").getByRole("alert").textContent).toBe("На другой машине этого аккаунта вход под другой почтой. Войдите на обеих под одной.");
   expect(screen.queryByText("Готово, аккаунт работает")).toBeNull();
+  fireEvent.click(machine(screen, "Server").getByRole("button", { name: "Войти снова" }));
+  await signIn(screen, "anna");
+  expect(f.rpc.start).toHaveBeenLastCalledWith({ accountId, hostId: "host-two", again: true });
+  expect(machine(screen, "Server").getByRole("status").textContent).toContain("Теперь здесь вход под anna@example.com, раньше был boris@example.com.");
+  expect(screen.getByText("Готово, аккаунт работает")).toBeTruthy();
+});
+
+it("lets either machine sign in again when their emails differ", async () => {
+  const f = await setup(), accountId = await f.made(), screen = await f.show(accountId);
+  for (const _ of [1, 2]) { press(screen, "Войти"); await signIn(screen, "anna"); }
+  fireEvent.click(machine(screen, "Server").getByRole("button", { name: "Войти снова" }));
+  await signIn(screen, "boris");
+  for (const name of ["Laptop", "Server"]) expect(machine(screen, name).getByRole("button", { name: "Войти снова" })).toBeTruthy();
+  fireEvent.click(machine(screen, "Server").getByRole("button", { name: "Войти снова" }));
+  await signIn(screen, "anna");
+  expect(screen.getByText("Готово, аккаунт работает")).toBeTruthy();
+});
+
+it("signs in again with a new sign-in, and names another email and the open chats", async () => {
+  const f = await setup({ machines: { "host-one": { keepsSignIn: true } } }), accountId = await f.made(["host-one"]);
+  let screen = await f.show(accountId);
+  const chats = "Открытые чаты остаются на прежнем входе. Чтобы перейти на новый, откройте чат заново.";
   press(screen, "Войти");
   await signIn(screen, "anna");
-  expect(screen.getByRole("status").textContent).toBe("Готово, аккаунт работает");
+  // The first sign-in replaces none.
+  expect(screen.queryByText(chats)).toBeNull();
+  press(screen, "Войти снова");
+  await signIn(screen, "anna");
+  expect(screen.getByText(chats)).toBeTruthy();
+  expect(screen.queryByText(/^Теперь здесь вход/)).toBeNull();
+  // The check of an ended sign-in names nobody, and the card is opened anew.
+  f.machines["host-one"]!.accounts[accountId]!.state = "sign-in-needed";
+  await f.agy.check({ accountId, hostId: "host-one" });
+  screen = await f.show(accountId);
+  press(screen, "Войти снова");
+  await signIn(screen, "boris");
+  expect(screen.getByText("Теперь здесь вход под boris@example.com, раньше был anna@example.com.")).toBeTruthy();
+  expect(screen.getByText(chats)).toBeTruthy();
+  expect(f.rpc.start.mock.calls.map(([{ again }]) => again)).toEqual([false, true, true]);
+  press(screen, "Войти снова");
+  await screen.findByLabelText(/^2\./);
+  expect(screen.queryByText(chats)).toBeNull();
 });
 
 it("tells a wrong code from a failure and gives up a sign-in that is left", async () => {
@@ -250,7 +289,7 @@ it("adds the second machine later over the same exit", async () => {
   expect(f.pool[accountId]!.enabled).toEqual(["host-one"]);
 });
 
-const good = { email: "anna@example.com", login: "ok", exit: "ok", models: "ok", hooks: "ok", at: 0 } as const;
+const good = { email: "anna@example.com", login: "ok", exit: "ok", models: "ok", hooks: "ok", at: 0, seen: "anna@example.com" } as const;
 type Machine = AgyAccountView["machines"][number];
 it.each<[string, Partial<Machine>, string | null]>([
   ["everything is fine", {}, null],

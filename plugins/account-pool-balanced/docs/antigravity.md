@@ -50,12 +50,14 @@ that only does not answer is no fault: a laptop may be asleep.
 
 The plugin calls one command, `oxi-agy-account`, at a fixed place: `/usr/local/bin`, otherwise `~/.local/bin` of the user
 that runs BB. It is not part of this plugin. It answers in JSON and speaks version 2 of its contract:
-`describe`, `create <id> --exit <exit id>`, `login <id>`, `check <id>`, `repair <id>` and `remove-empty <id>`.
+`describe`, `create <id> --exit <exit id>`, `login <id> [--again]`, `check <id>`, `repair <id>` and `remove-empty <id>`.
 
 The page can name only an account, one of the exits that the machine itself offers, and what was pasted. It sends no path, port,
 variable or command. The command runs without a terminal, so nothing repeats what was pasted: it goes to the command's input and
-is forgotten, neither stored nor logged nor repeated in an error. A command that finds the account signed in may say so at once, and
-the page goes straight to the check. `bb pool journal` records that a machine was connected, a sign-in and its outcome, and a repair.
+is forgotten, neither stored nor logged nor repeated in an error. Without
+`--again` a command that finds the account signed in may say so at once, and the page goes straight to the check. **Sign in again**
+sends `--again`: the command always begins a new sign-in, and the former one works until it succeeds. The page compares the emails
+and says when it is another one. Chats that are open stay with the former sign-in until they are opened again. `bb pool journal` records that a machine was connected, a sign-in and its outcome, and a repair.
 
 Whatever keeps the client inside its exit is the work of the command on that machine. On a Mac it guards against
 mistakes, not against a program that wants to get around it.

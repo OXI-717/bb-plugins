@@ -13,7 +13,7 @@ export interface AgyConnectionRpc {
   connect: (input: AgyConnectInput) => Promise<AgyConnectResult>;
   check: (place: AgyPlace) => Promise<AgyOutcome>;
   repair: (place: AgyPlace) => Promise<AgyOutcome>;
-  start: (place: AgyPlace) => Promise<HostLoginStart>;
+  start: (input: AgyPlace & { again: boolean }) => Promise<HostLoginStart>;
   progress: (input: AgyPlace & { loginId: string }) => Promise<HostLoginProgress>;
   submit: (input: AgyPlace & { loginId: string; pasted: string }) => Promise<HostLoginAnswer>;
   cancel: (input: AgyPlace & { loginId: string }) => Promise<unknown>;
@@ -46,6 +46,8 @@ export function agyConnectionState(account: AgyAccountView, status: AgyStatus): 
     hosts.some(host => host?.state === "missing" || host?.client === "client-unsigned" || host?.client === "client-missing")) return "attention";
   return hosts.some(host => host === undefined || host.state === "silent") ? "quiet" : "good";
 }
+/** Somebody has signed in here before, so a new sign-in takes the place of that one. */
+const hasSignIn = ({ state, accepted }: Machine) => accepted || state === "signed-in";
 const place = (accountId: string, { hostId }: Machine): AgyPlace => ({ accountId, hostId });
 
 /** What the machine says about the account, point by point. */
@@ -93,6 +95,7 @@ function useActions({ accountId, exitId, rpc, refresh, refused = {} }: Pick<Shar
     if (code !== null) setFailed(others => ({ ...others, [hostId]: code }));
     await refresh();
     setBusy(null);
+    return code === null;
   };
   return { busy, failed, run };
 }
@@ -111,7 +114,7 @@ export function AgyMachines({ account, signIn, ...shared }: Shared & { account: 
         <Refusal code={failed[machine.hostId]} />
         {machine.state !== null && <div className="flex flex-wrap gap-2">
           {step !== null && step !== "check" && failed[machine.hostId] !== INSTALLER && <Button size="sm" disabled={busy !== null} onClick={() => step === "login" ? signIn(machine.hostId) : void run(machine.hostId, step)}>
-            {working !== null && working !== "check" ? t.working[working] : t.actions[step === "login" && machine.accepted ? "loginAgain" : step]}</Button>}
+            {working !== null && working !== "check" ? t.working[working] : t.actions[step === "login" && hasSignIn(machine) ? "loginAgain" : step]}</Button>}
           {machine.state !== "absent" && <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void run(machine.hostId, "check")}>
             {working === "check" ? t.working.check : t.actions.check}</Button>}
         </div>}
@@ -234,14 +237,25 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, refused
   const t = useCopy().agyConnection;
   const { accountId } = account;
   const { busy, failed, run } = useActions({ accountId, exitId: account.exit?.id ?? null, rpc, refresh, refused });
-  const [signing, setSigning] = useState(signIn ?? null);
+  const signInOn = (hostId: string) => {
+    const machine = account.machines.find(item => item.hostId === hostId);
+    return machine ? { hostId, again: hasSignIn(machine), was: machine.check?.seen ?? null } : null;
+  };
+  const [signing, setSigning] = useState(() => signIn ? signInOn(signIn) : null);
+  /** The sign-in that a new one has just replaced. */
+  const [renewed, setRenewed] = useState<{ hostId: string; was: string | null } | null>(null);
+  const begin = (hostId: string) => { setRenewed(null); setSigning(signInOn(hostId)); };
   /** Machines that the account can still get, over the same exit. */
   const more = account.exit === null || account.machines.some(({ state }) => state === "legacy") ? []
     : status.machines.filter(machine => machine.state === "ready" && !account.machines.some(({ hostId }) => hostId === machine.hostId) &&
       status.exits.some(exit => exit.id === account.exit!.id && exit.hostIds.includes(machine.hostId)));
   const current = account.machines.find(machine => agyNextStep(machine) !== null && failed[machine.hostId] !== INSTALLER);
   const finished = account.machines.length > 0 && account.machines.every(machine => machine.accepted && agyNextStep(machine) === null && machine.state !== null);
-  const signedIn = async (hostId: string) => { await run(hostId, "check"); setSigning(null); };
+  const signedIn = async ({ hostId, again, was }: NonNullable<typeof signing>, already: boolean) => {
+    const checked = await run(hostId, "check");
+    if (checked && again && !already) setRenewed({ hostId, was });
+    setSigning(null);
+  };
   return <DialogFrame title={t.accountTitle(nameAccount(accountId))} className="sm:max-w-xl"
     footer={<Button variant={finished ? undefined : "outline"} onClick={close}>{finished || account.machines.length === 0 ? t.done : t.later}</Button>}>
     <div className="space-y-4 text-sm">
@@ -253,15 +267,20 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, refused
           const { hostId } = machine, step = agyNextStep(machine), working = busy?.hostId === hostId ? busy.action : null;
           return <li key={hostId} className="space-y-2 rounded-lg border border-border p-3">
             <h3 className="font-medium [overflow-wrap:anywhere]">{nameOf(status, hostId)}</h3>
-            {signing === hostId ? <SignIn key={hostId} rpc={rpc} place={place(accountId, machine)} name={nameOf(status, hostId)} link={link}
-              signedIn={() => signedIn(hostId)} close={() => setSigning(null)} /> : <>
+            {signing?.hostId === hostId ? <SignIn key={hostId} rpc={rpc} again={signing.again} place={place(accountId, machine)} name={nameOf(status, hostId)} link={link}
+              signedIn={already => signedIn(signing, already)} close={() => setSigning(null)} /> : <>
               <MachineFacts machine={machine} status={status} time={time} />
+              {renewed?.hostId === hostId && machine.check?.login === "ok" && <div role="status" className="space-y-1 text-xs">
+                {renewed.was !== null && machine.check.email !== null && machine.check.email !== renewed.was &&
+                  <p className="text-warning-text [overflow-wrap:anywhere]">{t.otherNow(machine.check.email, renewed.was)}</p>}
+                <p className="text-muted-foreground">{t.openChats}</p>
+              </div>}
               <Refusal code={failed[hostId]} />
               {failed[hostId] === INSTALLER ? <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => void run(hostId, "check")}>{t.actions.check}</Button>
-                : step !== null && machine !== current ? <p className="text-xs text-muted-foreground">{t.waits}</p>
-                : step !== null ? <Button size="sm" disabled={busy !== null || signing !== null} onClick={() => step === "login" ? setSigning(hostId) : void run(hostId, step)}>
-                  {working !== null ? t.working[working] : t.actions[step === "login" && machine.accepted ? "loginAgain" : step]}</Button>
-                : machine.state === "signed-in" && <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => setSigning(hostId)}>{t.actions.loginAgain}</Button>}
+                : step !== null && machine !== current && !hasSignIn(machine) ? <p className="text-xs text-muted-foreground">{t.waits}</p>
+                : step !== null ? <Button size="sm" disabled={busy !== null || signing !== null} onClick={() => step === "login" ? begin(hostId) : void run(hostId, step)}>
+                  {working !== null ? t.working[working] : t.actions[step === "login" && hasSignIn(machine) ? "loginAgain" : step]}</Button>
+                : machine.state === "signed-in" && <Button size="sm" variant="outline" disabled={busy !== null || signing !== null} onClick={() => begin(hostId)}>{t.actions.loginAgain}</Button>}
             </>}
           </li>;
         })}
@@ -273,12 +292,12 @@ function Steps({ account, status, rpc, refresh, time, nameAccount, link, refused
   </DialogFrame>;
 }
 
-function SignIn({ rpc, place, name, link, signedIn, close }: {
-  rpc: AgyConnectionRpc; place: AgyPlace; name: string; link: (url: string) => ReactNode; signedIn: () => Promise<void>; close: () => void;
+function SignIn({ rpc, again: renews, place, name, link, signedIn, close }: {
+  rpc: AgyConnectionRpc; again: boolean; place: AgyPlace; name: string; link: (url: string) => ReactNode; signedIn: (already: boolean) => Promise<void>; close: () => void;
 }) {
   const t = useCopy().agyConnection, common = useCopy().common;
   const { step, failure, refusal, pasted, paste, sending, already, submit, again } = useHostLogin({
-    start: () => rpc.start(place), progress: loginId => rpc.progress({ ...place, loginId }),
+    start: () => rpc.start({ ...place, again: renews }), progress: loginId => rpc.progress({ ...place, loginId }),
     submit: (loginId, text) => rpc.submit({ ...place, loginId, pasted: text }), cancel: loginId => rpc.cancel({ ...place, loginId }),
   }, signedIn);
   const address = step?.takes === "address";

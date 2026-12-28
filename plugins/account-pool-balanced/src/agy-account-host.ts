@@ -79,9 +79,9 @@ export class AgyAccountHost {
     agyCheck: async ({id}: {id: string}) => this.check(id),
     agyRepair: async ({id}: {id: string}) => this.act('repair', id),
     agyRemoveEmpty: async ({id}: {id: string}) => this.act('remove-empty', id),
-    agyLoginStart: async ({id}: {id: string}, context: {experimental_retainWorker(): {dispose(): unknown}}) => {
+    agyLoginStart: async ({id, again}: {id: string; again: boolean}, context: {experimental_retainWorker(): {dispose(): unknown}}) => {
       const command = await this.command();
-      return this.login.start(command === null ? null : {command: [command, 'login', id], env: env(), ...talk}, () => context.experimental_retainWorker());
+      return this.login.start(command === null ? null : {command: [command, 'login', id, ...again ? ['--again'] : []], env: env(), ...talk}, () => context.experimental_retainWorker());
     },
     agyLoginProgress: async ({loginId}: {loginId: string}) => this.login.progress(loginId),
     agyLoginSubmit: async ({loginId, pasted}: {loginId: string; pasted: string}) => this.login.submit(loginId, pasted),

@@ -15,6 +15,7 @@
 - One exit belongs to one account and is the same on all its machines. Both machines must be signed in with the same email, and no other account of the pool may have it.
 - The card shows the four points for each machine with the time of the last check, and at most one button to put things right: **Sign in**, **Sign in again** or **Repair**. Checks run only by button and right after a sign-in or a repair. A machine without the command or without Google's own client is named as a fault, a sleeping one only as silent.
 - Without a free exit the page says which account has each one.
+- **Sign in again** always makes a new sign-in, and the former one works until it succeeds. If the email is another one now, the page says so. Chats that are open stay with the former sign-in until they are opened again.
 - A chat of Antigravity is told its account together with its executor, in `OXI_AGY_NATIVE_ACCOUNT` next to `OXI_AGY_NATIVE_EXECUTOR`. A launcher can choose the profile and the exit before it asks for a place. Older launchers ignore it.
 - An account that was connected before is shown as connected the old way and can be checked. Nothing about it changes.
 - The page needs the command `oxi-agy-account` on the machine. Where it is missing, the page says on which machine. See [connecting an Antigravity account](docs/antigravity.md).

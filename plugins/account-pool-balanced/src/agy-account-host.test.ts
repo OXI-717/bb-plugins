@@ -40,7 +40,7 @@ it('says that the machine has no command', async () => {
   expect(await call('agyDescribe')).toEqual({state: 'missing'});
   expect(await call('agyCreate', {id: ID, exit: 'exit-a'})).toEqual({state: 'refused', code: 'client-missing'});
   expect(await call('agyCheck', {id: ID})).toEqual({state: 'refused', code: 'client-missing'});
-  expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'failed', reason: 'client-missing'});
+  expect(await call('agyLoginStart', {id: ID, again: false})).toEqual({state: 'failed', reason: 'client-missing'});
 });
 
 it('makes a profile, signs in with a code and checks it', async () => {
@@ -52,7 +52,7 @@ it('makes a profile, signs in with a code and checks it', async () => {
     accounts: [{id: ID, state: 'empty', exit: 'exit-a'}]}});
   expect(await call('agyCheck', {id: ID})).toEqual({state: 'checked',
     check: {email: null, login: 'sign-in-needed', exit: 'ok', models: 'sign-in-needed', hooks: 'ok'}});
-  const login = await call('agyLoginStart', {id: ID});
+  const login = await call('agyLoginStart', {id: ID, again: false});
   expect(login).toMatchObject({state: 'started', takes: 'code'});
   expect(new URL(login.authorizeUrl).searchParams.get('prompt')).toBe('select_account consent');
   expect(await call('agyLoginProgress', {loginId: login.loginId})).toEqual({state: 'waiting'});
@@ -75,10 +75,16 @@ it('makes a profile, signs in with a code and checks it', async () => {
 
 it('says at once that the client is signed in already', async () => {
   await put({signedIn: true, accounts: {[ID]: {state: 'signed-in', exit: 'exit-a', email: 'anna@example.com'}}});
-  expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'complete'});
+  expect(await call('agyLoginStart', {id: ID, again: false})).toEqual({state: 'complete'});
+  // A new sign-in is asked for by name, and the former one works until it succeeds.
+  const again = await call('agyLoginStart', {id: ID, again: true});
+  expect(again).toMatchObject({state: 'started'});
+  expect((await calls()).map(([words]) => words)).toEqual([['login', ID], ['login', ID, '--again']]);
+  await call('agyLoginSubmit', {loginId: again.loginId, pasted: 'wrong-code'});
+  expect((await state()).accounts[ID]).toMatchObject({state: 'signed-in', email: 'anna@example.com'});
   // A good end without this answer is none.
   await writeFile(path.join(root, 'command'), '#!/bin/sh\nexit 0\n');
-  expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'failed', reason: 'client-failed'});
+  expect(await call('agyLoginStart', {id: ID, again: false})).toEqual({state: 'failed', reason: 'client-failed'});
 });
 
 it('talks to the command without a terminal, so that nothing repeats the code', async () => {
@@ -89,7 +95,7 @@ it('talks to the command without a terminal, so that nothing repeats the code', 
   await chmod(path.join(root, 'inner'), 0o700);
   await writeFile(command, '#!/bin/bash\n[ -t 0 ] || [ -t 1 ] && touch "${0%/*}/terminal"\nset -o pipefail\n"${0%/*}/inner" "$@" | tee -a "${0%/*}/printed"\n');
   for (const code of ['wrong-code', 'code-for-anna']) {
-    const login = await call('agyLoginStart', {id: ID});
+    const login = await call('agyLoginStart', {id: ID, again: false});
     const answer = await call('agyLoginSubmit', {loginId: login.loginId, pasted: code});
     expect(answer.state).toBe(code === 'wrong-code' ? 'failed' : 'complete');
     expect(await readFile(path.join(root, 'typed'), 'utf8')).toBe(code);
@@ -102,16 +108,16 @@ it('talks to the command without a terminal, so that nothing repeats the code', 
 
 it('signs in a client that takes the address of a page on this machine', async () => {
   await put({input: 'redirect', accounts: {[ID]: {state: 'empty', exit: 'exit-a'}}});
-  const login = await call('agyLoginStart', {id: ID});
+  const login = await call('agyLoginStart', {id: ID, again: false});
   expect(login).toMatchObject({state: 'started', takes: 'address'});
   expect(await call('agyLoginSubmit', {loginId: login.loginId, pasted: 'http://127.0.0.1:41234/callback?state=state-one&code=code-for-anna&scope=x'}))
     .toEqual({state: 'complete'});
   expect(await readFile(path.join(root, 'typed'), 'utf8')).toBe('http://127.0.0.1:41234/callback?state=state-one&code=code-for-anna');
 });
 
-it.each([['wrong-code', 'code-rejected'], ['lost-exit', 'exit-unavailable'], ['new-word', 'client-failed']])('names why the sign-in failed: %s', async (code, reason) => {
+it.each([['wrong-code', 'code-rejected'], ['many-plans', 'plan-choice'], ['lost-exit', 'exit-unavailable'], ['new-word', 'client-failed']])('names why the sign-in failed: %s', async (code, reason) => {
   await put({accounts: {[ID]: {state: 'empty', exit: 'exit-a'}}});
-  const login = await call('agyLoginStart', {id: ID});
+  const login = await call('agyLoginStart', {id: ID, again: false});
   expect(await call('agyLoginSubmit', {loginId: login.loginId, pasted: code})).toEqual({state: 'failed', reason});
   expect((await state()).accounts[ID].state).toBe('empty');
 });
@@ -119,12 +125,12 @@ it.each([['wrong-code', 'code-rejected'], ['lost-exit', 'exit-unavailable'], ['n
 it.each([['exit-unavailable', 'exit-unavailable'], ['busy', 'busy'], ['client-unsigned', 'client-unsigned'], ['legacy', 'client-failed']])(
   'names why the sign-in did not begin: %s', async (code, reason) => {
     await put({refuse: {login: code}});
-    expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'failed', reason});
+    expect(await call('agyLoginStart', {id: ID, again: false})).toEqual({state: 'failed', reason});
   });
 
 it('a cancelled sign-in leaves nothing', async () => {
   await put({accounts: {[ID]: {state: 'empty', exit: 'exit-a'}}});
-  const login = await call('agyLoginStart', {id: ID});
+  const login = await call('agyLoginStart', {id: ID, again: false});
   expect(await call('agyLoginCancel', {loginId: login.loginId})).toEqual({});
   expect(await call('agyLoginProgress', {loginId: login.loginId})).toEqual({state: 'failed', reason: 'cancelled'});
 });
@@ -163,9 +169,9 @@ it('never repeats what the command says besides its answer', async () => {
   await writeFile(path.join(root, 'command'), '#!/bin/sh\necho "Traceback in a private place"\nexit 1\n');
   expect(await call('agyDescribe')).toEqual({state: 'refused', code: 'failed'});
   expect(await call('agyRepair', {id: ID})).toEqual({state: 'refused', code: 'failed'});
-  expect(await call('agyLoginStart', {id: ID})).toEqual({state: 'failed', reason: 'client-failed'});
+  expect(await call('agyLoginStart', {id: ID, again: false})).toEqual({state: 'failed', reason: 'client-failed'});
 });
 
 it.each(['../../etc', 'a', 'A-B-C', 'x y z', '--exit'])('takes no other name than one that Pooler makes: %s', id => {
-  for (const method of ['agyCheck', 'agyRepair', 'agyLoginStart'] as const) expect(agyAccountHostMethods[method].input.safeParse({id}).success).toBe(false);
+  for (const method of ['agyCheck', 'agyRepair', 'agyLoginStart'] as const) expect(agyAccountHostMethods[method].input.safeParse({id, ...method === 'agyLoginStart' ? {again: false} : {}}).success).toBe(false);
 });
