@@ -18,7 +18,7 @@ PORTABLE = {'balancer', 'account-policy', 'project-policy', 'purpose-affinity',
 OP_POOL_MODULES = {'native-sessions', 'native-probe-wire', 'native-management-wire', 'native-accounts', 'native-quota-wire',
                    'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors',
                    'native-admission', 'native-settings', 'balancer', 'account-policy', 'weekly-budget', 'progressive-cap',
-                   'native-guard', 'guard-network', 'linked-signal'}
+                   'native-guard', 'guard-network', 'linked-signal', 'native-model-groups'}
 
 
 POOL = 'plugins/account-pool-balanced/'
@@ -42,7 +42,7 @@ POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'narrow-header.ts
            'src/account-policy.ts', 'src/balancer.ts',
            'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts',
            'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
-           'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts',
+           'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts', 'src/native-model-groups.ts',
            'src/native-management-wire.ts', 'src/native-chats-wire.ts', 'src/native-probe-wire.ts',
            'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
            'src/agy-wire.ts', 'src/progressive-cap.ts',

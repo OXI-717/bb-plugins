@@ -10,6 +10,20 @@
 - The section shows until when the sign-in lasts: Google asks for a new one every seven days.
 - **Allowed projects** are switched on one by one. Next to the switches stands the warning that Google may read prompts and code and train models on them. Nothing is allowed by default and an existing list is kept. The page tells the next step: switch on a project, then choose **OXI · Google AI Ultra** in a new chat.
 - The sign-in runs in the client on its machine and the tokens stay there. Pooler neither stores nor logs the pasted address. `bb pool journal` records sign-ins, sign-outs and changes of the list. See [Google AI Ultra](docs/google-ultra.md).
+
+## 0.4.183
+
+**The quotas of Gemini and of Claude with GPT on an Antigravity account count apart.** Google gives every account both, each with five hours and a week of its own. Pooler judged a chat by the two together. With Gemini used up and Claude used once the account counted as open, so a Gemini chat started, failed and did not move on. With Claude not used at all the account counted as used up, and a Claude chat was not let in. A cap reached by one group stopped the chats of the other.
+
+- A chat is judged by the group of its model: `claude-*` and `gpt-*` are one group, `gemini*` the other. This holds for the start, the queue, the account of a new chat, the moves that Pooler makes itself and the time when the account opens. The model is read again for every turn.
+- Caps, personal limits and the weekly rule are still one value per account. Each group is held to it on its own.
+- A group that a fresh reading leaves out has not been used yet and is free. The page says **окно не начато** (**window not started**).
+- The row of the account, its card, the window of a chat, `bb pool status` and `bb pool account list` show both groups. The window of a chat begins with the group of its model. An account with one group used up reads **В работе, кроме Gemini** (**Active, except Gemini**).
+- A chat that waits for quota says which one and until when. If the other group has quota, it says that a model of that group can be chosen. Pooler never changes the model.
+- `modelGroups` in `native.accounts` and in the JSON of both commands gives each group already judged: free, used up or closed by a limit of the owner, with the share used, the reset and the limit in force. The read-only snapshot of `bb pool status` has the same field, with the access and the role of the account in the project taken into account; its schema stays at version 1.
+- `bb pool readiness` no longer answers `no-enabled-account` for Antigravity while its accounts work. It is ready while one group takes new chats, and `groups` lists both. See [provider readiness](docs/provider-readiness.md).
+- If the model of a chat cannot be told, both groups count as before, and the plugin log says so once per chat. A client without a BB chat can name its model in the header `x-bb-native-model` of each request. See [two groups of models](docs/native-agy.md#two-groups-of-models).
+
 ## 0.4.182
 
 **Account Pooler no longer slows the BB server a little more with every request.** Every request and every network check left records on signals that live as long as the plugin, and they stayed until the next update or restart. All of BB waits while Node 22 goes through them at a full garbage collection. In a test on Node 22.22.1 a million such records took 180 MB and made each full collection half a second longer. After a burst of 16,000 network checks BB also stood still for 5.6 seconds once, which it logs as `unattributed`; now it is 0.02.

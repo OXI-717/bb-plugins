@@ -340,7 +340,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   async function holdForAccount(context:DispatchContext):Promise<{action:'wait';reason:string;sendAt:number}|null>{
     const hostId=context.host?.id,threadId=context.thread.id;
     if(!homes||context.requestedExecution.providerId!==HOME_PROVIDER||!hostId)return null;
-    const scope={threadId,projectId:context.project.id,hostId},found=await inTime(homes.place(scope).then(place=>({place})));
+    const scope={threadId,projectId:context.project.id,hostId,model:context.requestedExecution.model},found=await inTime(homes.place(scope).then(place=>({place})));
     const failed=context.thread.status==='error',place=found?.place,next=place?.autoMove;
     // Its refused turn has waited for the same account and goes first.
     const behind=failed&&found!==null&&!next&&!place?.closed&&waitingTurns.has(threadId);

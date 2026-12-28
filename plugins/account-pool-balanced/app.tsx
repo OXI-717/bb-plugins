@@ -307,9 +307,10 @@ function useResetClock(timestamp: number | null) {
   return now;
 }
 
-function ResetTime({ timestamp, now }: { timestamp: number | null; now: number }) {
+function ResetTime({ timestamp, now, notStarted }: { timestamp: number | null; now: number; notStarted?: boolean }) {
+  const time = texts().time;
   return timestamp === null
-    ? <span>{texts().time.resetUnknown}</span>
+    ? <span>{notStarted ? time.notStarted : time.resetUnknown}</span>
     : <time dateTime={new Date(timestamp).toISOString()}>{resetLabel(timestamp, now)}</time>;
 }
 
@@ -356,6 +357,8 @@ function statusPresentation(
 ): {
   label: string;
   dot: string;
+  /** Where one line has to do. */
+  badge?: string;
 } {
   const t = texts().status;
   if(account.draft||account.awaitsSignIn)return {label:t.awaitsSignIn,dot:"bg-muted-foreground"};
@@ -390,6 +393,12 @@ function statusPresentation(
     return { label: account.error?.includes("[OAUTH_REAUTH_REQUIRED]") ? t.reauthorize : t.error, dot: "bg-destructive" };
   if (account.status === "disabled")
     return { label: t.disabled, dot: "bg-muted-foreground" };
+  // One group of models can be spent while the other goes on.
+  const closed = account.quotaGroups?.filter(group => group.closed) ?? [];
+  if (closed.length && closed.length < account.quotaGroups!.length) {
+    const badge = t.workingExcept(closed.map(({ name }) => name).join(", "));
+    return { label: closed[0]!.opensAt === null ? badge : `${badge} · ${resetLabel(closed[0]!.opensAt)}`, badge, dot: "bg-warning" };
+  }
   return { label: t.working, dot: "bg-success" };
 }
 function tier(account: AccountSummary): string {
@@ -440,6 +449,8 @@ type QuotaSlot = {
   weekly?: boolean;
   /** An old reading: shown, but never as the current state. */
   stale?: boolean;
+  /** Nobody has used this group of models yet: all of it is free. */
+  notStarted?: boolean;
   requests?: { remaining: number; limit: number };
 };
 
@@ -493,6 +504,10 @@ function quotaSlots(account: PoolAccount, threshold: PoolThresholdConfig): Quota
   const limits = dashboardThresholds(account, threshold);
   const weeklyLimit = weeklyCeiling(account, limits);
   const q = texts().quota;
+  if (account.quotaGroups) return account.quotaGroups.flatMap(group => group.scales.map(({ window, utilization, resetAt, limit }) => ({
+    key: `${group.key}:${window}`, label: `${group.name} · ${window === "fiveHour" ? q.hoursShort(5) : q.daysShort(7)}`,
+    utilization, status: null, limit, resetAt, notStarted: resetAt === null, weekly: window === "weekly", stale: account.quotaStale?.[window],
+  })));
   const generic = account.limitWindows.map(window => {
     const weekly = window.windowMinutes === 10080;
     return {
@@ -584,7 +599,7 @@ function QuotaValue({
         {blocked && !exhausted && <span className="ml-1">{q.ceilingReached}</span>}
       </div>
       {remaining !== null && <div className={cn("text-xs", slot.stale ? "text-muted-foreground" : "text-foreground")}>{q.left(remaining)}</div>}
-      <div className="text-2xs text-muted-foreground"><ResetTime timestamp={slot.resetAt} now={now} /></div>
+      <div className="text-2xs text-muted-foreground"><ResetTime timestamp={slot.resetAt} now={now} notStarted={slot.notStarted} /></div>
     </div>
   );
 }
@@ -684,6 +699,7 @@ function AccountRow({
   const status = statusPresentation(account, threshold);
   const slots = usesScopedQuota(account) ? scopedQuotaSlots(account, threshold) : quotaSlots(account, threshold);
   const collection = quotaCollectionState(account, slots);
+  const scales = slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={refreshing} />);
   const proof = account.providerBudgetEvidence;
   const cooldown = slots.length > 0 && proof?.provider === "neuraldeep" && account.provider === "neuraldeep"
     ? proof.chatRequests?.cooldownSeconds ?? 0 : 0;
@@ -758,7 +774,7 @@ function AccountRow({
           </>
         }
         metrics={expanded ? null : collection !== null ? <QuotaEmpty state={collection} failure={account.quotaFailure} />
-          : slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={refreshing} />)}
+          : account.quotaGroups ? <div className="grid w-full grid-cols-2 gap-1 sm:w-auto">{scales}</div> : scales}
         actions={
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -923,8 +939,11 @@ function QuotaDetail({
   threshold,
   skipAt,
   stale = false,
+  notStarted,
 }: {
   label: string;
+  /** The window of a group of models that nobody has used yet. */
+  notStarted?: boolean;
   quota: FamilyQuota | null;
   threshold: number;
   skipAt?: number;
@@ -958,7 +977,7 @@ function QuotaDetail({
         <div className="text-xs text-muted-foreground">
           {percent(utilization)}
           {utilization !== null ? q.leftAfter(remainingQuota(utilization)!) : ""}
-          {" · "}<ResetTime timestamp={resetAt} now={now} />
+          {" · "}<ResetTime timestamp={resetAt} now={now} notStarted={notStarted} />
           {/* A ceiling of 100 % is no ceiling. */}
           {limit < 1 && q.ceiling(percent(limit))}
           {utilization !== null && limit > 0 && limit < 1 ? q.ofCeiling(percent(utilization / limit)) : ""}
@@ -2794,10 +2813,10 @@ function AccountQuotas({ account, threshold }: { account: PoolAccount; threshold
           <div className="flex flex-wrap gap-2">
             {slots.map(slot => <QuotaValue key={slot.key} slot={slot} refreshing={false} />)}
           </div>
-        ) : account.quotaGroups ? <>{account.quotaGroups.map(row => (
-          <QuotaDetail key={JSON.stringify([row.group, row.window])} label={`${row.window === "fiveHour" ? time.hours(5) : time.days(7)} · ${row.group}`}
-            quota={shared(row.utilization, row.resetAt, null)} threshold={row.limit} stale={account.quotaStale?.[row.window]} />
-        ))}</> : <>
+        ) : account.quotaGroups ? <>{account.quotaGroups.flatMap(group => group.scales.map(({ window, utilization, resetAt, limit }) => (
+          <QuotaDetail key={`${group.key}:${window}`} label={`${group.name} · ${(window === "fiveHour" ? time.hours(5) : time.days(7)).replace(" ", "\u00a0")}`}
+            quota={shared(utilization, resetAt, null)} threshold={limit} stale={account.quotaStale?.[window]} notStarted={resetAt === null} />
+        )))}</> : <>
           {account.limitWindows.map(window => (
             <QuotaDetail
               key={window.slot}
@@ -2898,6 +2917,7 @@ function AccountCard({
   // A check that fails for the stored reason would only repeat it.
   const refreshText = refreshError === null ? null : knownAccountError(refreshError) ?? refreshError;
   const checked = quotaCheck && !refreshing ? quotaCheckText(account, quotaCheck, { shownAbove: storedError }) : null;
+  const status = statusPresentation(account, threshold);
   return (
     <section id={`pool-account-${account.id}`} aria-label={accountFullName(account)} className="pool-settings pool-account-card mb-3 space-y-3">
       {storedError && <p role="alert" className="text-sm text-destructive-text">{storedError}</p>}
@@ -2905,7 +2925,7 @@ function AccountCard({
       {refreshText !== null && refreshText !== storedError ? <p role="alert" className="text-sm text-destructive-text">{refreshText}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <SettingsBadge>{tier(account)}</SettingsBadge>
-        <SettingsBadge>{statusPresentation(account, threshold).label}</SettingsBadge>
+        <SettingsBadge>{status.badge ?? status.label}</SettingsBadge>
         <SettingsBadge>{role}</SettingsBadge>
         {current && <SettingsBadge>{a.current}</SettingsBadge>}
         {lent && <SettingsBadge>{a.allProjectsForNow}</SettingsBadge>}

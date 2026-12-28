@@ -76,6 +76,19 @@ export function googleSessions(...minutes: number[]): Partial<Google> {
     executorId: "preview", kind: "task", phase: "active", ageMs: age * 60_000, hostId: "host_example1",
   })) };
 }
+/** The same readings as Google really gives them: these numbers are for Gemini, and Claude with GPT has a quota of its own.
+ * Null: nobody has used that group yet. */
+export function googleGroups(quota: ReturnType<typeof googleQuota>, claude: { fiveHour: number; weekly: number; limits?: [number, number] } | null, gemini: "open" | "exhausted" | "reserve-only" = "open"): Partial<Google> {
+  const scale = (window: "fiveHour" | "weekly", index: 0 | 1) => {
+    const own = quota.quotaWindows[window], limit = claude?.limits?.[index] ?? own.limit;
+    return { ...own, group: "Gemini Models", groups: [
+      { group: "Gemini Models", utilization: own.utilization, resetAt: own.resetAt, limit: own.limit, closed: gemini !== "open" && (own.utilization >= (own.limit ?? 1)) },
+      { group: "Claude and GPT models", utilization: claude?.[window] ?? 0, resetAt: claude ? own.resetAt + hour : null, limit, closed: false },
+    ] };
+  };
+  return { ...quota, quotaWindows: { fiveHour: scale("fiveHour", 0), weekly: scale("weekly", 1) }, admission: { state: "open", opensAt: null, groups: [
+    { group: "gemini", state: gemini, opensAt: gemini === "open" ? null : now + hour }, { group: "claude", state: "open", opensAt: null }] } };
+}
 /** One account in every state the server can report for new sessions. */
 export const googleStates: Record<NativeAdmissionState, Partial<Google>> = {
   "open": {},
@@ -106,7 +119,7 @@ function nativeAccounts(name: string): Google[] {
     case "closed-chats": return [googleAccount(googleSessions(5, 40, 180))];
     case "admissions": return (Object.keys(googleStates) as NativeAdmissionState[]).map(state);
     case "providers": case "first-fail": case "google-card": case "english": return [
-      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }) }),
+      googleAccount({ ...googleSessions(5, 180), cap: { early: 0.8, late: 0.95 }, ...googleGroups(googleQuota(0.21, 0.63, { limits: [0.92, 0.93] }), null) }),
       googleAccount({ ...googleStates["reserve-only"], accountId: "second", label: "second@example.com", role: "reserve", priority: 1 }),
     ];
     default: return [];

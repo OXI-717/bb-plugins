@@ -202,11 +202,22 @@ function formatFamilyQuota(quota: FamilyQuota | null): string {
   ].join(" ");
 }
 
+function formatModelGroup(group: NonNullable<NativeAccountSummary["modelGroups"]>[number] | undefined): string {
+  if (!group) return "-";
+  const closed = group.state === undefined || group.state === "open" || group.state === "quota-unknown" ? []
+    : [`${group.state}${group.opensAt == null ? "" : ` until ${formatReset(group.opensAt)}`}`];
+  return [...([["5h", group.fiveHour], ["7d", group.weekly]] as const).flatMap(([label, scale]) => scale === null ? []
+    : [`${label}=${formatUtilization(scale.utilization)} ${scale.resetAt === null ? "not started" : formatReset(scale.resetAt)}`]), ...closed].join("; ");
+}
+
 function formatAccounts(accounts: readonly (AccountSummary | NativeAccountSummary)[]): string {
   if (accounts.length === 0) return "No accounts configured.";
   const families = modelFamilySchema.options.filter((family) =>
     accounts.some((account) => account.familyWeekly[family] !== null),
   );
+  // Accounts of the official Google client: two groups of models, each with windows of its own.
+  const groupsOf = (account: AccountSummary | NativeAccountSummary) => "modelGroups" in account ? account.modelGroups ?? [] : [];
+  const groups = [...new Set(accounts.flatMap(account => groupsOf(account).map(({ name }) => name)))];
   return [
     [
       "ID",
@@ -224,6 +235,7 @@ function formatAccounts(accounts: readonly (AccountSummary | NativeAccountSummar
       "7d reset",
       "Windows",
       ...families.map(familyLabel),
+      ...groups,
       "Status",
     ].join("\t"),
     ...accounts.map((account) =>
@@ -245,6 +257,7 @@ function formatAccounts(accounts: readonly (AccountSummary | NativeAccountSummar
         ...families.map((family) =>
           formatFamilyQuota(account.familyWeekly[family]),
         ),
+        ...groups.map(name => formatModelGroup(groupsOf(account).find(group => group.name === name))),
         account.status,
       ].join("\t"),
     ),
