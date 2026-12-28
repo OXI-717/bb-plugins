@@ -1,5 +1,5 @@
 import { PLUGIN_CLI_OUTPUT_MAX_BYTES, type BbPluginApi } from "@get-bb/plugin-sdk";
-import { catalogMigration, migrateCatalogRunsIndex, registerCatalog } from "./src/catalog";
+import { catalogMigration, catalogTaskIdIndex, migrateCatalogRunsIndex, registerCatalog } from "./src/catalog";
 import { auditMigration } from "./src/audit";
 
 export default function plugin(bb: BbPluginApi) {
@@ -19,6 +19,10 @@ export default function plugin(bb: BbPluginApi) {
     if (!db.prepare("SELECT version FROM catalog_migrations WHERE version = 3").get()) {
       reclaimSpace = migrateCatalogRunsIndex(db);
       db.prepare("INSERT INTO catalog_migrations(version) VALUES (3)").run();
+    }
+    if (!db.prepare("SELECT version FROM catalog_migrations WHERE version = 4").get()) {
+      db.exec(catalogTaskIdIndex);
+      db.prepare("INSERT INTO catalog_migrations(version) VALUES (4)").run();
     }
   })();
   if (reclaimSpace) {

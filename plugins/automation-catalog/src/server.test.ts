@@ -34,7 +34,7 @@ describe("plugin lifecycle", () => {
       await host.harness.behavior.callRpc("catalog_audit_append", { key, idempotencyKey: "reload", outcome: "partial", decision: "keep", summary: "Checked inputs", checks: "Static inspection only" });
       host = await host.harness.lifecycle.reload(plugin);
       const db = host.bb.storage.database();
-      expect(db.prepare("SELECT count(*) AS count FROM catalog_migrations").get()).toEqual({ count: 3 });
+      expect(db.prepare("SELECT count(*) AS count FROM catalog_migrations").get()).toEqual({ count: 4 });
       expect(db.prepare("SELECT value FROM reload_sentinel").get()).toEqual({ value: "retained" });
       expect(await host.harness.behavior.callRpc("catalog_compose_context", {})).toMatchObject({ parentThreadId: "parent" });
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name='automations'").get()).toBeUndefined();
@@ -78,7 +78,7 @@ describe("plugin lifecycle", () => {
       }
       db.exec("COMMIT");
       plugin(host.bb);
-      expect(db.prepare("SELECT count(*) AS count FROM catalog_migrations").get()).toEqual({ count: 3 });
+      expect(db.prepare("SELECT count(*) AS count FROM catalog_migrations").get()).toEqual({ count: 4 });
       const list = await host.harness.behavior.callRpc("catalog_list", undefined) as { tasks: Array<{ key: string; lastRun: { id: string } | null }> };
       expect(list.tasks[0]?.lastRun?.id).toBe("exec-old");
       const detail = await host.harness.behavior.callRpc("catalog_detail", { key: task.key, offset: 0, limit: 25 }) as { total: number; runs: Array<{ id: string }> };

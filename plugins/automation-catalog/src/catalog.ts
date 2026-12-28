@@ -35,6 +35,9 @@ CREATE TABLE automation_catalog_runs (task_key TEXT NOT NULL REFERENCES automati
 CREATE INDEX automation_catalog_runs_sort ON automation_catalog_runs(task_key, sort_at DESC, id DESC);
 CREATE INDEX automation_catalog_runs_evidence_sort ON automation_catalog_runs(task_key, evidence, sort_at DESC, id DESC);
 `;
+/** Lets a source find its task by the scheduler ID without reading every stored task. */
+export const catalogTaskIdIndex =
+  "CREATE INDEX IF NOT EXISTS automation_catalog_tasks_source_id ON automation_catalog_tasks(source_id, json_extract(data, '$.id'), missing)";
 const LAST_RUN_SUBQUERY = `CASE
   WHEN json_extract(automation_catalog_tasks.data, '$.executionId') IS NOT NULL THEN (
     SELECT data FROM automation_catalog_runs
@@ -51,47 +54,31 @@ const LAST_RUN_SUBQUERY = `CASE
     LIMIT 1
   )
 END`;
-export function pruneTaskRuns(
-  db: Db,
-  taskKeyValue: string,
-  executionId: string | null,
-  maxRunsPerTask = MAX_RUNS_PER_TASK,
-): number {
-  const overflow = db
-    .prepare(
-      "SELECT 1 FROM automation_catalog_runs WHERE task_key = ? ORDER BY sort_at DESC, id DESC LIMIT 1 OFFSET ?",
-    )
-    .get(taskKeyValue, maxRunsPerTask);
-  if (!overflow) return 0;
-  const latestExecution = db
-    .prepare(
-      "SELECT id FROM automation_catalog_runs WHERE task_key = ? AND evidence = 'execution' ORDER BY sort_at DESC, id DESC LIMIT 1",
-    )
-    .get(taskKeyValue) as { id: string } | undefined;
-  const latestExecutionId = latestExecution?.id ?? null;
-  const result = db
-    .prepare(
-      `DELETE FROM automation_catalog_runs
-       WHERE task_key = ?
-         AND id NOT IN (
-           SELECT id FROM automation_catalog_runs
-           WHERE task_key = ?
-           ORDER BY sort_at DESC, id DESC
-           LIMIT ?
-         )
-         AND (? IS NULL OR id <> ?)
-         AND (? IS NULL OR id <> ?)`,
-    )
-    .run(
-      taskKeyValue,
-      taskKeyValue,
-      maxRunsPerTask,
-      executionId,
-      executionId,
-      latestExecutionId,
-      latestExecutionId,
-    );
-  return result.changes;
+/** Prepares the retention queries once; the result prunes one task per call. */
+function createRunPruner(db: Db, maxRunsPerTask: number) {
+  const overflow = db.prepare(
+    "SELECT 1 FROM automation_catalog_runs WHERE task_key = ? ORDER BY sort_at DESC, id DESC LIMIT 1 OFFSET ?",
+  );
+  const latestExecution = db.prepare(
+    "SELECT id FROM automation_catalog_runs WHERE task_key = ? AND evidence = 'execution' ORDER BY sort_at DESC, id DESC LIMIT 1",
+  );
+  const remove = db.prepare(
+    `DELETE FROM automation_catalog_runs
+     WHERE task_key = ?
+       AND id NOT IN (
+         SELECT id FROM automation_catalog_runs
+         WHERE task_key = ?
+         ORDER BY sort_at DESC, id DESC
+         LIMIT ?
+       )
+       AND (? IS NULL OR id <> ?)
+       AND (? IS NULL OR id <> ?)`,
+  );
+  return (key: string, executionId: string | null): number => {
+    if (!overflow.get(key, maxRunsPerTask)) return 0;
+    const latest = (latestExecution.get(key) as { id: string } | undefined)?.id ?? null;
+    return remove.run(key, key, maxRunsPerTask, executionId, executionId, latest, latest).changes;
+  };
 }
 export function migrateCatalogRunsIndex(
   db: Db,
@@ -134,6 +121,7 @@ export function migrateCatalogRunsIndex(
       "SELECT task_key FROM automation_catalog_runs GROUP BY task_key HAVING count(*) > ?",
     )
     .all(maxRunsPerTask) as Array<{ task_key: string }>;
+  const prune = createRunPruner(db, maxRunsPerTask);
   let pruned = false;
   for (const { task_key } of overflowing) {
     const row = db
@@ -141,13 +129,16 @@ export function migrateCatalogRunsIndex(
         "SELECT json_extract(data, '$.executionId') AS execution_id FROM automation_catalog_tasks WHERE key = ?",
       )
       .get(task_key) as { execution_id: string | null } | undefined;
-    if (pruneTaskRuns(db, task_key, row?.execution_id ?? null, maxRunsPerTask) > 0) {
+    if (prune(task_key, row?.execution_id ?? null) > 0) {
       pruned = true;
     }
   }
   return altered || pruned;
 }
 const stored = z.object({ data: z.string() });
+const storedMissing = z.object({ missing: z.number() });
+const storedLastRun = z.object({ last_run: z.string().nullable() });
+const FINISHED = new Set(["succeeded", "failed", "cancelled", "skipped"]);
 const execFileAsync = promisify(execFile);
 function envNodeEntrypoint(path: string) {
   try {
@@ -198,11 +189,9 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
   function decodeTaskRow(row: unknown) {
     return {
       ...decode(row, catalogEntrySchema),
-      missing: z.object({ missing: z.number() }).parse(row).missing === 1,
+      missing: storedMissing.parse(row).missing === 1,
       lastRun: (() => {
-        const raw = z
-          .object({ last_run: z.string().nullable() })
-          .parse(row).last_run;
+        const raw = storedLastRun.parse(row).last_run;
         return raw === null
           ? null
           : catalogRunSchema.parse(JSON.parse(raw));
@@ -226,7 +215,7 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
     if (!row) throw new Error("External automation not found");
     return {
       ...decode(row, catalogEntrySchema),
-      missing: z.object({ missing: z.number() }).parse(row).missing === 1,
+      missing: storedMissing.parse(row).missing === 1,
     };
   }
   return {
@@ -293,13 +282,15 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
       if (Buffer.byteLength(JSON.stringify(snapshot), "utf8") > 4_000_000)
         throw new Error("Snapshot exceeds 4 MB");
       return db.transaction(() => {
+        // A snapshot holds thousands of runs: prepare each query once.
+        const taskById = db.prepare("SELECT key FROM automation_catalog_tasks WHERE source_id = ? AND json_extract(data, '$.id') = ? ORDER BY missing ASC LIMIT 1");
         const resolved = new Map<string, string>();
         const identityKey = (host: string, id: string) => {
           const identity = snapshot.source.bbServerUrl ? id : JSON.stringify([host, id]);
           const cached = resolved.get(identity);
           if (cached) return cached;
           if (snapshot.source.bbServerUrl) {
-            const existing = db.prepare("SELECT key FROM automation_catalog_tasks WHERE source_id = ? AND json_extract(data, '$.id') = ? ORDER BY missing ASC LIMIT 1").get(snapshot.source.id, id) as { key: string } | undefined;
+            const existing = taskById.get(snapshot.source.id, id) as { key: string } | undefined;
             if (existing) {
               resolved.set(identity, existing.key);
               return existing.key;
@@ -347,14 +338,21 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
         ).run(status.id, status.checkedAt, JSON.stringify(status));
         if (snapshot.error !== null) return { ok: true as const };
         db.prepare(
-          "UPDATE automation_catalog_tasks SET missing = 1 WHERE source_id = ?",
+          "UPDATE automation_catalog_tasks SET missing = 1 WHERE source_id = ? AND missing = 0",
         ).run(status.id);
+        const storedTask = db.prepare("SELECT data FROM automation_catalog_tasks WHERE key = ?");
+        const writeTask = db.prepare(
+          "INSERT INTO automation_catalog_tasks VALUES (?, ?, 0, ?) ON CONFLICT(key) DO UPDATE SET missing=0, data=excluded.data",
+        );
         const executionIdByKey = new Map<string, string | null>();
+        const executionChanged = new Set<string>();
         for (const task of snapshot.tasks) {
           const key = identityKey(task.host, task.id);
           executionIdByKey.set(key, task.executionId ?? null);
-          const previousTask = db.prepare("SELECT data FROM automation_catalog_tasks WHERE key = ?").get(key);
-          const review = previousTask ? decode(previousTask, catalogEntrySchema).review : null;
+          const previousRow = storedTask.get(key);
+          const previousTask = previousRow ? decode(previousRow, catalogEntrySchema) : null;
+          const review = previousTask ? previousTask.review : null;
+          if ((previousTask?.executionId ?? null) !== (task.executionId ?? null)) executionChanged.add(key);
           const value = {
             ...task,
             review,
@@ -363,36 +361,34 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
             observedAt: snapshot.observedAt,
             missing: false,
           };
-          db.prepare(
-            "INSERT INTO automation_catalog_tasks VALUES (?, ?, 0, ?) ON CONFLICT(key) DO UPDATE SET missing=0, data=excluded.data",
-          ).run(key, status.id, JSON.stringify(value));
+          writeTask.run(key, status.id, JSON.stringify(value));
         }
-        const touchedRunTasks = new Set<string>();
+        const storedRun = db.prepare(
+          "SELECT data FROM automation_catalog_runs WHERE task_key = ? AND id = ?",
+        );
+        const writeRun = db.prepare(
+          "INSERT INTO automation_catalog_runs (task_key, id, started_at, evidence, sort_at, data) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(task_key,id) DO UPDATE SET started_at=excluded.started_at, evidence=excluded.evidence, sort_at=excluded.sort_at, data=excluded.data",
+        );
+        const pruneTasks = new Set<string>();
         for (const run of snapshot.runs) {
           const key = identityKey(run.host, run.taskId);
-          const previousRun = db
-            .prepare(
-              "SELECT data FROM automation_catalog_runs WHERE task_key = ? AND id = ?",
-            )
-            .get(key, run.id);
-          if (previousRun) {
-            const oldRun = decode(previousRun, catalogRunSchema);
-            if (
-              ["succeeded", "failed", "cancelled", "skipped"].includes(
-                oldRun.status,
-              ) &&
-              ["queued", "running"].includes(run.status)
-            )
-              continue;
+          const data = JSON.stringify(run);
+          const previousRun = storedRun.get(key, run.id) as { data: string } | undefined;
+          // The other columns derive from the data, so an equal text is an equal row.
+          // Unwritten runs leave retention as it was, unless the protected execution changed.
+          if (previousRun?.data === data) {
+            if (executionChanged.has(key)) pruneTasks.add(key);
+            continue;
           }
+          if (previousRun && ["queued", "running"].includes(run.status) &&
+            FINISHED.has((JSON.parse(previousRun.data) as { status: string }).status)) continue;
           const sortAt = run.startedAt ?? run.finishedAt ?? run.observedAt ?? 0;
-          db.prepare(
-            "INSERT INTO automation_catalog_runs (task_key, id, started_at, evidence, sort_at, data) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(task_key,id) DO UPDATE SET started_at=excluded.started_at, evidence=excluded.evidence, sort_at=excluded.sort_at, data=excluded.data",
-          ).run(key, run.id, run.startedAt, run.evidence, sortAt, JSON.stringify(run));
-          touchedRunTasks.add(key);
+          writeRun.run(key, run.id, run.startedAt, run.evidence, sortAt, data);
+          pruneTasks.add(key);
         }
-        for (const key of touchedRunTasks) {
-          pruneTaskRuns(db, key, executionIdByKey.get(key) ?? null, maxRunsPerTask);
+        if (pruneTasks.size) {
+          const prune = createRunPruner(db, maxRunsPerTask);
+          for (const key of pruneTasks) prune(key, executionIdByKey.get(key) ?? null);
         }
         // Once the observed incident changes, an old review must never revive.
         const reviewedRows = db
@@ -424,16 +420,24 @@ export function createCatalog(db: Db, options?: { maxRunsPerTask?: number }) {
       const selections = new Map(
         sources.map((item) => [item.id, taskSelection(item.taskIds)]),
       );
-      const rows = db
-        .prepare(
-          `SELECT source_id, json_extract(data, '$.id') AS task_id, data, missing, ${LAST_RUN_SUBQUERY} AS last_run
-           FROM automation_catalog_tasks
-           ORDER BY key`,
-        )
-        .all() as Array<{ source_id: string; task_id: string }>;
-      const tasks = rows
-        .filter((row) => selections.get(row.source_id)?.(row.task_id) ?? false)
-        .map(decodeTaskRow);
+      const keys = (
+        db
+          .prepare("SELECT key, source_id, json_extract(data, '$.id') AS task_id FROM automation_catalog_tasks ORDER BY key")
+          .all() as Array<{ key: string; source_id: string; task_id: string }>
+      ).filter((row) => selections.get(row.source_id)?.(row.task_id) ?? false);
+      // Look for the last run of the shown tasks only.
+      const shown = db.prepare(
+        `SELECT data, missing, ${LAST_RUN_SUBQUERY} AS last_run FROM automation_catalog_tasks WHERE key = ?`,
+      );
+      const tasks = keys.map(({ key }) => {
+        const row = shown.get(key) as { data: string; missing: number; last_run: string | null };
+        return {
+          ...JSON.parse(row.data),
+          missing: row.missing === 1,
+          lastRun: row.last_run === null ? null : JSON.parse(row.last_run),
+        };
+      });
+      // The schema checks every stored task and run here, once.
       return catalogListSchema.parse({ tasks, sources });
     },
     detail(input: z.input<typeof catalogDetailInputSchema>) {
