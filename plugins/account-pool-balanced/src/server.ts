@@ -372,6 +372,9 @@ export function createAccountPoolPlugin(
       return {finished:settled&&thread.status==='idle',failed:settled&&thread.status==='error',
         held:own&&!settled&&(thread.status==='idle'||thread.status==='error'),since:thread.updatedAt};
     };
+    // What the next turn of a chat runs with: its last request, which BB records before it starts the agent.
+    nativeSessions.readModel=async(threadId,signal)=>(await bb.sdk.threads.defaultExecutionOptions({threadId,signal}))?.model??null;
+    nativeSessions.onModelUnknown=entry=>bb.log.info('Account Pooler could not tell which Antigravity quota this chat spends, both count for it '+JSON.stringify(entry));
     await nativeSessions.initialize();
     // The plugin may have ended between the move of a chat and the stop of its process.
     for(const threadId of nativeSessions.movedChatIds())threadRelease.note(threadId);

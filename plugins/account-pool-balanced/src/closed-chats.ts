@@ -5,7 +5,9 @@ import type { NativeAutoMove } from './native-accounts.js';
 /** What may go on now: the chats of these accounts, or this one chat. */
 export interface Reopened { accountIds?: readonly string[]; threadId?: string }
 
-export interface ChatScope { threadId: string; projectId: string; hostId: string }
+export interface ChatScope { threadId: string; projectId: string; hostId: string;
+  /** The model of the message that waits; without it the one of the last turn counts. */
+  model?: string | null }
 export interface ChatPlace {
   accountId: string;
   /** The account is switched off or closed to the chat. */
@@ -58,11 +60,17 @@ const STAYS = {
   unconfirmed: ['остановка процесса не подтверждена', 'the stop of its process is not confirmed'],
   cooldown: ['чат уже переходил недавно', 'the chat was moved recently'],
 } as const;
+const GROUP = { gemini: ['Gemini', 'Gemini'], claude: ['Claude и GPT', 'Claude and GPT'] } as const;
 /** Why the message waits, for the queue of BB. */
-export function moveReason({ because, at, blocked, until }: NativeAutoMove): string {
-  const [ru, en] = CAUSE[because];
+export function moveReason({ because, at, blocked, until, group, otherFree }: NativeAutoMove): string {
+  const [ru, en] = because === 'quota' && group ? [`Лимит ${GROUP[group][0]} исчерпан`, `The ${GROUP[group][1]} limit is reached`] : CAUSE[because];
   if (!blocked) return at === undefined ? MOVING_REASON : `${ru}, через несколько секунд чат перейдёт на другой / ${en}, the chat moves to another one in a few seconds`;
   const [why, reason] = STAYS[blocked], time = until ? `${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC` : null;
+  // Pooler leaves the model alone. BB takes only 200 characters, so this stands in place of the reason why the chat stays.
+  if (group && otherFree) {
+    const other = group === 'gemini' ? 'Claude' : 'Gemini';
+    return `${ru}${time ? `, ждём до ${time}` : ''}. Можно выбрать модель ${other} / ${en}${time ? `, waits until ${time}` : ''}. A ${other} model can go on`;
+  }
   return `${ru}, ${why}${time ? `; ждёт до ${time}` : ''} / ${en}, ${reason}${time ? `; waits until ${time}` : ''}`;
 }
 /** A held message is looked at again this soon: a slot can become free without notice, a process can end. */

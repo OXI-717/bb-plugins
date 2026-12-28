@@ -38,6 +38,60 @@ const delivered=(f:Fixture,...expected:Array<[string,typeof EXECUTOR]>)=>vi.wait
 /** Gives what must not happen the time to happen. */
 const settle=()=>new Promise(resolve=>setTimeout(resolve,50));
 
+/** The groups of models that Google counts apart: the used share of the week, or null for one that nobody has used. */
+const spend=async(f:Fixture,of:Record<string,{gemini:number|null;claude:number|null}>)=>{
+  const at=f.pool.now(),reports=[EXECUTOR,OTHER].map(({id,accountId,hostId})=>({schema:'oxi/native-account-quota/1',executorId:id,accountId,hostId,observedAt:at,
+    rows:([['Gemini Models','gemini'],['Claude and GPT models','claude']] as const).flatMap(([group,key])=>of[accountId]![key]===null?[]:[
+      {group,window:'fiveHour',remainingPercent:90,resetAt:at+2*HOUR},{group,window:'weekly',remainingPercent:100-of[accountId]![key]!,resetAt:at+(key==='gemini'?20:30)*HOUR}])}));
+  f.database().prepare('INSERT OR REPLACE INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify({version:1,failures:[],alerts:[],reports}));
+  await f.restart();
+};
+const GEMINI='gemini-example',CLAUDE='claude-example',MINE=EXECUTOR.accountId,THEIRS=OTHER.accountId;
+
+describe('the group of models a chat uses',()=>{
+  it('decides about the move of each chat, and a change of the model counts from the next message',async()=>{
+    const f=await pool();
+    for(const [id,model] of [['one',GEMINI],['two',CLAUDE]] as const){f.chat(id).model=model;await f.send(id,'first');}
+    await spend(f,{[MINE]:{gemini:100,claude:20},[THEIRS]:{gemini:10,claude:20}});
+    // The chat with a Claude model goes on where its memory is.
+    expect(await f.send('two','second')).toBe('sent');
+    expect(await f.send('one','second')).toBe('queued');
+    await delivered(f,['first',EXECUTOR],['second',OTHER]);
+    expect(await moves(f)).toEqual([['one',MINE,THEIRS,'quota']]);
+    f.chat('two').model=GEMINI;
+    expect(await f.send('two','third')).toBe('queued');
+    await vi.waitFor(()=>expect(f.chat('two').delivered.at(-1)).toBe(`third @ ${OTHER.id}`),4_000);
+  });
+  it('lets a chat stay that takes a model of the other group instead of moving',async()=>{
+    const f=await pool();
+    f.chat('one').model=GEMINI;await f.send('one','first');
+    await spend(f,{[MINE]:{gemini:100,claude:null},[THEIRS]:{gemini:10,claude:null}});
+    f.chat('one').model=CLAUDE;
+    expect(await f.send('one','second')).toBe('sent');
+    expect(await moves(f)).toEqual([]);
+  });
+  it('is named while the chat waits, with the other group if that one is free',async()=>{
+    const f=await pool();
+    f.chat('one').model=GEMINI;await f.send('one','first');
+    await spend(f,{[MINE]:{gemini:100,claude:null},[THEIRS]:{gemini:100,claude:100}});
+    const opens=f.pool.now()+20*HOUR,time=new Date(opens).toISOString().slice(0,16).replace('T',' ');
+    expect(await f.send('one','second')).toBe('queued');
+    expect(f.waiting('one')).toEqual([['second',`Лимит Gemini исчерпан, ждём до ${time} UTC. Можно выбрать модель Claude / The Gemini limit is reached, waits until ${time} UTC. A Claude model can go on`]]);
+    expect((await header(f)).autoMove).toEqual({because:'quota',blocked:'no-target',until:opens,group:'gemini',otherFree:true});
+    expect((await header(f)).account!.admission).toMatchObject({state:'exhausted',group:'gemini',opensAt:opens,
+      groups:[{group:'gemini',state:'exhausted',opensAt:opens},{group:'claude',state:'open',opensAt:null}]});
+    expect((await f.list())[0]!.choices[0]!.admission).toMatchObject({state:'exhausted',group:'gemini'});
+  });
+  it('is not guessed: while BB cannot tell the model the earlier rule holds, and the log says so once',async()=>{
+    const f=await pool();
+    await f.send('one','first');
+    await spend(f,{[MINE]:{gemini:100,claude:20},[THEIRS]:{gemini:10,claude:20}});
+    for(const text of ['second','third'])expect(await f.send('one',text)).toBe('sent');
+    expect(await moves(f)).toEqual([]);
+    expect(f.logEntries().filter(entry=>JSON.stringify(entry).includes('which Antigravity quota this chat spends'))).toHaveLength(1);
+  });
+});
+
 describe('a begun chat whose account does not take its next message',()=>{
   it('moves by itself ten seconds after the account was switched off, and says so everywhere once',async()=>{
     const f=await pool();
