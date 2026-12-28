@@ -1083,7 +1083,8 @@ export function createAccountPoolPlugin(
       hosts: () => bb.sdk.hosts.list(),
       call: (method, input, call) => browserHost.call(method, input as never, call),
       accounts: async () => (await nativeSessions.accounts()).accounts.map(({ accountId, executors, summary }) =>
-        ({ accountId, hostIds: executors.flatMap(({ hostId }) => hostId ?? []), email: summary?.email ?? null })),
+        ({ accountId, hostIds: executors.flatMap(({ hostId }) => hostId ?? []), email: summary?.email ?? null,
+          enabled: executors.flatMap(({ hostId, enabled }) => enabled && hostId ? [hostId] : []) })),
       register: async ({ accountId, hostIds, name }) => {
         const project = (await bb.sdk.projects.list({ includePersonal: true }))[0];
         if (!project) throw Error("Create a project in BB first");
@@ -1092,6 +1093,7 @@ export function createAccountPoolPlugin(
         return result;
       },
       accept: async ({ accountId, hostId, name, email }) => { await nativeSessions.acceptMachine(accountId, hostId, name, email); },
+      renew: async ({ accountId, was, email }) => { await nativeSessions.renewEmail(accountId, was, email); },
       record: ({ accountId, hostId }, refusal) => adminJournal.record({ action: "native.login", provider: "agy", targetId: accountId,
         outcome: refusal === null ? "ok" : "refused", reasonCode: refusal, after: { hostId } }),
       now,

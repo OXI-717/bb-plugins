@@ -35,10 +35,10 @@ async function start(executors: object[] = []) {
   cleanups.push(() => pool.dispose());
   const call = <T>(method: string, input: unknown = null) => pool.call(method, input, CLIENT) as Promise<T>;
   const cli = (...argv: string[]) => pool.runCli(argv);
-  const signIn = async (place: {accountId: string; hostId: string}) => {
+  const signIn = async (place: {accountId: string; hostId: string}, code = SECRET) => {
     const login = await call<HostLoginStart>('agyAccounts.loginStart', {...place, again: false});
     if (login.state !== 'started') throw Error('Not started');
-    expect(await call('agyAccounts.loginSubmit', {...place, loginId: login.loginId, pasted: SECRET})).toEqual({state: 'complete'});
+    expect(await call('agyAccounts.loginSubmit', {...place, loginId: login.loginId, pasted: code})).toEqual({state: 'complete'});
     expect(await call('agyAccounts.check', place)).toEqual({state: 'done'});
   };
   const connect = async (...hostIds: string[]) => {
@@ -89,6 +89,23 @@ describe('a new Antigravity account from the page', () => {
     // Signed-in profiles stay on their machines with their exit.
     expect((await call<AgyStatus>('agyAccounts.status')).exits.find(({id}) => id === 'exit-a')!.free).toBe(false);
     expect(Object.keys(await machines['host-one']!.accounts())).toEqual([accountId]);
+  });
+
+  it('takes the new email as its name after another sign-in, but not over a name of the owner', async () => {
+    const {call, signIn, connect} = await start(), accountId = await connect('host-one'), place = {accountId, hostId: 'host-one'};
+    type View = {selectionRevision: string; accounts: Array<{label: string; summary: {email: string}}>};
+    const view = () => call<View>('native.accounts');
+    await signIn(place);
+    expect((await view()).accounts).toMatchObject([{label: 'anna@example.com', summary: {email: 'anna@example.com'}}]);
+    await signIn(place, 'code-for-boris');
+    expect((await view()).accounts).toMatchObject([{label: 'boris@example.com', summary: {email: 'boris@example.com', enabled: true}}]);
+    // A former email that was written in as the name is no name of its own.
+    await call('native.updateAccount', {accountId, label: 'Boris@example.com', expectedRevision: (await view()).selectionRevision});
+    await signIn(place, 'code-for-clara');
+    expect((await view()).accounts).toMatchObject([{label: 'clara@example.com', summary: {email: 'clara@example.com'}}]);
+    await call('native.updateAccount', {accountId, label: 'My name', expectedRevision: (await view()).selectionRevision});
+    await signIn(place);
+    expect((await view()).accounts).toMatchObject([{label: 'My name', summary: {email: 'anna@example.com'}}]);
   });
 
   it('gives the exit back when it is removed before anybody signed in', async () => {

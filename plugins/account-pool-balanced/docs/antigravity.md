@@ -29,6 +29,8 @@ account appears. A second machine can be added later over the same exit.
 - **One exit, one account.** The exit is the same on all machines of the account and no other account gets it. A machine
   that does not answer keeps the exits that it named last.
 - **One email.** The second machine must be signed in with the same email, and no other account of the pool may have it.
+- **Another email later.** When all machines that are switched on have the same new email, the account takes it. Its name follows only if
+  that was the former email; a name of your own stays. While the machines differ, the card warns and nothing changes.
 - **The exit belongs to the machine.** Pooler assigns no other exit to an account connected this way.
 - A check runs only by its button and right after a sign-in or a repair, never on a schedule. The card shows its time.
 - Removing the account removes its empty profiles. A signed-in profile stays on its machine and keeps its exit.

@@ -1453,6 +1453,18 @@ export class NativeSessions {
       return null;
     });
   }
+  /** The machines of the account are signed in with another email now. A name that the owner gave stays. */
+  async renewEmail(accountId:string,was:string|null,email:string){
+    return this.serial(()=>{
+      const renamed=(label?:string)=>was!==null&&label?.toLowerCase()===was.toLowerCase()?{label:email.slice(0,120)}:{};
+      this.state.executors=this.state.executors.map(e=>e.accountId!==accountId?e:{...e,...renamed(e.label)});
+      const routing=Object.hasOwn(this.state.accountRouting,accountId)?this.state.accountRouting[accountId]:undefined;
+      if(routing)this.state.accountRouting={...this.state.accountRouting,[accountId]:{...routing,...renamed(routing.label)}};
+      this.patchSettings(accountId,{email});
+      this.writePending=true;
+      return null;
+    });
+  }
   /** Machines that have not passed their first check. No switch turns them on. */
   private unchecked:(accountId:string,hostId:string)=>boolean=()=>false;
   /** Accounts whose machines give them their exit. */

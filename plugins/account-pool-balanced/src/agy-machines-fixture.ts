@@ -85,7 +85,7 @@ export function agyMachinesFixture(more: {now?: () => number; machines?: Record<
       calls.push({method, hostId, input: input as Record<string, string>});
       return structuredClone(answer(machines[hostId]!, method, input as Record<string, string>));
     },
-    accounts: async () => Object.entries(pool).map(([accountId, {hostIds, email}]) => ({accountId, hostIds, email})),
+    accounts: async () => Object.entries(pool).map(([accountId, {hostIds, email, enabled}]) => ({accountId, hostIds, email, enabled})),
     register: async ({accountId, hostIds, name}) => {
       if (!pool[accountId] && Object.keys(pool).length >= 8) return 'executor-limit';
       const account = pool[accountId] ??= {hostIds: [], label: name, email: null, enabled: []};
@@ -98,6 +98,12 @@ export function agyMachinesFixture(more: {now?: () => number; machines?: Record<
       if (!account.enabled.includes(hostId)) account.enabled.push(hostId);
       account.email ??= email;
       if (account.label === name) account.label = email;
+    },
+    renew: async ({accountId, was, email}) => {
+      if (broken.accept) throw Error('The registry cannot be written');
+      const account = pool[accountId]!;
+      if (account.label === was) account.label = email;
+      account.email = email;
     },
     record: ({accountId, hostId}, refusal) => {journal.push({accountId, hostId, refusal});},
     now: more.now,

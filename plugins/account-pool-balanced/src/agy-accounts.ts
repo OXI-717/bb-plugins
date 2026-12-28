@@ -20,6 +20,8 @@ const storedSchema = z.object({
     exit: z.object({id: z.string(), label: z.string()}).strict(),
     /** The name it got at the start; the email takes its place unless the owner gave another one. */
     name: z.string(),
+    /** The email of its machines that the account in the pool was last given. Null before the first good check. */
+    email: agyLastCheckSchema.shape.email,
     machines: z.record(host, z.object({accepted: z.number().nullable()}).strict()),
   }).strict()),
   checks: z.record(account, z.record(host, agyLastCheckSchema)),
@@ -32,16 +34,20 @@ export interface AgyAccountsAccess {
   kv: Pick<PoolKvStorage, 'get' | 'set'>;
   hosts(): Promise<readonly {id: string; name: string; status: string}[]>;
   call(method: Method, input: object, call: {hostId: string; timeoutMs: number}): Promise<unknown>;
-  /** Accounts of the pool with the machines they have there. */
-  accounts(): Promise<readonly {accountId: string; hostIds: readonly string[]; email: string | null}[]>;
+  /** Accounts of the pool with the machines they have there, and those of them that are switched on. */
+  accounts(): Promise<readonly {accountId: string; hostIds: readonly string[]; enabled: readonly string[]; email: string | null}[]>;
   /** Makes the account, or gives it machines that it lacks. Everything new is switched off. */
   register(input: {accountId: string; hostIds: readonly string[]; name: string}): Promise<'saved' | 'executor-limit'>;
   /** Switches one machine on after its first good check. */
   accept(input: {accountId: string; hostId: string; name: string; email: string}): Promise<void>;
+  /** Gives the account the email that its machines have now, and the name too where that was the former email. */
+  renew(input: {accountId: string; was: string | null; email: string}): Promise<void>;
   /** One entry of the change journal for one sign-in. */
   record(place: AgyPlace, refusal: string | null): void;
   now?: () => number;
 }
+
+type Accounts = Awaited<ReturnType<AgyAccountsAccess['accounts']>>;
 
 export class AgyAccounts {
   private stored: Stored = {accounts: {}, checks: {}, exits: {}};
@@ -106,7 +112,7 @@ export class AgyAccounts {
         machine.exits.some(exit => exit.id === exitId && exit.free));
       if (!usable || this.taken(id).has(exitId)) return {state: 'refused', code: 'exit-busy'};
       const label = chosen.flatMap(machine => machine.exits).find(exit => exit.id === exitId)?.label ?? exitId;
-      const before = own(this.stored.accounts, id), connection = before ?? {exit: {id: exitId, label}, name: `Antigravity · ${label}`, machines: {}};
+      const before = own(this.stored.accounts, id), connection = before ?? {exit: {id: exitId, label}, name: `Antigravity · ${label}`, email: null, machines: {}};
       // Written first: without this entry a machine of the account could be switched on unchecked.
       const added = hostIds.filter(hostId => !own(connection.machines, hostId) && !present?.hostIds.includes(hostId));
       await this.saveAccount(id, {...connection, machines: {...connection.machines, ...Object.fromEntries(added.map(hostId => [hostId, {accepted: null}]))}});
@@ -135,14 +141,27 @@ export class AgyAccounts {
       const {email} = answer.check, at = this.now();
       await this.save(stored => ({...stored, checks: {...stored.checks, [id]: {...own(stored.checks, id), [place.hostId]: {...answer.check, at,
         seen: email ?? own(own(stored.checks, id) ?? {}, place.hostId)?.seen ?? null}}}}));
+      if (!this.unchecked(id, place.hostId)) await this.renew(id, accounts);
       if (!this.unchecked(id, place.hostId) || email === null || AGY_CHECK_ITEMS.some(name => answer.check[name] !== 'ok') ||
         this.conflict(id, place.hostId, email, accounts) !== null) return {state: 'done'};
       const connection = own(this.stored.accounts, id)!;
       // Noted last: broken off in between, the next check does both again. The other way round the account would stay off.
       await this.access.accept({...place, name: connection.name, email});
-      await this.saveAccount(id, {...connection, machines: {...connection.machines, [place.hostId]: {accepted: at}}});
+      await this.saveAccount(id, {...connection, email: connection.email ?? email, machines: {...connection.machines, [place.hostId]: {accepted: at}}});
       return {state: 'done'};
     });
+  }
+
+  /** All machines that work have the same new email: then it is the email of the account. While they differ, the page warns. */
+  private async renew(id: string, accounts: Accounts): Promise<void> {
+    const connection = own(this.stored.accounts, id), account = accounts.find(item => item.accountId === id)!;
+    if (!connection) return;
+    const accepted = account.hostIds.filter(hostId => !this.unchecked(id, hostId)), on = accepted.filter(hostId => account.enabled.includes(hostId));
+    const [email, ...others] = new Set((on.length > 0 ? on : accepted).map(hostId => own(own(this.stored.checks, id) ?? {}, hostId)?.seen ?? null));
+    if (!email || others.length > 0 || email === connection.email || this.emailTaken(id, email, true, accounts)) return;
+    // Noted last, as in the check.
+    await this.access.renew({accountId: id, was: connection.email ?? account.email, email});
+    await this.saveAccount(id, {...connection, email});
   }
 
   async repair(place: AgyPlace): Promise<AgyOutcome> {
@@ -203,17 +222,22 @@ export class AgyAccounts {
     return this.save(stored => ({...stored, accounts: connection ? {...stored.accounts, [id]: connection} : without(stored.accounts, id)}));
   }
   /** Is this the sign-in of somebody else? What already works is not measured by a machine that still waits for its first check. */
-  private conflict(accountId: string, hostId: string, email: string | null, accounts: Awaited<ReturnType<AgyAccountsAccess['accounts']>>): AgyConflict | null {
+  private conflict(accountId: string, hostId: string, email: string | null, accounts: Accounts): AgyConflict | null {
     if (email === null) return null;
     const works = !this.unchecked(accountId, hostId);
-    const emails = (id: string) => Object.entries(own(this.stored.checks, id) ?? {})
-      .flatMap(([other, check]) => check.email === null || (id === accountId && other === hostId) || (works && this.unchecked(id, other)) ? [] : [check.email]);
-    if (emails(accountId).some(other => other !== email)) return 'other-email';
+    if (this.emails(accountId, works, hostId).some(other => other !== email)) return 'other-email';
     // Where the sign-in has ended meanwhile, no check names the email any more, but the account still has it.
     const saved = accounts.find(item => item.accountId === accountId)?.email?.toLowerCase();
-    const seen = Object.entries(own(this.stored.checks, accountId) ?? {}).some(([other, check]) => check.email === email && !this.unchecked(accountId, other));
-    if (!works && saved && saved !== email && !seen) return 'other-email';
-    return accounts.some(item => item.accountId !== accountId && (item.email?.toLowerCase() === email || emails(item.accountId).includes(email))) ? 'email-taken' : null;
+    if (!works && saved && saved !== email && !this.emails(accountId, true).includes(email)) return 'other-email';
+    return this.emailTaken(accountId, email, works, accounts) ? 'email-taken' : null;
+  }
+  private emailTaken(accountId: string, email: string, works: boolean, accounts: Accounts): boolean {
+    return accounts.some(item => item.accountId !== accountId && (item.email?.toLowerCase() === email || this.emails(item.accountId, works).includes(email)));
+  }
+  /** Emails that the last checks of an account named. `working`: only of machines that have passed their first one. */
+  private emails(id: string, working: boolean, except?: string): string[] {
+    return Object.entries(own(this.stored.checks, id) ?? {})
+      .flatMap(([hostId, {email}]) => email === null || hostId === except || (working && this.unchecked(id, hostId)) ? [] : [email]);
   }
   /** Exits that any account but this one has, with their accounts: by the last answer of each machine and by what was connected here. */
   private taken(accountId: string | null): Map<string, string[]> {

@@ -199,12 +199,56 @@ it('refuses another email on a new machine also when the sign-in of the first on
   expect(f.pool[accountId]!.enabled).toEqual(BOTH);
 });
 
+it('gives an account on one machine its new email, and the name only where that was the former one', async () => {
+  const f = await setup(), accountId = await f.made(['host-one']), place = {accountId, hostId: 'host-one'};
+  await f.signIn(place, 'anna');
+  f.broken.accept = true;
+  await expect(f.signIn(place, 'boris')).rejects.toThrow('cannot be written');
+  expect(f.pool[accountId]).toMatchObject({label: 'anna@example.com', email: 'anna@example.com'});
+  f.broken.accept = false;
+  // The next check finishes what broke off.
+  await f.agy.check(place);
+  expect(f.pool[accountId]).toMatchObject({label: 'boris@example.com', email: 'boris@example.com'});
+  f.pool[accountId]!.label = 'My name';
+  await f.signIn(place, 'clara');
+  expect(f.pool[accountId]).toMatchObject({label: 'My name', email: 'clara@example.com'});
+  // The former emails are free again.
+  const other = {accountId: await f.made(['host-two'], 'exit-two'), hostId: 'host-two'};
+  await f.signIn(other, 'anna');
+  expect(f.pool[other.accountId]!.enabled).toEqual(['host-two']);
+  // An email that another account has is not taken over.
+  await f.signIn(place, 'anna');
+  expect((await f.account(accountId)).machines[0]!.conflict).toBe('email-taken');
+  expect(f.pool[accountId]).toMatchObject({label: 'My name', email: 'clara@example.com'});
+});
+
+it('waits with the new email until all machines that are switched on have it', async () => {
+  const f = await setup(), accountId = await f.made(), [one, two] = BOTH.map(hostId => ({accountId, hostId}));
+  await f.signIn(one!, 'anna');
+  await f.signIn(two!, 'anna');
+  await f.signIn(one!, 'boris');
+  expect(f.pool[accountId]).toMatchObject({label: 'anna@example.com', email: 'anna@example.com'});
+  expect((await f.account(accountId)).machines.map(({conflict}) => conflict)).toEqual(['other-email', 'other-email']);
+  // A detour changes nothing.
+  await f.signIn(two!, 'clara');
+  expect(f.pool[accountId]).toMatchObject({label: 'anna@example.com', email: 'anna@example.com'});
+  await f.signIn(two!, 'boris');
+  expect(f.pool[accountId]).toMatchObject({label: 'boris@example.com', email: 'boris@example.com'});
+  // A machine that is switched off does not hold it up.
+  f.pool[accountId]!.enabled = ['host-one'];
+  await f.signIn(one!, 'dora');
+  expect(f.pool[accountId]).toMatchObject({label: 'dora@example.com', email: 'dora@example.com'});
+});
+
 it('takes the email that the machines have, not one that the owner wrote into the card', async () => {
   const f = await setup(), accountId = await f.made(), [one, two] = BOTH.map(hostId => ({accountId, hostId}));
   await f.signIn(one!, 'anna');
   f.pool[accountId]!.email = 'note@example.com';
   await f.signIn(two!, 'anna');
   expect(f.pool[accountId]!.enabled).toEqual(BOTH);
+  // Nothing has changed on the machines, so the note stays.
+  await f.agy.check(one!);
+  expect(f.pool[accountId]!.email).toBe('note@example.com');
 });
 
 it('knows an account connected the old way and lets it only be checked', async () => {
