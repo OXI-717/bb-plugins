@@ -10,6 +10,16 @@
 - After the move the window confirms it and the header changes at once. An error is shown at the button.
 - **The closed row of a Google account says how many chats wait for it.** Before, only the open card did. The page asks once for all accounts.
 
+**The account page reads better on a wide screen and on a phone.**
+
+- An open account is named once and has one **Collapse** button. Its row shows only the state; the quotas are in the card below.
+- On a phone a row uses the full width, and no field is wider than the screen.
+- When an account is switched off, only its data is dimmed, not its buttons.
+- The role, priority and ceiling dialogs name the account. The ceiling is entered in percent, with a label for each field. A ceiling of 100 % is not repeated next to every quota.
+- The question at switching off is shorter and keeps its buttons in one line; on a phone they stand below one another. After **Disable and move** the window says how many chats went where.
+- The confirmation for one waiting chat opens under that chat. After a move the card says how many chats went where.
+- Settings in the card line up: fields have one width, a help text stands right under its checkbox, and buttons of one form stand in one row.
+
 ## 0.4.180
 
 **Switching off an Antigravity account no longer breaks its chats.** A chat that has begun stays with its account. When that account was off or closed to the project of the chat, the next message failed with a 403 and the turn was lost. Now the message waits in the queue of BB with the reason, and goes out by itself when the account is on again or the chat has been moved. Pooler still never moves a chat on its own.

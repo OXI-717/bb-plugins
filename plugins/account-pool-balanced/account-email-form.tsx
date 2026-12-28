@@ -24,8 +24,10 @@ export function AccountEmailForm({email,save,onUnsavedChange}:{email:string|null
    <input aria-label={t.email.label} className="pool-settings-control" type="email" value={draft} maxLength={254} disabled={pending} onChange={e=>setDraft(e.target.value)}/>
   </label>
   <p className="pool-settings-help">{t.email.help}</p>
+  <div className="pool-settings-footer">
   <Button size="sm" variant="outline" disabled={!dirty||pending} onClick={()=>void submit()}>{pending?t.common.savingPlural:t.email.save}</Button>
   <Button size="sm" variant="ghost" disabled={pending||(!dirty&&baseline===email)} onClick={()=>{setBaseline(email);setDraft(email??'');setError(null);}}>{t.common.reset}</Button>
+  </div>
   {error&&<p role="alert" className="pool-settings-error">{t.email[error]}</p>}
  </section>;
 }

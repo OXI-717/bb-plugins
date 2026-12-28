@@ -70,6 +70,7 @@ function formatters(names: JournalNameLookup, lang: JournalLocale): Formatters {
     modelRules: value => list(value.map(r => `${t.modelModes[r.mode]} ${r.pattern}${r.fallback ? ` (${t.modelFallback})` : ""}`)),
     order: value => value.map(account).join(" → "),
     selectedAccountId: account,
+    moveReason: value => copy[lang].nativeView.historyLost.causes[value],
     egressRef: exit,
     vpnOnlyProviders: value => list(value.map(id => PROVIDERS[id])),
     switchThreshold: percent, fiveHourSwitchThreshold: percent, weeklySwitchThreshold: percent,
@@ -120,7 +121,7 @@ export function describeJournalEntry(entry: AdminJournalEntry, names: JournalNam
 }
 
 export function formatJournalSource(entry: AdminJournalEntry, lang: JournalLocale = "ru"): string {
-  const origin = entry.origin === "bb-client" ? JOURNAL_TEXTS[lang].sourceClient : JOURNAL_TEXTS[lang].sourceCli;
+  const t = JOURNAL_TEXTS[lang], origin = { "bb-client": t.sourceClient, "operator-cli": t.sourceCli, pooler: t.sourcePooler }[entry.origin];
   return entry.threadId ? `${origin} · ${entry.threadId}` : origin;
 }
 

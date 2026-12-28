@@ -607,8 +607,8 @@ primary ones cannot and shortly before its weekly reset, both within the cap of 
 
 A chat that has begun stays with its account. The official client keeps the
 history of a chat in the private profile of one account, and another account cannot
-read it. If that account is closed, the chat is refused with the reason and the time, and goes on
-there later. Pooler never moves it on its own. For the same reason the pool's cap of a reserve
+read it. If that account is closed, the chat waits there with the reason and the time. With `pinnedFailover` on,
+Pooler [moves it itself](#when-pooler-moves-a-chat-itself) if another account can take it. For the same reason the pool's cap of a reserve
 account holds back new chats only: one that has begun there goes on until the quota is used up. A
 limit that the owner has set for the account holds back both.
 
@@ -654,10 +654,34 @@ A chat without an open process can be moved with any launcher. So can a chat tha
 Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
 stored none, the first launch chooses an account like a new chat.
 
+### When Pooler moves a chat itself
+
+`pinnedFailover` (**Переход между выходами** on the page, off by default) also covers the begun chats of Antigravity. With it off, a chat
+waits for its account until the owner moves it. With it on, Pooler moves a chat that has something to do, that is with its next message
+or with one that already waits, when
+
+- its account is off or closed to its project or machine (`closed`). Pooler waits ten seconds after the change, so that a short
+  switch-off does not cost a chat its memory;
+- an ordinary start is refused by the five-hour quota, the week or a cap (`quota`), or by the hours of the account (`schedule`).
+
+A full account, an unreachable VPN Guard, an unconfirmed session and an unknown quota are no reason: the chat waits for them as before.
+
+The new account is the one that a new chat of the same project and machine would get, and it must be open at that moment. Project,
+machine and automation rights hold as always. The move itself is the one described above: a running answer is finished, the process
+on the old account is stopped, and the agent starts without its memory of the chat. The chat and the journal (`bb pool journal`, origin
+`pooler`) say so once, with both accounts and the reason.
+
+A chat does not go back by itself when its old account opens again. After an automatic move the next one for `quota` or `schedule` comes after six hours at
+the earliest; a closed account does not wait for that. If no account is open, or the process of the chat cannot be stopped, the chat waits,
+and the page gives the reason and the time if it is known. A turn that Google broke off half way is never repeated by Pooler.
+
+The page asks nothing about these chats: before an account is switched off, it only names how many go and where, and which ones stay.
+`autoMove` in `thread.account` and `native.accountChats` gives the same, and `native.waitingChats` counts only the chats that stay.
+
 ### Chats of a closed account
 
 An account can be switched off, or closed to a project, while chats have their history on it. The next message of such a chat
-does not start and does not fail: Pooler holds it in the queue of BB (`message.dispatch`) and gives the reason there. A person,
+does not start there and does not fail. If Pooler does not [move the chat itself](#when-pooler-moves-a-chat-itself), it holds the message in the queue of BB (`message.dispatch`) and gives the reason there. A person,
 an agent and an automation are treated alike. The message goes out by itself
 
 - when the account serves the chat again, or
@@ -697,7 +721,7 @@ accounts a chat can go to, with `blocked` where it cannot go now. `refusedTurn` 
 `closed` marks those that wait. Only the owner's page may call it.
 
 Before the page switches off an account that has chats, it lists them with their state, also those that go on for now, and offers
-two ways. **Disable only** leaves them here to wait. **Disable and move the chats** switches the account off first, so that nothing new
+two ways, unless Pooler moves them itself. **Disable only** leaves them here to wait. **Disable and move** switches the account off first, so that nothing new
 starts on it, and then moves one chat after another to the chosen account. If the account cannot be switched off, nothing is moved.
 A chat that cannot be moved, or whose move is refused, is named with the reason and waits in the card. An account without chats is
 switched off without a question.

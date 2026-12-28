@@ -96,7 +96,7 @@ describe("one entry", () => {
     projects: { onlySelected: true, rules: [{ projectId: "proj", role: "primary" }] }, cap: { early: 0.4, late: 0.8 },
     weeklyBudget: { rule: { mode: "fixed", ceiling: 50 }, override: null }, modelRules: [{ pattern: "claude-*", mode: "allow" }],
     policy: { enabled: true, fiveHourKeep: 15, weeklyKeep: 20, reserveDrainHours: 12, schedule: { timeZone: "UTC", intervals: [{ days: [1, 2], start: "09:00", end: "18:00" }] } },
-    drainOnce: true, drainAllProjects: true, autopilotAllowed: true, routingEnabled: true, vpnOnlyProviders: ["claude"], vpnGuardEnabled: true, vpnStatusFile: "status.json",
+    drainOnce: true, moveReason: "quota", drainAllProjects: true, autopilotAllowed: true, routingEnabled: true, vpnOnlyProviders: ["claude"], vpnGuardEnabled: true, vpnStatusFile: "status.json",
     browserHostId: "host_one", routingStrategy: "balanced", switchThreshold: 0.9, fiveHourSwitchThreshold: 0.9, weeklySwitchThreshold: 0.9, reserveDrainHours: 24,
     restDays: [0], maxConcurrentRequestsPerAccount: 2, claudeRequestStartIntervalMs: 100, nativeQuotaRefreshSeconds: 200, busyOverflow: true, pinnedFailover: true,
     codexScopedReplayWindowMs: 100, codexScopedReplayProjectId: "proj", codexHostCatalogs: [{ hostId: "host_one", projectId: "proj" }], weeklyRule: { mode: "fixed", ceiling: 50 },
@@ -196,5 +196,8 @@ describe("AccountJournal component", () => {
     const enRefused = describeJournalEntry(SAMPLE_ENTRIES[1]!, names, "en");
     expect(enRefused).toContain("Refused: changed concurrently");
     expect(formatJournalSource(SAMPLE_ENTRIES[1]!, "en")).toBe("CLI · thr_abc123");
+    // Nobody ordered this: the pool moved the chat itself.
+    expect(formatJournalSource({ ...SAMPLE_ENTRIES[1]!, origin: "pooler" }, "ru")).toBe("Pooler сам · thr_abc123");
+    expect(formatJournalSource({ ...SAMPLE_ENTRIES[1]!, origin: "pooler" }, "en")).toBe("Pooler itself · thr_abc123");
   });
 });

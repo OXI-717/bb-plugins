@@ -6,7 +6,7 @@ Route BB agent sessions across multiple provider accounts with quota-aware balan
 
 - **Multi-provider routing:** Supports Claude, Codex, Antigravity, Cursor, Devin Local CLI, Kimi, Z.AI, NeuralDeep, OpenCode Go, and Grok. Bring your own provider accounts, subscriptions, or API keys.
 - **Quota tracking & smart failover:** Displays usage, reset timestamps, and saved usage-limit resets per account card where the provider reports them. Automatically switches to reserve accounts when caps or weekly/window limits are reached, or drains one account until exhaustion on demand.
-- **Antigravity on equal terms:** Google accounts get the same quota scales, reserve role, spending limit and priorities. Sign-in stays with the official client on your machine, and a chat keeps its account and history.
+- **Antigravity on equal terms:** Google accounts get the same quota scales, reserve role, spending limit and priorities. Sign-in stays with the official client on your machine, and a chat keeps its account and history. When that account is off or out of quota, the chat can go on elsewhere without the agent's memory of it, by hand or [by itself](docs/native-agy.md#when-pooler-moves-a-chat-itself).
 - **Project-scoped policies & external clients:** Assign primary/reserve roles and restrictions per project, isolate client tokens to chosen accounts, and connect compatible external Claude Code or Codex clients through the local pool proxy.
 - **VPN & maintenance aware:** Integrates optionally with OXI VPN Guard for fail-closed VPN admission checks and with OXI Pool Maintenance to queue turns during maintenance.
 

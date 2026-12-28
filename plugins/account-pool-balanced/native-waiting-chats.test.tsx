@@ -36,8 +36,10 @@ describe("the chats that wait for a closed account", () => {
     const { page, move } = pool([chat("1"), chat("2")]);
     fireEvent.change(await page.findByLabelText("Куда перенести"), { target: { value: "third" } });
     fireEvent.click(page.getByRole("button", { name: "Перенести чат «Чат 1»" }));
-    const question = within(page.getByRole("group", { name: "Подтверждение переноса" }));
-    expect(question.getByText("Чатов к переносу: 1. Новый аккаунт: third@example.com.")).toBeTruthy();
+    const group = page.getByRole("group", { name: "Подтверждение переноса" }), question = within(group);
+    // Among several chats the question stands under the one it is about.
+    expect(group.closest("li")!.textContent).toContain("Чат 1");
+    expect(question.getByText("Новый аккаунт: third@example.com.")).toBeTruthy();
     expect(question.getByText(/Агент забудет переписку/)).toBeTruthy();
     expect(move).not.toHaveBeenCalled();
     fireEvent.click(question.getByRole("button", { name: "Отмена" }));
@@ -46,6 +48,28 @@ describe("the chats that wait for a closed account", () => {
     fireEvent.click(page.getByRole("button", { name: "Перенести чат" }));
     await page.findByText("Чатов ждут: 1.");
     expect(move.mock.calls).toEqual([[{ threadId: "1", accountId: "third", expectedAccountId: "old", historyLoss: "accepted" }]]);
+    expect(page.getByText("Перенесено чатов: 1. Новый аккаунт: third@example.com. Следующие сообщения пойдут туда.")).toBeTruthy();
+  });
+  it("say what came of the move even when no chat is left", async () => {
+    const { page } = pool([chat("1")]);
+    fireEvent.click(await page.findByRole("button", { name: "Перенести чат «Чат 1»" }));
+    fireEvent.click(page.getByRole("button", { name: "Перенести чат" }));
+    expect(await page.findByText(/^Перенесено чатов: 1\./)).toBeTruthy();
+    await waitFor(() => expect(page.queryByRole("listitem")).toBeNull());
+    expect(page.getByRole("status").textContent).toMatch(/^Перенесено чатов: 1\./);
+  });
+  it("that Pooler moves itself are not counted as waiting, and those that stay say why and until when", async () => {
+    const { page } = pool([chat("1", { autoMove: { because: "closed", to: { accountId: "second", label: "second@example.com" } } }),
+      chat("2", { choices: [], autoMove: { because: "closed", blocked: "no-target", until: Date.now() + 60_000 } }),
+      chat("3", { autoMove: { because: "closed", blocked: "cooldown", until: null } })]);
+    await page.findByText("Чатов ждут: 2.");
+    const [goes, nowhere, moved] = page.getAllByRole("listitem");
+    expect(page.getByText(/^Сами перейдут/).textContent).toContain("1");
+    expect(goes!.textContent).toContain("second@example.com");
+    expect(nowhere!.textContent).toMatch(/Перейти чату некуда.* Не раньше .*\d\d:\d\d/);
+    expect(moved!.textContent).toContain("Чат недавно уже переходил сам");
+    // The owner may still move by hand.
+    expect(page.getByRole("button", { name: "Перенести чат «Чат 1»" })).toHaveProperty("disabled", false);
   });
   it("move all together, and those that cannot go stay with the reason", async () => {
     const { page, move } = pool([chat("1"), chat("2"), chat("3", { choices: [target("second", { blocked: "launcher" })] }), chat("4", { choices: [target("third")] }), chat("5")],

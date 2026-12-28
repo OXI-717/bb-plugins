@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {Button} from './ui/components/ui/button';
-import type { NativeMoveBlock, NativeMoveThreadInput, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
-import { admissionText } from "./native-account-view";
+import type { NativeAutoMove, NativeMoveBlock, NativeMoveThreadInput, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
+import { admissionText, autoMoveText } from "./native-account-view";
 import type { Copy } from "./copy";
 import { cn } from "./ui/lib/utils";
 import { useCopy } from "./use-copy";
@@ -32,11 +32,13 @@ export function RepeatField({ count, of, checked, disabled, onChange }: { count:
   </div>;
 }
 
-/** Only the owner moves a begun chat: the history stays with the old account. While that account serves the chat, a move takes
+/** The history stays with the old account, whoever moves the chat. While that account serves the chat, a move takes
  * two steps. When it does not, the chat stands still, so the move is the one thing this window offers. */
-export function NativeThreadMove({ threadId, phase, choices: { currentAccountId, closed, accounts, refusedTurn }, move, moved }: {
+export function NativeThreadMove({ threadId, phase, autoMove, choices: { currentAccountId, closed, accounts, refusedTurn }, move, moved }: {
   threadId: string;
   phase: NativeThreadAccount["phase"];
+  /** What Pooler does with the next message of this chat by itself. */
+  autoMove?: NativeAutoMove | undefined;
   choices: NativeThreadChoices;
   move: (input: NativeMoveThreadInput) => Promise<NativeThreadChoices>;
   moved: (choices: NativeThreadChoices) => void;
@@ -49,12 +51,14 @@ export function NativeThreadMove({ threadId, phase, choices: { currentAccountId,
   const [error, setError] = useState<{ cause: unknown } | null>(null);
   /** What the last move of this window came to. */
   const [done, setDone] = useState<string | null>(null);
-  const confirmation = useRef<HTMLDivElement>(null);
+  const confirmation = useRef<HTMLDivElement>(null), note = useRef<HTMLParagraphElement>(null);
   // On a phone the confirmation opens below the visible part of the window.
   useEffect(() => { if (targetId !== null) confirmation.current?.scrollIntoView?.({ block: "nearest" }); }, [targetId]);
-  const doneNote = done && <p role="status" className="rounded-md border p-3 font-medium">{done}</p>;
+  // The button was at the bottom, the outcome stands at the top.
+  useEffect(() => { if (done !== null) note.current?.scrollIntoView?.({ block: "center" }); }, [done]);
+  const doneNote = done && <p ref={note} role="status" className="rounded-md border p-3 font-medium">{done}</p>;
   const others = accounts.filter(account => account.accountId !== currentAccountId);
-  if (currentAccountId === null || others.length === 0 && !closed) return doneNote ? <div className="text-sm">{doneNote}</div> : null;
+  if (currentAccountId === null || others.length === 0 && !closed && !autoMove) return doneNote ? <section aria-label={tm.sectionAria} className="min-w-0 space-y-2 text-sm">{doneNote}</section> : null;
   const free = others.filter(account => !account.blocked);
   const target = free.find(account => account.accountId === targetId)
     ?? (closed ? free.find(account => account.admission.state === "open") ?? free[0] : undefined);
@@ -75,8 +79,9 @@ export function NativeThreadMove({ threadId, phase, choices: { currentAccountId,
   const list = closed ? others : accounts;
   return <section aria-label={tm.sectionAria} className="min-w-0 space-y-2 text-sm">
     {doneNote}
-    {closed && <p className="font-medium text-warning-text">{tm.closed[closed]}</p>}
-    {closed && others.length === 0 && <p>{tm.nowhere}</p>}
+    {closed && <p className="font-medium">{autoMove?.to || others.length === 0 ? tm.closedAuto[closed] : tm.closed[closed]}</p>}
+    {autoMove && !doneNote && <p>{autoMoveText(autoMove, t)}</p>}
+    {closed && others.length === 0 && !autoMove && <p>{tm.nowhere}</p>}
     {(!closed || others.length > 1) && <>
       <p>{closed ? tm.target : tm.heading}</p>
       <div className={cn("space-y-1 overflow-y-auto", closed ? "max-h-[25dvh]" : "max-h-[35dvh]")} role="group" aria-label={tm.groupAria}>
