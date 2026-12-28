@@ -18,6 +18,7 @@ import type {NativeAddAccountResult} from './native-egress-wire.js';
 import {CALENDAR_WEEK,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {assessNativeQuota} from './native-admission.js';
 import {NATIVE_MODEL_GROUPS,declaredModel,groupsRecognized,modelGroupOf,otherModelGroup,type NativeModelGroup} from './native-model-groups.js';
+import type {NativeNewChats} from './native-readiness.js';
 import {DEFAULT_RESERVE_CAP,drainOpensAt} from './balancer.js';
 import {reserveHours} from './account-policy.js';
 import {changeWeeklyBudget} from './weekly-budget.js';
@@ -1288,6 +1289,15 @@ export class NativeSessions {
     // An unconfirmed stop holds the whole account and counts as a full one.
     if(!this.hasRoom(executor,{hostId:executor.hostId,projectId:null},false))return {state:'slots-full',opensAt:null,closedBy:null,...models};
     return {state,opensAt:null,closedBy:null,...models};
+  }
+  /** What a new chat of this project would meet, whatever machine it runs on. Null while nothing is managed here. */
+  async newChats(projectId:string|null):Promise<NativeNewChats|null>{
+    return this.tail.then(()=>{
+      if(!this.state.managed)return null;
+      const enabled=this.state.executors.filter(e=>e.enabled);
+      return {enabled:enabled.length>0,accounts:this.failed?[]:enabled.filter(e=>projectId===null||this.permitsProject(e,projectId))
+        .map(executor=>this.accountAdmission(executor,{projectId,begun:false}))};
+    });
   }
   /** Callers pass only executors already permitted for the project: this reorders, never widens.
    * Within the best group the usual order of role and priority decides. */

@@ -33,6 +33,7 @@ import type { NativeSetEgressResult } from "./native-egress-wire.js";
 import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
+import {nativeReadiness} from './native-readiness.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
@@ -1137,6 +1138,10 @@ export function createAccountPoolPlugin(
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
+    operations.nativeReadiness=async projectId=>{
+      const found=await nativeSessions.newChats(projectId);
+      return found&&nativeReadiness(found,projectId,now(),maintenance.nativeAdmission!=='open');
+    };
     operations.native={
       add:async({label,...extra})=>{
         const added=await addNativeAccount(label,extra);
