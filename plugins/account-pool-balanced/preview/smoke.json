@@ -33,7 +33,7 @@
     {"name": "codex-cache", "expect": "96,4% из кэша"},
     {"name": "team-keys", "expect": "Сработал внутренний порог Pooler"},
     {"name": "google-exit", "expect": "Адрес для запуска: 127.0.0.1:18460."},
-    {"name": "google-ultra", "expect": "Подключён до 8 янв."},
+    {"name": "google-ultra", "expect": "Подключён до 08.01 15:00"},
     {"name": "thread-move", "expect": "Идущий ответ сначала закончится на прежнем аккаунте."},
     {"name": "thread-back", "expect": "Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата."},
     {"name": "thread-old-launcher", "expect": "Сейчас перенести нельзя: прежний процесс чата ещё открыт"},

@@ -43,11 +43,11 @@ it("shows nothing where the launcher is not installed", async () => {
   expect(ui.container.innerHTML).toBe("");
 });
 
-it("says before the first sign-in which account Google expects and that nothing starts yet", async () => {
+it("says before the first sign-in which account Google expects and what is missing", async () => {
   const { ui } = setup({ login: null, projects: [] });
   expect((await ui.findByRole("status")).textContent).toBe("Не подключён");
-  expect(ui.getByText(/Google обещает пилот для личных @gmail\.com; с другим адресом может отказать/)).toBeTruthy();
-  expect(ui.getByText("Ни один проект не включён, поэтому модель не запускается.")).toBeTruthy();
+  expect(ui.getByText("Google обещает пилот для личных аккаунтов @gmail.com с подпиской Ultra. С другим адресом Google может отказать.")).toBeTruthy();
+  expect(ui.getByText("Включите хотя бы один проект, без этого модель не запустится.")).toBeTruthy();
   expect(ui.queryByRole("button", { name: "Выйти на этой машине" })).toBeNull();
 });
 
@@ -61,12 +61,12 @@ it.each([
 it("only warns about an address on another domain", async () => {
   const { ui } = setup(signedIn("someone@example.com"));
   expect((await ui.findByRole("status")).textContent).toBe("Подключён до T6");
-  expect(ui.getByText(/с другим адресом может отказать/)).toBeTruthy();
+  expect(ui.getByText("Адрес не @gmail.com: Google может отклонить запросы.")).toBeTruthy();
   expect(ui.queryByRole("alert")).toBeNull();
   cleanup();
   const good = setup(signedIn());
   await good.ui.findByRole("status");
-  expect(good.ui.queryByText(/с другим адресом может отказать/)).toBeNull();
+  expect(good.ui.queryByText(/Адрес не @gmail/)).toBeNull();
 });
 
 it("signs in and shows the result without a reload", async () => {
@@ -85,6 +85,7 @@ it("signs in and shows the result without a reload", async () => {
   await dialog.findByText("Вход выполнен");
   expect(rpc.submit).toHaveBeenCalledWith({ hostId: "host_one", loginId: ID, pasted: ADDRESS });
   expect(dialog.getByText("someone@gmail.com · Подключён до T7")).toBeTruthy();
+  expect(dialog.getByText("Включите хотя бы один проект, без этого модель не запустится.")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(ui.queryByRole("dialog")).toBeNull());
   expect(ui.getByRole("status").textContent).toBe("Подключён до T7");
@@ -156,6 +157,17 @@ it("allows and forbids projects one by one", async () => {
   fireEvent.click(ui.getByRole("switch", { name: "Разрешить Google AI Ultra в проекте Alpha" }));
   await ui.findByRole("button", { name: "Разрешённые проекты: 1" });
   expect(rpc.setProject).toHaveBeenLastCalledWith({ hostId: "host_one", projectId: "proj_a", enabled: false });
+});
+
+it("tells the next step only when it leads somewhere", async () => {
+  const step = "В новом чате разрешённого проекта выберите «OXI · Google AI Ultra».";
+  for (const [info, shown] of [[signedIn(), true], [{ ...signedIn(), projects: [] }, false], [signedIn("someone@gmail.com", 8 * DAY), false],
+    [{ login: null, projects: ["proj_a"] }, false], [{ ...signedIn(), projects: null }, false]] as const) {
+    const { ui } = setup(info as GoogleUltraInfo);
+    await ui.findByRole("status");
+    expect(ui.queryByText(step) !== null).toBe(shown);
+    cleanup();
+  }
 });
 
 it("shows an allowed project that BB no longer has, and a refused change", async () => {

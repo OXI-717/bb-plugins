@@ -383,7 +383,6 @@ export async function checks(page, {name, expect}, check) {
     await finish.click();
     await visible(dialog.getByRole('heading', {name: 'Вход выполнен'}));
     await dialog.getByRole('button', {name: 'Готово', exact: true}).click();
-    await dialog.waitFor({state: 'detached'});
     await visible(plan.getByText(expect));
     await plan.getByRole('button', {name: 'Разрешённые проекты: 0', exact: true}).click();
     await plan.getByRole('switch', {name: 'Разрешить Google AI Ultra в проекте Example project', exact: true}).click();

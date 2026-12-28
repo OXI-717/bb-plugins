@@ -50,6 +50,8 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
   const { info } = machine, login = info?.login ?? null;
   const until = login?.at == null ? null : login.at + LOGIN_TERM_MS;
   const over = until !== null && until <= Date.now();
+  // A damaged list has its own message.
+  const next = info?.projects == null ? null : info.projects.length === 0 ? t.noProjects : login !== null && !over ? t.nextChat : null;
   return <section aria-label={t.title} className="space-y-3">
     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
       <div className="min-w-0">
@@ -81,6 +83,7 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
             {login !== null && <Button size="sm" variant="outline" onClick={() => setDialog("logout")}>{t.signOut}</Button>}
           </div>
         </div>
+        {next !== null && <p className="text-xs font-medium">{next}</p>}
         <ProjectList key={machine.hostId} allowed={info.projects} load={rpc.projects} refresh={read.refresh}
           save={(projectId, enabled) => rpc.setProject({ hostId: machine.hostId, projectId, enabled })} />
       </>}
@@ -90,6 +93,7 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
         result={login === null ? null : <>
           <p className="[overflow-wrap:anywhere]">{[login.email, until === null ? null : t.until(time(until))].filter(Boolean).join(" · ")}</p>
           {foreign(login) && <p className="text-warning-text">{t.foreign}</p>}
+          {next !== null && <p className="font-medium">{next}</p>}
         </>} />}
       {dialog === "logout" && <LogoutDialog name={machine.name} logout={() => rpc.logout(machine.hostId)} settled={read.refresh} close={() => setDialog(null)} />}
     </Dialog>
@@ -121,7 +125,6 @@ function ProjectList({ allowed, load, save, refresh }: {
     setSaving(null);
   };
   return <div className="space-y-2">
-    {allowed?.length === 0 && <p className="text-xs text-warning-text">{t.noProjects}</p>}
     {allowed === null ? <p role="alert" className="text-xs text-destructive-text">{t.listUnusable}</p>
       : <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border border-border px-4">
         <CollapsibleTrigger className="flex w-full items-center gap-2 py-2.5 text-left text-sm font-medium text-foreground">

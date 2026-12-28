@@ -8,7 +8,7 @@
 - Each refusal by Google has its own text: a ban by the administrator of the domain, an account that is not let in, no access to the plan, a stale code, no connection. **Sign in with another account** starts anew with one click, and the Google page always asks for the account.
 - Google promises the pilot to personal `@gmail.com` accounts. Another address is not blocked, the page only says that Google may refuse it.
 - The section shows until when the sign-in lasts: Google asks for a new one every seven days.
-- **Allowed projects** are switched on one by one. Next to the switches stands the warning that Google may read prompts and code and train models on them. Nothing is allowed by default, the page says that the model does not start then, and an existing list is kept.
+- **Allowed projects** are switched on one by one. Next to the switches stands the warning that Google may read prompts and code and train models on them. Nothing is allowed by default and an existing list is kept. The page tells the next step: switch on a project, then choose **OXI · Google AI Ultra** in a new chat.
 - The sign-in runs in the client on its machine and the tokens stay there. Pooler neither stores nor logs the pasted address. `bb pool journal` records sign-ins, sign-outs and changes of the list. See [Google AI Ultra](docs/google-ultra.md).
 ## 0.4.182
 
