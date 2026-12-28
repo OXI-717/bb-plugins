@@ -155,7 +155,7 @@ function lostText({ reason, at, pending, to, by, because, from }: NonNullable<Na
 /** Where a chat goes by itself with its next message, or why it stays. */
 export function autoMoveText({ to, blocked, until }: NativeAutoMove, t?: Copy): string {
   const resolved = activeCopy(t), th = resolved.nativeView.thread;
-  if (to) return th.autoWill(to.label ?? resolved.common.googleAccount);
+  if (to) return `${th.autoWill(to.label ?? resolved.common.googleAccount)} ${resolved.nativeThreadMove.losesHistory}`;
   if (blocked === "unconfirmed") return resolved.nativeThreadMove.blocked[blocked];
   return th.autoStays[blocked!](until ? th.autoFrom(clock(until, Date.now(), resolved.locale)) : "");
 }

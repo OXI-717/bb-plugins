@@ -542,13 +542,16 @@ describe("the settings of a Google account go through the calls of the other acc
       expect(dialog.getByText("Чатов на этом аккаунте: 3.")).toBeTruthy();
       expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringContaining("Чат 1Витрина · идёт ответ"),
         expect.stringContaining("Чат 2Витрина · без дела · в очереди сообщений: 2"), expect.stringContaining("не умеет останавливаться по просьбе Pooler")]);
-      expect(dialog.getByText(/^Агент забудет переписку/)).toBeTruthy();
+      expect(dialog.getByText("Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.")).toBeTruthy();
+      expect(dialog.getByText("Идущий ответ сначала закончится на прежнем аккаунте.")).toBeTruthy();
       fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
       await closed(slot);
       expect(orders(slot)).toEqual([]);
     });
     it("switches off only, and leaves the chats where they are", async () => {
       const { slot, dialog } = await ask([waiting("1")]);
+      // Nothing is being answered here.
+      expect(dialog.queryByText(/Идущий ответ/)).toBeNull();
       fireEvent.click(dialog.getByRole("button", { name: "Только выключить" }));
       await closed(slot);
       expect(orders(slot)).toEqual([off]);
@@ -590,7 +593,7 @@ describe("the settings of a Google account go through the calls of the other acc
         waiting("3", { autoMove: { because: "closed", blocked: "launcher" } })] }) });
       const dialog = within(await slot.findByRole("dialog", { name: "Выключить native@example.com?" }));
       expect(dialog.getByText("Сами перейдут на second@example.com со следующим сообщением: 2.")).toBeTruthy();
-      expect(dialog.getByText(/^Прежнего разговора агент помнить не будет/)).toBeTruthy();
+      expect(dialog.getByText("Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.")).toBeTruthy();
       expect(dialog.getByText("Останутся ждать этот аккаунт: 1.")).toBeTruthy();
       expect(dialog.getAllByRole("listitem").map(item => item.textContent)).toEqual([expect.stringMatching(/^Чат 3.*Pooler сам попробует снова(?!.*не умеет останавливаться)/)]);
       expect(dialog.queryByRole("combobox")).toBeNull();
@@ -784,8 +787,8 @@ describe("a Google account in the thread header", () => {
     expect(ui.queryByText(/готов|Тред закреплён/)).toBeNull();
   });
   it.each([
-    [{ closed: "off", autoMove: { because: "closed", to: { label: "second@example.com" } } }, "аккаунт выключен, чат перейдёт сам", /Со следующим сообщением чат сам перейдёт на second@example\.com\. Прежнего разговора агент помнить не будет\./, false],
-    [{ autoMove: { because: "quota", to: { label: "second@example.com" } }, refused: { reason: "exhausted", opensAt: null, at: PREVIEW_NOW } }, "лимит исчерпан, чат перейдёт сам", /чат сам перейдёт на second@example\.com/, false],
+    [{ closed: "off", autoMove: { because: "closed", to: { label: "second@example.com" } } }, "аккаунт выключен, чат перейдёт сам", /Чат сам перейдёт на second@example\.com со следующим сообщением\. Прежний разговор агент помнить не будет/, false],
+    [{ autoMove: { because: "quota", to: { label: "second@example.com" } }, refused: { reason: "exhausted", opensAt: null, at: PREVIEW_NOW } }, "лимит исчерпан, чат перейдёт сам", /Чат сам перейдёт на second@example\.com/, false],
     [{ closed: "off", autoMove: { because: "closed", blocked: "no-target", until: PREVIEW_NOW + 3_600_000 } }, "аккаунт выключен, чат ждёт", /Перейти чату некуда.* Не раньше 16:00\./, true],
     [{ closed: "off", autoMove: { because: "closed", blocked: "cooldown", until: null } }, "аккаунт выключен, чат ждёт", /Чат недавно уже переходил сам/, true],
     // The advice to update the launcher is for a move by hand: here Pooler goes on trying.
@@ -813,7 +816,11 @@ describe("a Google account in the thread header", () => {
     // The header has no room for the whole state beside the account name.
     expect(button.textContent).toBe("native@example.com · чат перейдёт сам");
     fireEvent.click(button);
-    expect((await ui.findAllByText(/чат сам перейдёт на second@example\.com/)).length).toBe(1);
+    const section = within(await ui.findByRole("region", { name: "Выбор аккаунта" }));
+    // That is the first thing said; a move by hand comes after it and does not warn again.
+    expect(section.getAllByText(/./, { selector: "p" }).map(line => line.textContent)).toEqual([
+      "Чат сам перейдёт на second@example.com со следующим сообщением.", "Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата."]);
+    expect(ui.queryAllByText(/помнить не будет/).length).toBe(1);
     expect(ui.getByRole("button", { name: /Перенести на second@example\.com/ })).toBeTruthy();
   });
 });
@@ -845,8 +852,7 @@ describe("moving a begun chat to another account", () => {
     fireEvent.click(second);
     const confirm = within(section.getByRole("group", { name: "Подтверждение переноса" }));
     expect(confirm.getByText("Ещё не перенесено.").parentElement!.contains(confirm.getByRole("button", { name: "Перенести чат" }))).toBe(true);
-    expect(section.getByText(/Агент забудет переписку.*Сообщения в BB останутся: на новом аккаунте агент сначала прочитает ленту и файлы чата\./)).toBeTruthy();
-    expect(section.getByText(/со следующего сообщения\. До него чат можно вернуть без потерь\./)).toBeTruthy();
+    expect(confirm.getAllByText(/./, { selector: "p" }).map(line => line.textContent)).toEqual(["Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.", "Ещё не перенесено."]);
     fireEvent.click(section.getByRole("button", { name: "Отмена" }));
     expect(section.queryByRole("group", { name: "Подтверждение переноса" })).toBeNull();
     expect(moves(ui)).toEqual([]);
@@ -875,14 +881,15 @@ describe("moving a begun chat to another account", () => {
   });
 
   it.each([
-    ["ended", /со следующего сообщения\. До него чат можно вернуть без потерь\./],
-    ["active", /Идущий ответ закончится на прежнем аккаунте, затем процесс там остановится\. Сообщение, отправленное раньше этого, ещё получит ответ там\./],
-    ["queued", /Сообщение, которое сейчас ждёт места, не запустится: отправьте его ещё раз\./],
-  ] as const)("says when the move takes effect: %s", async (phase, text) => {
+    ["ended", null],
+    ["active", "Идущий ответ сначала закончится на прежнем аккаунте."],
+    ["queued", "Сообщение, которое сейчас ждёт места, не запустится: отправьте его ещё раз."],
+  ] as const)("names a reply or a message that the move meets, and nothing else: %s", async (phase, text) => {
     const ui = show("first", undefined, undefined, phase);
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     fireEvent.click(await ui.findByRole("button", { name: /^second@example\.com/ }));
-    expect(ui.getByText(text)).toBeTruthy();
+    expect(within(ui.getByRole("group", { name: "Подтверждение переноса" })).getAllByText(/./, { selector: "p" }).map(line => line.textContent))
+      .toEqual(["Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.", ...(text ? [text] : []), "Ещё не перенесено."]);
   });
 
   it.each([
@@ -906,7 +913,7 @@ describe("moving a begun chat to another account", () => {
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     fireEvent.click(await ui.findByRole("button", { name: /^first@example\.com/ }));
     expect(ui.getByText("Чат вернётся на аккаунт, где хранится память агента. Ничего не потеряется.")).toBeTruthy();
-    expect(ui.queryByText(/Агент забудет/)).toBeNull();
+    expect(ui.queryByText(/помнить не будет/)).toBeNull();
     fireEvent.click(ui.getByRole("button", { name: "Перенести чат" }));
     await waitFor(() => expect(moves(ui)).toHaveLength(1));
   });
@@ -941,7 +948,7 @@ describe("a chat whose account is closed", () => {
   const open_ = { state: "open", opensAt: null } as const;
   const second: Choice = { accountId: "second", label: "second@example.com", role: "reserve", admission: open_ };
   const third: Choice = { accountId: "third", label: "third@example.com", role: "primary", admission: { state: "exhausted", opensAt: null } };
-  const consent = /Агент забудет переписку/;
+  const consent = "Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.";
   const show = async (accounts: Choice[], { closed = "off", move, reading }: { closed?: "off" | "denied"; move?: Answer; reading?: () => Promise<never> } = {}) => {
     let current = "first";
     const native = (): NativeThreadChoices => current === "first" ? { currentAccountId: "first", closed, accounts, refusedTurn: true } : { currentAccountId: current, accounts };

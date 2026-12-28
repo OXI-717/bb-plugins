@@ -23,12 +23,12 @@ export function moveErrorText(cause: unknown, tm: Copy["nativeThreadMove"]) {
 }
 
 /** Asks only where a turn is waiting to be repeated: the work may have been done elsewhere by now. */
-export function RepeatField({ count, of, checked, disabled, onChange }: { count: number; of: number; checked: boolean; disabled: boolean; onChange: (repeat: boolean) => void }) {
+export function RepeatField({ asks, checked, disabled, onChange }: { asks: boolean; checked: boolean; disabled: boolean; onChange: (repeat: boolean) => void }) {
   const tm = useCopy().nativeThreadMove, id = useId();
-  return count === 0 ? null : <div>
+  return !asks ? null : <div>
     <label className="pool-settings-toggle flex min-h-11 items-center gap-2"><input type="checkbox" className="h-4 w-4 shrink-0" aria-describedby={id} checked={checked} disabled={disabled}
       onChange={event => onChange(event.target.checked)} />{tm.repeat}</label>
-    <p id={id} className="text-muted-foreground">{tm.repeatHelp(count, of === 1)}</p>
+    <p id={id} className="text-muted-foreground">{tm.repeatHelp}</p>
   </div>;
 }
 
@@ -75,12 +75,15 @@ export function NativeThreadMove({ threadId, phase, autoMove, choices: { current
     } catch (cause) { setError({ cause }); }
     finally { setPending(false); }
   };
-  const whenText = phase === "active" ? tm.when.active : phase === "queued" ? tm.when.queued : closed ? t.nativeWaitingChats.after : tm.when.default;
+  const whenText = phase === "active" ? t.nativeWaitingChats.after : phase === "queued" ? tm.queued : null;
+  /** The chat goes by itself: that is the news of this window, and a move by hand comes after it. */
+  const goes = !done && autoMove?.to ? autoMove.to.label ?? t.common.googleAccount : null;
   const list = closed ? others : accounts;
   return <section aria-label={tm.sectionAria} className="min-w-0 space-y-2 text-sm">
     {doneNote}
-    {closed && <p className="font-medium">{autoMove?.to || others.length === 0 ? tm.closedAuto[closed] : tm.closed[closed]}</p>}
-    {autoMove && !doneNote && <p>{autoMoveText(autoMove, t)}</p>}
+    {goes !== null && <><p className="font-medium">{t.nativeView.thread.autoWill(goes)}</p><p>{tm.losesHistory}</p></>}
+    {closed && goes === null && <p className="font-medium">{others.length === 0 ? tm.closedAuto[closed] : tm.closed[closed]}</p>}
+    {autoMove && !doneNote && goes === null && <p>{autoMoveText(autoMove, t)}</p>}
     {closed && others.length === 0 && !autoMove && <p>{tm.nowhere}</p>}
     {(!closed || others.length > 1) && <>
       <p>{closed ? tm.target : tm.heading}</p>
@@ -93,18 +96,18 @@ export function NativeThreadMove({ threadId, phase, autoMove, choices: { current
       </div>
     </>}
     {reasons.map(reason => <p key={reason} className="text-muted-foreground">{tm.blocked[reason]}</p>)}
-    {target && <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="space-y-2 rounded-md border border-warning/40 p-3 pb-0">
+    {target && <div ref={confirmation} role="group" aria-label={tm.confirmAria} className={cn("space-y-2", goes === null && "rounded-md border border-warning/40 p-3 pb-0")}>
       {target.keepsHistory ? <p>{tm.keepsHistory}</p> : <>
-        <p>{tm.losesHistory}</p>
-        <p className="text-muted-foreground">{whenText}</p>
+        {goes === null && <p>{tm.losesHistory}</p>}
+        {whenText && <p className="text-muted-foreground">{whenText}</p>}
       </>}
-      <RepeatField count={refusedTurn ? 1 : 0} of={1} checked={repeat} disabled={pending} onChange={setRepeat} />
+      <RepeatField asks={!!refusedTurn} checked={repeat} disabled={pending} onChange={setRepeat} />
       {/* However long the text above is, the button and what came of it stay in sight. */}
       <div className="sticky bottom-0 space-y-2 bg-background pb-3 pt-1">
         {error && <p role="alert" className="text-destructive-text">{moveErrorText(error.cause, tm)}</p>}
         {!closed && <p className="font-medium text-warning-text">{tm.notYet}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant={autoMove?.to ? "outline" : undefined} className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" disabled={pending} onClick={() => void confirm(target.accountId)}>
+          <Button size="sm" variant={goes !== null ? "outline" : undefined} className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" disabled={pending} onClick={() => void confirm(target.accountId)}>
             {pending ? tm.moving : closed ? tm.moveTo(nameOf(target)) : tm.moveButton}</Button>
           {!closed && <Button size="sm" variant="outline" className="h-auto min-h-9" disabled={pending} onClick={() => { setTargetId(null); setError(null); }}>{t.common.cancel}</Button>}
         </div>

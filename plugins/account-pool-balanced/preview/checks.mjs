@@ -29,7 +29,7 @@ async function threadChecks(page, {name, expect}, check) {
     await page.locator('button[aria-label="Подписка треда: second@example.com · готов"]').waitFor({state: 'attached'});
     await move.getByRole('button', {name: /^first@example\.com/}).click();
     await visible(confirm.getByText('Чат вернётся на аккаунт, где хранится память агента. Ничего не потеряется.'));
-    check(!(await confirm.innerText()).includes('Агент забудет'), 'going back threatens a loss');
+    check(!(await confirm.innerText()).includes('помнить не будет'), 'going back threatens a loss');
     return;
   }
   if (name === 'thread-old-launcher') {
@@ -372,7 +372,7 @@ export async function checks(page, {name, expect}, check) {
   if (name === 'closed-chats') {
     await agy.getByRole('button', {name: 'Действия: native@example.com', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Выключить', exact: true}).click();
-    const forgets = 'Агент забудет переписку: она хранится на прежнем аккаунте. Сообщения в BB останутся: на новом аккаунте агент сначала прочитает ленту и файлы чата.';
+    const forgets = 'Прежний разговор агент помнить не будет, сначала прочитает ленту и файлы чата.';
     const question = page.getByRole('dialog', {name: 'Выключить native@example.com?'});
     await visible(question.getByText('Чатов на этом аккаунте: 4.', {exact: true}));
     check(await question.getByRole('listitem').count() === 4, 'a chat is not named');

@@ -62,7 +62,7 @@ export function NativeDisableAccount({ name, accountId, chats, enabled, busy, er
     </p> : auto ? <div className="min-w-0 space-y-3 text-sm">
       <p><strong>{w.count(chats.length)}</strong></p>
       {[...goes].map(([label, count]) => <p key={label}>{w.auto(count, label)}</p>)}
-      {goes.size > 0 && <p className="text-muted-foreground">{w.autoNote}</p>}
+      {goes.size > 0 && <p className="text-muted-foreground">{tm.losesHistory}</p>}
       {waits.length > 0 && <>
         <p className="text-warning-text">{w.wait(waits.length)}</p>
         <ul className="space-y-2">{waits.map(chat => <li key={chat.id} className="border-t pt-2 [overflow-wrap:anywhere]">
@@ -77,8 +77,8 @@ export function NativeDisableAccount({ name, accountId, chats, enabled, busy, er
         <ChatTargetField moves={moves} disabled={busy} />
         {target && movable.length > 0 && <>
           <p>{moves.keepsHistory(movable) ? tm.keepsHistory : tm.losesHistory}</p>
-          <p className="text-muted-foreground">{t.nativeWaitingChats.after}</p>
-          <RepeatField count={refusedTurns(movable)} of={movable.length} checked={moves.repeat} disabled={busy} onChange={moves.setRepeat} />
+          {movable.some(chat => chat.state === "running") && <p className="text-muted-foreground">{t.nativeWaitingChats.after}</p>}
+          <RepeatField asks={refusedTurns(movable) > 0} checked={moves.repeat} disabled={busy} onChange={moves.setRepeat} />
         </>}
       </section>
       <ChatList chats={chats} moves={moves} />

@@ -127,8 +127,8 @@ export function NativeWaitingChats({ accountId, changed, access }: { accountId: 
   const question = target && selected.length > 0 && <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="w-full space-y-2 rounded-md bg-muted/40 p-3">
     <p>{single ? w.confirmOne(target.label ?? t.common.googleAccount) : w.confirm(selected.length, target.label ?? t.common.googleAccount)}</p>
     <p>{moves.keepsHistory(selected) ? tm.keepsHistory : tm.losesHistory}</p>
-    <p className="text-muted-foreground">{w.after}</p>
-    <RepeatField count={refusedTurns(selected)} of={selected.length} checked={moves.repeat} disabled={moving} onChange={moves.setRepeat} />
+    {selected.some(chat => chat.state === "running") && <p className="text-muted-foreground">{w.after}</p>}
+    <RepeatField asks={refusedTurns(selected) > 0} checked={moves.repeat} disabled={moving} onChange={moves.setRepeat} />
     <div className="flex flex-wrap items-center gap-2">
       <Button size="sm" disabled={moving} onClick={() => void move()}>{progress ? w.progress(progress.done + 1, progress.total) : w.confirmButton(selected.length)}</Button>
       <Button size="sm" variant="outline" disabled={moving} onClick={() => setAsked(null)}>{t.common.cancel}</Button>
