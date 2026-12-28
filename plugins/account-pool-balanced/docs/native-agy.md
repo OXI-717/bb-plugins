@@ -607,8 +607,8 @@ primary ones cannot and shortly before its weekly reset, both within the cap of 
 
 A chat that has begun stays with its account. The official client keeps the
 history of a chat in the private profile of one account, and another account cannot
-read it. If that account is closed, the chat is refused with the reason and the time, and goes on
-there later. Pooler never moves it on its own. For the same reason the pool's cap of a reserve
+read it. If that account takes no more chats, the next message waits, or Pooler moves the chat when the owner has
+allowed that: see [Moves that Pooler makes itself](#moves-that-pooler-makes-itself). Because of the history the pool's cap of a reserve
 account holds back new chats only: one that has begun there goes on until the quota is used up. A
 limit that the owner has set for the account holds back both.
 
@@ -654,6 +654,53 @@ A chat without an open process can be moved with any launcher. So can a chat tha
 Chats from before this record keep the account that Pooler 0.4.160 had stored for them. If it had
 stored none, the first launch chooses an account like a new chat.
 
+### Moves that Pooler makes itself
+
+With `pinnedFailover` on (`bb pool config set pinnedFailover true`, off by default) a chat that has begun goes to another account by
+itself when its own one does not take its next message. As with a move by the owner, the agent does not remember the chat there. With
+`pinnedFailover` off nothing in this section applies: such a message waits.
+
+A chat is moved only when it has something to do: a message waits for it, or its last turn was refused before it started. A
+running answer is always finished first. The reasons, `because` in all answers:
+
+- `closed`: the account is switched off, also on the machine of the chat, or closed to its project. The chat leaves at the earliest ten
+  seconds after that change (after a start of Pooler: ten seconds after the start), so that a short switch-off costs it nothing.
+- `quota`: an ordinary launch is refused by the five-hour window, the week or a limit of the owner.
+- `schedule`: the account is outside its hours.
+
+A full account, a VPN Guard that does not answer, a stop that is not confirmed and an unknown quota are no reasons. The message waits
+there as before.
+
+The new account is the one that a new chat of the same project and machine would get. It has to take the chat right now: project, machine,
+autopilot, quota, a free slot and the network check. Pooler checks all of it before the move, and the reason once more in the
+step that makes the move. If the owner moves the chat or opens its account meanwhile, Pooler does nothing.
+
+A chat does not return because its former account is open again. Only a new reason moves it again, for `quota` and `schedule` at the earliest
+six hours after the last move that Pooler made. There is no such limit for `closed`, nor for the way back before the chat has
+started on the new account: its history is still there, so nothing is lost. The time is stored with the chat and survives a restart.
+
+An idle process that stays open and does not stop when asked (`launcher` above, as on a Mac that keeps it warm between prompts) is no
+obstacle: Pooler stops the chat in BB, makes sure that the process has ended, and then moves the chat. If the process is still
+there, the message waits with `launcher`, and Pooler tries again after a minute.
+
+If the chat cannot be moved, its message waits and the queue of BB names the reason. No turn is started for nothing. `blocked` says why:
+
+- `no-target`: no other account can take the chat now. `until` is the first time by the clock that can change it, or `null`.
+- `cooldown`: the six hours are not over. `until` is their end, or an earlier opening of its own account.
+- `launcher`: its process is still open after the stop. `unconfirmed`: as for a move by the owner, see above.
+
+Such a message is checked again within a minute, and at once when an account is changed.
+
+A turn that the launcher refused before its start is repeated once on the new account, by the rules
+[below](#chats-of-a-closed-account): not after 24 hours, not when somebody stopped it, not for automations and workflows. This covers
+`chat-account-unavailable`, `quota-exhausted` and `quota-reserved`. The launcher does not name the schedule yet, so a turn refused
+for that is not repeated; it can only get that far with **Send now**. A turn that Google ended half way is never repeated,
+because it may have done something already; then the next message moves the chat.
+
+`autoMove` in `thread.account` and in `native.accountChats` tells what happens to the next message: `to`, and `at` while the ten seconds run, or `blocked`.
+In the list of an account that is on, it tells what would happen if the account were switched off now. After the move `historyLost`
+has `by: "pool"`, `because` and `from`. `bb pool journal` shows every such move with the source `pooler`, the reason and both accounts.
+
 ### Chats of a closed account
 
 An account can be switched off, or closed to a project, while chats have their history on it. The next message of such a chat
@@ -661,7 +708,7 @@ does not start and does not fail: Pooler holds it in the queue of BB (`message.d
 an agent and an automation are treated alike. The message goes out by itself
 
 - when the account serves the chat again, or
-- when the owner has moved the chat, then with the new account and without the agent's memory.
+- when the owner or [Pooler itself](#moves-that-pooler-makes-itself) has moved the chat, then with the new account and without the agent's memory.
 
 If the change is made while Pooler is away, the message goes out after the start. Every held message is also checked again
 every five minutes. If the state of the account cannot be read, the message is held for ten seconds and checked again.
@@ -686,18 +733,19 @@ The header of such a chat says that the account is off, or closed to the chat, a
 (`closed`: `off` or `denied` in `thread.account` and in the `native` part of `thread.accountChoices`).
 
 The row of the account shows how many chats wait (`native.waitingChats`, one call for all accounts; the page repeats it every minute).
+Chats that Pooler moves with their next message are not counted.
 The open card lists them, without archived ones, and can move one or all of them. The same list:
 
 ```sh
 bb pool account chats [<account-id>] --json
 ```
 
-`waiting` is their number. `state` is `running`, `failed` or `idle`, `queued` counts the messages in the queue, and `choices` names the
+`waiting` is the number of chats that wait; those with `to` in `autoMove` are listed too, but move by themselves. `state` is `running`, `failed` or `idle`, `queued` counts the messages in the queue, and `choices` names the
 accounts a chat can go to, with `blocked` where it cannot go now. `refusedTurn` marks a chat whose last turn would be repeated. `native.accountChats` returns every chat of one account,
-`closed` marks those that wait. Only the owner's page may call it.
+`closed` marks those whose account does not serve them. Only the owner's page may call it.
 
 Before the page switches off an account that has chats, it lists them with their state, also those that go on for now, and offers
-two ways. **Disable only** leaves them here to wait. **Disable and move the chats** switches the account off first, so that nothing new
+two ways. **Disable only** leaves them here: they wait, or move with their next message if `pinnedFailover` is on. **Disable and move the chats** switches the account off first, so that nothing new
 starts on it, and then moves one chat after another to the chosen account. If the account cannot be switched off, nothing is moved.
 A chat that cannot be moved, or whose move is refused, is named with the reason and waits in the card. An account without chats is
 switched off without a question.

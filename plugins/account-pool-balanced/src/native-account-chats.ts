@@ -40,7 +40,7 @@ export async function listAccountChats(sdk:Sdk,homes:(scopes:NativeThreadScope[]
     if(!home||await bypassed(thread.id))return null;
     return {id:thread.id,accountId:home.accountId,title:(thread.title??thread.titleFallback)?.trim()||null,project:projects.get(thread.projectId)||null,
       state:thread.status==='error'?'failed':thread.status==='idle'?'idle':'running',queued:waiting.filter(row=>row.threadId===thread.id&&!isOvertaken(row)).length,
-      closed:home.closed,choices:home.accounts,...(await repeats(thread,signal)?{refusedTurn:true}:{})};
+      closed:home.closed,choices:home.accounts,...(home.autoMove?{autoMove:home.autoMove}:{}),...(await repeats(thread,signal)?{refusedTurn:true}:{})};
   }));
   return {chats:chats.filter(chat=>chat!==null)};
 }

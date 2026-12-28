@@ -8,6 +8,7 @@ import {
 } from "./contracts.js";
 import { clientLimitsSchema } from "./client-limits.js";
 import { clientAccountScopeSchema } from "./client-scope.js";
+import { nativeMoveCauseSchema } from "./native-accounts.js";
 import { nativeManagementAuditSchema, type NativeManagementActor, type NativeManagementAudit } from "./native-management-wire.js";
 
 /** Additive-only table so rollback to 0.4.171 leaves every existing table and migration intact. */
@@ -21,9 +22,10 @@ CREATE INDEX IF NOT EXISTS pool_admin_journal_target ON pool_admin_journal (targ
 
 export const ADMIN_JOURNAL_MAX_ROWS = 2_000, ADMIN_JOURNAL_MAX_BYTES = 2 * 1024 * 1024, ADMIN_JOURNAL_MAX_ENTRY_BYTES = 16 * 1024;
 export const NATIVE_MANAGEMENT_AUDIT_KEY = "native-agy-management-audit-v1";
-export const adminJournalOriginSchema = z.enum(["bb-client", "operator-cli"]);
+/** `pooler`: the plugin itself, without anybody's order. */
+export const adminJournalOriginSchema = z.enum(["bb-client", "operator-cli", "pooler"]);
 export const adminJournalOutcomeSchema = z.enum(["ok", "refused"]);
-export type AdminJournalActor = NativeManagementActor;
+export type AdminJournalActor = Omit<NativeManagementActor, "origin"> & { origin: z.infer<typeof adminJournalOriginSchema> };
 
 export const adminJournalActionSchema = z.enum([
   "account.add", "account.remove", "account.enable", "account.disable", "account.role", "account.priority",
@@ -86,7 +88,7 @@ const FIELD_SCHEMAS = {
   codexHostCatalogs: z.array(z.object({ hostId: safeId, projectId: safeId }).strict()).max(64), weeklyRule: weeklyRuleSchema.nullable(),
   egressRef: egressRef.nullable(), transport: z.enum(["ssh-connect", "http-connect"]), proxyHost: cleanHost,
   retired: z.boolean(), displayName: z.string().min(1).max(120).nullable(), timezone: z.string().min(1).max(80).nullable(),
-  hostId: safeId, threadId: safeId, bypassed: z.boolean(), selectedAccountId: accountRefSchema.nullable(),
+  hostId: safeId, threadId: safeId, bypassed: z.boolean(), selectedAccountId: accountRefSchema.nullable(), moveReason: nativeMoveCauseSchema,
   projectId: safeId.nullable(), purpose: z.literal("autopilot").nullable(), quotaException: z.boolean(),
   accountScope: clientAccountScopeSchema.nullable(), clientLimits: clientLimitsSchema.nullable(),
   remoteUrl: cleanUrl.nullable(), executorId: accountRefSchema, maxConcurrentSessions: z.number().int().min(1).max(24),

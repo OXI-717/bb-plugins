@@ -22,14 +22,16 @@ function keyed(entries:[string,unknown][]=[]){
     set:async(key:string,value:unknown)=>{data.set(key,structuredClone(value));}};
 }
 type Reply={status:number;leaseId?:string;state?:string;ttlMs?:number;stopIfIdle?:true;error?:string;opensAt:string|null;wait?:{reason:string}};
-async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<string,object>}={}){
+async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<string,object>,autoMoves=false}={}){
   let now=START;
   const readings=new Map<string,NativeQuotaView|undefined>(),busy=new Set<string>(),rejections:NativeHttpRejection[]=[];
+  const network=vi.fn(async(_hostId:string)=>{});
   const turnState=vi.fn(async({threadId}:{threadId:string})=>({finished:!busy.has(threadId),since:Number(threadId.split('-').at(-1))||0}));
   const start=async()=>{
     // Guard has confirmed the machine as direct. Only a launcher that asks for the long term gets it.
-    const next=new NativeSessions(kv,()=>now,async(_hostId,_caller,budget)=>{if(budget)budget.direct=true;});
+    const next=new NativeSessions(kv,()=>now,async(hostId,_caller,budget)=>{await network(hostId);if(budget)budget.direct=true;});
     next.turnState=turnState;
+    next.autoMoves=()=>autoMoves;
     await next.initialize();
     next.setQuotaSource(accountId=>readings.get(accountId));
     return next;
@@ -49,7 +51,7 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
     return {status:response.status,opensAt:response.headers.get('x-bb-native-opens-at'),...await response.json() as object};
   };
   const target={
-    kv,readings,busy,turnState,rejections,update,send,
+    kv,readings,busy,network,turnState,rejections,update,send,
     get sessions(){return sessions;},now:()=>now,at:(value:number)=>{now=value;},
     /** An update stops the old version first; a crash does not. */
     restart:async(how:'update'|'crash'='update')=>{if(how==='update')await sessions.close();sessions=await start();},
@@ -1074,5 +1076,215 @@ describe('stored state',()=>{
     await next.initialize();
     expect(unreadable).toHaveBeenCalledOnce();
     expect((await next.accounts()).accounts[0]).toMatchObject({cap:null});
+  });
+});
+
+describe('a chat that Pooler moves itself',()=>{
+  const SIX=6*HOUR,chat={hostId:'host-one',projectId:'project-one',threadId:'thread-1'};
+  /** `one` has served the chat, which now waits for its next message. */
+  async function begun({names=['one','two'],extra={} as Record<string,object>,autoMoves=true}={}){
+    const target=await fixture({names,extra,autoMoves});
+    const {leaseId}=await target.launch('thread-1');
+    await target.release('thread-1',leaseId!);
+    return {target,
+      off:(name:string,enabled=false)=>target.sessions.configure(executor(name,{...extra[name],enabled})),
+      /** A measurement of this moment. */
+      read:(name:string,short:number,week=10)=>{const now=target.now();target.readings.set(`account-${name}`,{observedAt:now,rows:[
+        {group:'Gemini Models',window:'fiveHour',remainingPercent:100-short,resetAt:now+2*HOUR},
+        {group:'Gemini Models',window:'weekly',remainingPercent:100-week,resetAt:START+80*HOUR}]});},
+      move:(who:Pick<NativeCaller,'purpose'>={})=>target.sessions.autoMove({...chat,...who}),
+      next:async()=>(await target.sessions.chatHome(chat))!.autoMove,
+      /** The next message starts and ends there. */
+      serve:async()=>{const {executorId,status,leaseId}=await target.launch('thread-1');if(leaseId)await target.release('thread-1',leaseId);return [executorId,status];}};
+  }
+  type Begun=Awaited<ReturnType<typeof begun>>;
+
+  it.each<[string,string,(f:Begun)=>unknown]>([
+    ['five hours','quota',f=>f.read('one',100)],
+    ['the week','quota',f=>f.read('one',10,100)],
+    ['a cap','quota',async f=>{await f.target.cap('one');f.read('one',70);}],
+    ['the schedule','schedule',f=>f.target.sessions.setPolicy('account-one',{enabled:true,fiveHourKeep:null,weeklyKeep:null,reserveDrainHours:null,schedule:{timeZone:'UTC',intervals:[{days:[0,1,2,3,4,5,6],start:'00:00',end:'00:01'}]}})],
+    ['the switch','closed',f=>f.off('one')],
+    ['the project','closed',f=>f.target.sessions.configure(executor('one',{projectIds:['project-two']}))],
+    ['the machine','closed',f=>f.target.sessions.configure(executor('one',{callerIds:['host-two']}))],
+  ])('leaves an account that is closed by %s, and starts on the other one',async(_name,because,close)=>{
+    const f=await begun();
+    expect(await f.next()).toBeUndefined();
+    await close(f);
+    if(because==='closed'){
+      // A short switch-off costs the chat nothing.
+      expect(await f.next()).toMatchObject({because,to:{accountId:'account-two'},at:START+10_000});
+      expect(await f.move()).toBeNull();
+      f.target.at(START+10_000);
+    }
+    expect(await f.next()).toEqual({because,to:{accountId:'account-two'}});
+    expect(await f.move()).toEqual({because,from:'account-one',to:'account-two'});
+    expect(await f.move()).toBeNull();
+    expect(await f.target.header('thread-1')).toMatchObject({historyLost:{reason:'moved',pending:true,by:'pool',because}});
+    expect(f.target.sessions.startsWithoutMemory('thread-1')).toBe(because);
+    expect(await f.serve()).toEqual(['executor-two',200]);
+    expect(await f.target.header('thread-1')).toMatchObject({historyLost:{pending:false,by:'pool',because}});
+    expect(f.target.sessions.startsWithoutMemory('thread-1')).toBeNull();
+  });
+
+  it('stays when only a slot, the quota reading or the switch of the owner is missing',async()=>{
+    const f=await begun();
+    const busy=await f.target.acquire('thread-2');
+    expect(busy).toMatchObject({state:'active'});
+    expect(await f.next()).toBeUndefined();expect(await f.move()).toBeNull();
+    f.target.readings.delete('account-one');
+    expect(await f.next()).toBeUndefined();expect(await f.move()).toBeNull();
+    // Its process has not been seen for long: the end is not confirmed.
+    f.target.at(START+HOUR);
+    expect(await f.next()).toBeUndefined();expect(await f.move()).toBeNull();
+    expect(await f.target.owner('thread-1')).toBe('account-one');
+    const off=await begun({autoMoves:false});
+    off.read('one',100);
+    expect(await off.next()).toBeUndefined();expect(await off.move()).toBeNull();
+    f.read('one',100);
+    expect(await f.move()).toMatchObject({to:'account-two'});
+  });
+
+  it('stays while no other account takes it, and names the first time that can change that',async()=>{
+    const f=await begun();
+    f.read('one',10,100);f.read('two',100);
+    for(let poll=0;poll<200;poll++)expect(await f.move()).toBeNull();
+    expect(await f.next()).toEqual({because:'quota',blocked:'no-target',until:START+2*HOUR});
+    f.read('two',10);
+    const {leaseId}=await f.target.acquire('thread-2','two');
+    // A slot has no time of its own.
+    expect(await f.next()).toEqual({because:'quota',blocked:'no-target',until:null});
+    expect(await f.move()).toBeNull();
+    expect(await f.target.owner('thread-1')).toBe('account-one');
+    await f.target.release('thread-2',leaseId!);
+    expect(await f.move()).toMatchObject({to:'account-two'});
+  });
+
+  it('goes only where a new chat of its project, machine and kind may go',async()=>{
+    for(const extra of [{projectIds:['project-two']},{callerIds:['host-two']}]){
+      const f=await begun({extra:{two:extra}});
+      f.read('one',100);
+      expect(await f.next()).toMatchObject({blocked:'no-target'});
+      expect(await f.move()).toBeNull();
+    }
+    const f=await begun({extra:{two:{autopilotAllowed:false}}});
+    f.read('one',100);
+    expect(await f.move({purpose:'autopilot'})).toBeNull();
+    expect(await f.move()).toMatchObject({to:'account-two'});
+    // The same choice as for a new chat: the reserve comes last.
+    const three=await begun({names:['one','two','three']});
+    await three.target.role('two','reserve');
+    three.read('one',100);
+    expect(await three.target.choice('thread-new')).toBe('executor-three');
+    // That new chat has the only slot now, and its place is not taken away.
+    expect(await three.move()).toMatchObject({to:'account-two'});
+    const free=await begun({names:['one','two','three']});
+    await free.target.role('two','reserve');
+    free.read('one',100);
+    expect(await free.move()).toMatchObject({to:'account-three'});
+  });
+
+  it('goes only after the network check of the new account has agreed',async()=>{
+    const f=await begun();
+    f.read('one',100);
+    f.target.network.mockRejectedValueOnce(Error('Guard does not answer'));
+    await expect(f.move()).rejects.toThrow();
+    expect(await f.target.owner('thread-1')).toBe('account-one');
+    expect(await f.move()).toMatchObject({to:'account-two'});
+  });
+
+  it('leaves the word to the owner who moves it or opens its account at the same moment',async()=>{
+    for(const change of [
+      (f:Begun)=>f.target.move('thread-1','three','one'),
+      (f:Begun)=>{f.read('one',10);},
+    ]){
+      const f=await begun({names:['one','two','three']});
+      await f.target.role('three','reserve');
+      f.read('one',100);
+      f.target.network.mockImplementationOnce(async()=>{await change(f);});
+      expect(await f.move()).toBeNull();
+      expect(['account-one','account-three']).toContain(await f.target.owner('thread-1'));
+      expect(await f.target.header('thread-1')).not.toHaveProperty('historyLost.by');
+    }
+  });
+
+  it('does not come back when the first account opens, and leaves a spent one again after six hours at the earliest',async()=>{
+    const f=await begun();
+    f.read('one',100);
+    await f.move();expect(await f.serve()).toEqual(['executor-two',200]);
+    f.read('one',10);
+    expect(await f.next()).toBeUndefined();expect(await f.move()).toBeNull();
+    f.target.at(START+HOUR);
+    f.read('one',10);f.read('two',10,100);
+    expect(await f.next()).toEqual({because:'quota',blocked:'cooldown',until:START+SIX});
+    await f.target.restart();
+    for(const at of [START+2*HOUR,START+SIX-1]){
+      f.target.at(at);f.read('one',10);f.read('two',10,100);
+      expect(await f.move()).toBeNull();
+    }
+    f.target.at(START+SIX);f.read('one',10);
+    expect(await f.move()).toEqual({because:'quota',from:'account-two',to:'account-one'});
+    // A closed account does not have to be waited for that long.
+    expect(await f.serve()).toEqual(['executor-one',200]);
+    await f.off('one');
+    f.read('two',10);f.target.at(START+SIX+10_000);
+    expect(await f.move()).toEqual({because:'closed',from:'account-one',to:'account-two'});
+  });
+
+  it('goes back to its history at once when nothing has started on the new account yet',async()=>{
+    const f=await begun();
+    f.read('one',100);await f.move();
+    f.read('one',10);f.read('two',100);
+    expect(await f.move()).toEqual({because:'quota',from:'account-two',to:'account-one'});
+    expect(await f.target.header('thread-1')).not.toHaveProperty('historyLost');
+    expect(f.target.sessions.startsWithoutMemory('thread-1')).toBeNull();
+    expect(await f.serve()).toEqual(['executor-one',200]);
+  });
+
+  it('is still on its way after a restart',async()=>{
+    const f=await begun();
+    Object.assign(f.target.kv,{list:async(prefix:string)=>[...f.target.kv.data.keys()].filter(key=>key.startsWith(prefix))});
+    f.read('one',100);await f.move();
+    await f.target.restart('crash');
+    expect(f.target.sessions.movedChatIds()).toEqual(['thread-1']);
+    expect(f.target.sessions.startsWithoutMemory('thread-1')).toBe('quota');
+    expect(await f.serve()).toEqual(['executor-two',200]);
+  });
+
+  it('ends a process that rests without a slot through BB, and moves only when its host reports the end',async()=>{
+    const target=await fixture({names:['one','two'],autoMoves:true});
+    const {leaseId}=await target.launch('thread-1',{'x-bb-native-task-process':`${BOOT}/4321`});
+    await target.rest('thread-1',leaseId!);
+    await target.cap('one');target.use('one',80);
+    const next=async()=>(await target.sessions.chatHome(chat))!.autoMove,unload=vi.fn(async(_threadId:string)=>false);
+    target.sessions.unload=unload;
+    let ended=false;
+    target.sessions.processStopped=async()=>ended;
+    expect(await next()).toEqual({because:'quota',to:{accountId:'account-two'}});
+    // An answer has begun meanwhile, or BB cannot reach the machine.
+    expect(await target.sessions.autoMove(chat)).toBeNull();
+    expect(await next()).toEqual({because:'quota',blocked:'launcher'});
+    expect(await target.sessions.autoMove(chat)).toBeNull();
+    expect(unload).toHaveBeenCalledTimes(1);
+    expect(await target.owner('thread-1')).toBe('account-one');
+    target.at(START+60_000);
+    unload.mockImplementation(async()=>{setTimeout(()=>{ended=true;},100);return true;});
+    expect(await target.sessions.autoMove(chat)).toEqual({because:'quota',from:'account-one',to:'account-two'});
+    expect(unload).toHaveBeenLastCalledWith('thread-1');
+    expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',status:200});
+  });
+
+  it('leaves the answer of a launcher alone, whether or not that can stop when asked',async()=>{
+    for(const [headers,blocked] of [[{},'launcher'],[STOPS,undefined]] as Array<[Record<string,string>,string|undefined]>){
+      const target=await fixture({names:['one','two'],autoMoves:true});
+      const {leaseId}=await target.launch('thread-1',headers);
+      await target.poll('thread-1',leaseId!,headers);
+      await target.cap('one');target.use('one',80);
+      const moved=await target.sessions.autoMove(chat);
+      expect((await target.sessions.chatHome(chat))!.autoMove).toEqual(blocked?{because:'quota',blocked}:undefined);
+      if(blocked)expect(moved).toBeNull();else expect(moved).toMatchObject({to:'account-two'});
+      // The answer that runs is finished where it is.
+      expect(await target.poll('thread-1',leaseId!,headers)).toMatchObject({status:200,state:'active'});
+    }
   });
 });

@@ -23,7 +23,7 @@ import type { NativeTaskProcess } from './native-probe-wire.js';
 import {listPriorityThreads} from "./native-priority-threads.js";
 import type {ChatHomes,TurnRecovery} from "./closed-chats.js";
 import {countWaitingChats,listAccountChats} from "./native-account-chats.js";
-import {MOVED_CHAT_HINT} from "./moved-chat-hint.js";
+import {movedChatHint} from "./moved-chat-hint.js";
 import {registerNativeThreadRecovery} from "./native-thread-recovery.js";
 import {registerNativeUnlockRpc} from "./native-unlock-rpc.js";
 import { AccountEgress, EgressUnavailable, type RouteHistory } from "./account-egress.js";
@@ -356,6 +356,8 @@ export function createAccountPoolPlugin(
       throw new NativeSessionError(503,'POOL_MAINTENANCE');
     };
     const threadRelease=registerNativeThreadRelease(bb);
+    nativeSessions.autoMoves=()=>currentSettings.pinnedFailover;
+    nativeSessions.unload=threadRelease.unload;
     nativeSessions.onStaleLaunch=threadId=>{void threadRelease.request(threadId);};
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
@@ -371,6 +373,8 @@ export function createAccountPoolPlugin(
         held:own&&!settled&&(thread.status==='idle'||thread.status==='error'),since:thread.updatedAt};
     };
     await nativeSessions.initialize();
+    // The plugin may have ended between the move of a chat and the stop of its process.
+    for(const threadId of nativeSessions.movedChatIds())threadRelease.note(threadId);
     registerNativeUnlockRpc(bb,nativeSessions);
     const verifyNativeStopped=async(hostId:string,binding:NativeTaskProcess)=>
       ('unit' in binding
@@ -810,11 +814,22 @@ export function createAccountPoolPlugin(
       'acp-grok':'grok',
     };
     const homes: ChatHomes = {
-      closed: async scope => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
-        await operations.isRoutingEnabled("agy") && (await nativeSessions.chatHome(scope))?.closed === true,
+      place: async scope => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
+        await operations.isRoutingEnabled("agy") ? nativeSessions.chatHome(scope) : null,
       find: async threadId => {
-        const scope = await nativeScope(threadId);
-        return scope && nativeSessions.chatHome(scope);
+        const scope = await nativeScope(threadId), place = scope && await nativeSessions.chatHome(scope);
+        return scope && place && {...place, scope};
+      },
+      moves: () => currentSettings.pinnedFailover,
+      move: async scope => {
+        const moved = await nativeSessions.autoMove(scope);
+        if (!moved) return false;
+        try {
+          adminJournal.record({action: "native.move-thread", provider: "agy", targetId: moved.to, outcome: "ok", actor: {origin: "pooler", threadId: scope.threadId},
+            before: {selectedAccountId: moved.from}, after: {selectedAccountId: moved.to, moveReason: moved.because}});
+        } catch { bb.log.warn("Account Pooler could not write the move of an Antigravity chat to its journal."); }
+        await threadRelease.request(scope.threadId);
+        return true;
       },
       attach: value => { recovery = value; },
     };
@@ -833,7 +848,10 @@ export function createAccountPoolPlugin(
       availableAt: (need, until, from) => hub.quotaAvailableAt(need, until, from),
     }, homes);
     // BB gives it to a new agent session only; a running one keeps what it began with.
-    bb.agents.contributeInstructions(({threadId}) => nativeSessions.startsWithoutMemory(threadId) ? MOVED_CHAT_HINT : null);
+    bb.agents.contributeInstructions(({threadId}) => {
+      const by = nativeSessions.startsWithoutMemory(threadId);
+      return by && movedChatHint(by);
+    });
     nativeSessions.onAccessChanged = accountIds => recovery?.reopened({ accountIds });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
