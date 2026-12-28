@@ -43,7 +43,9 @@ export const nativeExecutorSchema = z.object({
 }).strict();
 type Executor = z.infer<typeof nativeExecutorSchema>;
 export interface NativeCaller { hostId: string; projectId: string | null; threadId?: string; purpose?: 'autopilot' }
-export interface NativeThreadScope {hostId:string; projectId:string; threadId:string}
+export interface NativeThreadScope {hostId:string; projectId:string; threadId:string;
+  /** No answer runs in BB, so a move can end the process of the chat. Only the lists of accounts need it. */
+  idle?:boolean}
 export type NativeStopVerifier = (hostId:string, binding:NativeTaskProcess)=>Promise<boolean>;
 /** Asks the assigned executor host about one external launch. The reply is
  * validated again here; anything but a well-formed verdict keeps the lease. */
@@ -555,7 +557,9 @@ export class NativeSessions {
       const permitted=this.state.executors.filter(e=>this.allowed(e,scope));
       return [...new Set(permitted.map(e=>e.accountId))].map(accountId=>{
         const executor=permitted.find(e=>e.accountId===accountId)!,{label,role}=this.routing(executor) as {label?:string;role:'primary'|'reserve'};
-        const name=label??executor.label,blocked=home&&home.accountId!==accountId?this.moveBlocked(scope,accountId):null;
+        const name=label??executor.label,found=home&&home.accountId!==accountId?this.moveBlocked(scope,accountId):null;
+        // The move unloads such a process first.
+        const blocked=found==='launcher'&&scope.idle?null:found;
         return {accountId,...(name?{label:name}:{}),role:projectRole({projects:executor.projects,role},scope.projectId),admission:this.accountAdmission(executor,{projectId:scope.projectId,begun:home!==undefined}),
           ...(blocked?{blocked}:{}),...(home?.moved?.from.accountId===accountId?{keepsHistory:true as const}:{})};
       });
@@ -690,7 +694,12 @@ export class NativeSessions {
     this.admissionCheck();this.validateExecution(first.executor);
     await withNativeDeadline(performance.now()+NATIVE_REQUEST_MS,undefined,()=>new GuardRequiredError('agy',true,'timeout'),
       budget=>this.admit(first.executor.hostId,caller,{...budget,active:false}));
-    if(first.unload&&!await this.vacated(caller,first.executor.accountId))return null;
+    if(first.unload&&!await this.vacated(caller,first.executor.accountId)){
+      const now=this.now();
+      for(const [id,until] of this.stubborn)if(until<=now)this.stubborn.delete(id);
+      this.stubborn.set(caller.threadId,now+UNLOAD_AGAIN_MS);
+      return null;
+    }
     return this.enqueue(async()=>{
       // Once more: the owner may have moved the chat or opened its account while the check was going on.
       const last=await plan();
@@ -704,29 +713,35 @@ export class NativeSessions {
   }
   /** Has the chat lost the process that would answer its next message on the old account? */
   private async vacated(scope:NativeThreadScope,accountId:string){
-    const {threadId}=scope,now=this.now();
-    for(const [id,until] of this.stubborn)if(until<=now)this.stubborn.delete(id);
-    if(await this.unload(threadId).catch(()=>false))for(let look=0;look<UNLOAD_LOOKS;look++){
+    if(await this.unload(scope.threadId).catch(()=>false))for(let look=0;look<UNLOAD_LOOKS;look++){
       if(look)await new Promise(resolve=>setTimeout(resolve,UNLOAD_LOOK_MS));
       await this.settleResting(scope);
       if(this.moveBlocked(scope,accountId)!=='launcher')return true;
     }
-    this.stubborn.set(threadId,now+UNLOAD_AGAIN_MS);
     return false;
   }
   /** On the owner's explicit order: the chat goes on with another account and without the
-   * agent's memory of it. A running answer is finished where it is. Then the process there is asked to stop. */
+   * agent's memory of it. A running answer is finished where it is. Then the process there is asked to stop.
+   * One that cannot be asked is ended through BB before the move, but only while no answer runs. */
   async moveThread(scope:NativeThreadScope,accountId:string,expectedAccountId:string){
-    await this.settleResting(scope);
-    return this.enqueue(async()=>{
+    const check=async()=>{
       const home=await this.threadHome(scope);
       if(!home)throw new NativeSessionError(409,'native-chat-without-account');
       if(home.accountId!==expectedAccountId)throw new NativeSessionError(409,'native-chat-account-changed');
-      if(home.accountId===accountId)return;
+      if(home.accountId===accountId)return null;
       const permitted=this.state.executors.filter(e=>e.accountId===accountId&&this.allowed(e,scope));
       const executor=permitted.find(e=>e.id===this.pick(permitted,scope.projectId))??permitted[0];
       if(!executor)throw new NativeSessionError(403,'native-executor-denied');
-      const blocked=this.moveBlocked(scope,accountId);
+      return {home,executor,blocked:this.moveBlocked(scope,accountId)};
+    };
+    await this.settleResting(scope);
+    await this.tail;
+    if((await check())?.blocked==='launcher')await this.vacated(scope,accountId);
+    return this.enqueue(async()=>{
+      // Once more: an answer may have begun, or the chat may have moved.
+      const now=await check();
+      if(!now)return;
+      const {home,executor,blocked}=now;
       if(blocked)throw new NativeSessionError(409,blocked==='launcher'?'native-chat-launcher-outdated':'native-chat-process-unconfirmed');
       await this.relocate(scope,home,executor);
     });

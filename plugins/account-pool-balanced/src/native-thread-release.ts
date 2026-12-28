@@ -43,7 +43,14 @@ export function registerNativeThreadRelease(bb:BbPluginApi){
     /** The next launch of this chat needs another account. */
     request:(threadId:string)=>{due.add(threadId);return settled(threadId);},
     /** Ends the process of an idle chat now. False when an answer runs or the stop was refused. */
-    unload:async(threadId:string)=>{due.add(threadId);await settled(threadId);return !due.has(threadId);},
+    unload:async(threadId:string)=>{
+      const before=due.has(threadId);
+      due.add(threadId);await settled(threadId);
+      if(!due.has(threadId))return true;
+      // Not done now, so not later either: nothing has been moved.
+      if(!before)due.delete(threadId);
+      return false;
+    },
     /** Before a message starts a turn: the only moment when no answer can begin in between. */
     settled,
   };

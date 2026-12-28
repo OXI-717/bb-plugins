@@ -99,7 +99,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   };
   connect();
   const cli=(...args:string[])=>host.harness.behavior.runCli(args);
-  return {pool,chats,chat,stops,hints,retry,recheck,cli,
+  return {pool,chats,chat,thread,stops,hints,retry,recheck,cli,
     send:(id:string,text:string,by?:string)=>dispatch(id,{id:randomUUID(),text,...(by?{by}:{})}),
     /** "Send now" of BB goes past the hook, and so did every message before this release. */
     past:(id:string,text:string,by?:string)=>launch(id,{id:randomUUID(),text,...(by?{by}:{})}),

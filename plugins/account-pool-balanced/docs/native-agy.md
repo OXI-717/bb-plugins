@@ -640,11 +640,15 @@ for priority threads and after a failed turn:
 - After the `release` the next message starts a process on the new account.
 - A message that waits for a slot on the old account is refused with `native-chat-account-moved` and has to be sent again.
 
+A process that cannot be asked to stop is ended before the move: Pooler stops the idle chat in BB and moves it as soon as the host
+reports the end of the process. This is so for one chat, for several and for **Disable and move**, and for the moves that Pooler makes itself. While an
+answer runs, nothing is stopped.
+
 Pooler knows what a launcher can do from its last `poll`: `X-BB-Native-Stop-If-Idle: 1` or no such header. It keeps this
 per session, in memory. `blocked` in the list of accounts, and a refusal of `native.moveThread`, say why a chat cannot be moved now:
 
-- `launcher` (`409 native-chat-launcher-outdated`): the process of this chat is open, and its launcher does not send the
-  header. The same holds for a launcher that gives its slot back between prompts and keeps the process: it does not poll. Its host is
+- `launcher` (`409 native-chat-launcher-outdated`): the process of this chat is open, its launcher does not send the
+  header, and an answer runs or the process was still there after BB had stopped the chat. The same holds for a launcher that gives its slot back between prompts and keeps the process: it does not poll. Its host is
   asked whether that process has ended.
 - `unconfirmed` (`409 native-chat-process-unconfirmed`): the launcher has not polled yet, for example right after a restart of
   Pooler, or the end of the process is not confirmed.
