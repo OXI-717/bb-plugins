@@ -29,6 +29,8 @@ export function agyMachinesFixture(more: {now?: () => number; machines?: Record<
   const machines: Record<string, FakeMachine> = {'host-one': machine('Laptop', more.machines?.['host-one']), 'host-two': machine('Server', more.machines?.['host-two'])};
   const pool: Record<string, FakePoolAccount> = {}, calls: {method: string; hostId: string; input: Record<string, string>}[] = [];
   const saved = new Map<string, unknown>(), journal: {accountId: string; hostId: string; refusal: string | null}[] = [];
+  /** What cannot be written now. */
+  const broken = {accept: false, acceptance: false};
   let signingIn: Profile | null = null, logins = 0;
   const refused = (code: AgyRefusal) => ({state: 'refused' as const, code}), done = {state: 'done' as const};
   const answer = (at: FakeMachine, method: string, input: Record<string, string>): unknown => {
@@ -74,7 +76,10 @@ export function agyMachinesFixture(more: {now?: () => number; machines?: Record<
     }
   };
   const create = () => new AgyAccounts({
-    kv: {get: async key => structuredClone(saved.get(key)) as never, set: async (key, value) => {saved.set(key, structuredClone(value));}},
+    kv: {get: async key => structuredClone(saved.get(key)) as never, set: async (key, value) => {
+      if (broken.acceptance && /"accepted":\d/.test(JSON.stringify(value))) throw Error('The record cannot be written');
+      saved.set(key, structuredClone(value));
+    }},
     hosts: async () => Object.entries(machines).map(([id, {name, status}]) => ({id, name, status})),
     call: async (method, input, {hostId}) => {
       calls.push({method, hostId, input: input as Record<string, string>});
@@ -88,13 +93,14 @@ export function agyMachinesFixture(more: {now?: () => number; machines?: Record<
       return 'saved';
     },
     accept: async ({accountId, hostId, name, email}) => {
+      if (broken.accept) throw Error('The registry cannot be written');
       const account = pool[accountId]!;
-      account.enabled.push(hostId);
+      if (!account.enabled.includes(hostId)) account.enabled.push(hostId);
       account.email ??= email;
       if (account.label === name) account.label = email;
     },
     record: ({accountId, hostId}, refusal) => {journal.push({accountId, hostId, refusal});},
     now: more.now,
   });
-  return {machines, pool, calls, journal, saved, create};
+  return {machines, pool, broken, calls, journal, saved, create};
 }

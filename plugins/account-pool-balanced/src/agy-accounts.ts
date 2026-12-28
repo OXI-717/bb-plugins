@@ -137,8 +137,9 @@ export class AgyAccounts {
       if (!this.unchecked(id, place.hostId) || email === null || AGY_CHECK_ITEMS.some(name => answer.check[name] !== 'ok') ||
         this.conflict(id, place.hostId, email, accounts) !== null) return {state: 'done'};
       const connection = own(this.stored.accounts, id)!;
-      await this.saveAccount(id, {...connection, machines: {...connection.machines, [place.hostId]: {accepted: at}}});
+      // Noted last: broken off in between, the next check does both again. The other way round the account would stay off.
       await this.access.accept({...place, name: connection.name, email});
+      await this.saveAccount(id, {...connection, machines: {...connection.machines, [place.hostId]: {accepted: at}}});
       return {state: 'done'};
     });
   }

@@ -256,6 +256,8 @@ it.each<[string, Partial<Machine>, string | null]>([
   ["everything is fine", {}, null],
   ["nobody signed in", { state: "empty", accepted: false, check: null }, "Войти"],
   ["the sign-in has ended", { state: "sign-in-needed", check: { ...good, login: "sign-in-needed", models: "sign-in-needed" } }, "Войти снова"],
+  // Broken off between the check and the switch.
+  ["the check was good but did not switch it on", { accepted: false }, null],
   ["hooks are missing", { check: { ...good, hooks: "hooks-missing" } }, "Починить"],
   ["the profile is broken", { state: "broken" }, "Починить"],
   // Neither a repair nor a sign-in helps against a silent exit.
@@ -266,7 +268,7 @@ it.each<[string, Partial<Machine>, string | null]>([
   const status: AgyStatus = { machines: [{ hostId: "host-one", name: "Laptop", state: "ready", client: "ok" }], exits: [], accounts: [account] };
   const ui = render(<AgyMachines status={status} account={account} rpc={{} as AgyConnectionRpc} refresh={async () => {}} time={() => "12:00"} signIn={() => {}} />);
   expect(ui.getAllByRole("button").map(({ textContent }) => textContent)).toEqual([...button === null ? [] : [button], "Проверить"]);
-  expect(agyConnectionState(account, status)).toBe(button !== null || _name === "the exit is silent" ? "attention" : "good");
+  expect(agyConnectionState(account, status)).toBe(button !== null || /silent|did not switch/.test(_name) ? "attention" : "good");
 });
 
 it("checks and repairs from the card, only by button", async () => {

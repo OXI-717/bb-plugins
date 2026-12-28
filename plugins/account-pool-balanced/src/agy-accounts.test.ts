@@ -59,6 +59,20 @@ it('connects a new account on two machines and switches each on after its own fi
   expect(f.pool[accountId]!.enabled).toEqual(BOTH);
 });
 
+it.each(['accept', 'acceptance'] as const)('finishes the switching on with the next check after a failure in the middle: %s', async write => {
+  const f = await setup(), accountId = await f.made(['host-one']), place = {accountId, hostId: 'host-one'};
+  f.broken[write] = true;
+  await expect(f.signIn(place, 'anna')).rejects.toThrow('cannot be written');
+  f.broken[write] = false;
+  // What was not saved is gone with the process.
+  const next = f.create();
+  await next.initialize();
+  expect(next.unchecked(accountId, 'host-one')).toBe(true);
+  expect(await next.check(place)).toEqual({state: 'done'});
+  expect(next.unchecked(accountId, 'host-one')).toBe(false);
+  expect(f.pool[accountId]).toMatchObject({enabled: ['host-one'], email: 'anna@example.com'});
+});
+
 it('checks only when asked: neither reading the page nor a start does it', async () => {
   const f = await setup(), accountId = await f.made();
   await f.status();

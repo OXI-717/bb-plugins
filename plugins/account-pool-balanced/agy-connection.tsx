@@ -36,7 +36,7 @@ export function agyNextStep({ state, check, conflict, accepted }: Machine): Acti
   // Through a wrong exit nobody signs in.
   if (check !== null && check.exit !== "ok") return "check";
   if (conflict !== null || state !== "signed-in") return "login";
-  return wrong || (check === null && !accepted) ? "check" : null;
+  return wrong || !accepted ? "check" : null;
 }
 /** `quiet`: a machine does not answer now, a sleeping laptop for example. Nobody has to do anything. */
 export type AgyConnectionState = "good" | "attention" | "quiet";
