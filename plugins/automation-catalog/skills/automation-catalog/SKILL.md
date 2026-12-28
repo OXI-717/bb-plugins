@@ -4,6 +4,9 @@ description: Inspect the unified automation inventory, source freshness and exec
 ---
 
 Use `bb automation-catalog list --json` to inspect up to 100 entries and the total count.
+`truncated: true` means that more entries follow. Never conclude from such an answer that an
+entry is absent. Narrow it with `--project <id>` or `--source <id>`, page with `--offset <n>`,
+or read the complete inventory with the RPC below. `total` counts the entries after the filters.
 Use `bb automation-catalog detail <key> --offset 0 --json` for 25 history records.
 The panel search accepts prompt text or a target thread ID/URL as well as names.
 For connected BB tasks it reads current definitions on demand with catalog_search
@@ -19,7 +22,7 @@ to the target thread and native BB schedule, and copies a direct catalog link.
 Prompt text is not persisted in shared catalog snapshots. Search uses a 30-second
 in-memory cache; “Update BB” (“Обновить BB”) invalidates it. Sending a prompt successfully is not
 proof that the receiving agent completed its work.
-For the complete inventory, use `bb plugin rpc call automation-catalog catalog_list --json`.
+For the complete inventory, and for any comparison with another list, use `bb plugin rpc call automation-catalog catalog_list --json`.
 
 The plugin displays observations. Connected BB tasks can be managed through catalog_manage_bb; external tasks remain owned by their original schedulers.
 A source's declared state is distinct from its observed live state. Missing times and outcomes must not be inferred.

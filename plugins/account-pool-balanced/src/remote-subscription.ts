@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { CATALOG_MAX_BYTES, codexRelay, readBounded, type ReadyOptions, type RelayContext, type RelayTarget } from "./codex-relay.js";
 import type { PoolProvider } from "./contracts.js";
+import { withSignals } from "./linked-signal.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
 import { GuardRequiredError, VpnRequiredError } from "./network-errors.js";
 import { readPrivateJson, writePrivateJson } from "./private-file.js";
@@ -178,10 +179,12 @@ export async function remoteSubscriptionClient({ directory, base, send, now, mai
   followUp(); // The saved description may already say that Codex was unavailable.
 
   /** One bounded request with the key. Undefined means that the server has no such route. */
-  async function read({ url, token }: RelayTarget, route: string, maxBytes: number, cancelled: AbortSignal): Promise<unknown> {
+  function read(target: RelayTarget, route: string, maxBytes: number, cancelled: AbortSignal): Promise<unknown> {
+    return withSignals([cancelled, AbortSignal.timeout(CHECK_TIMEOUT_MS)], signal => exchanged(target, route, maxBytes, cancelled, signal));
+  }
+  async function exchanged({ url, token }: RelayTarget, route: string, maxBytes: number, cancelled: AbortSignal, signal: AbortSignal): Promise<unknown> {
     cancelled.throwIfAborted();
     if (maintenance.nativeAdmission !== "open") throw new CheckFailed(TEXT.maintenance, null);
-    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(CHECK_TIMEOUT_MS)]);
     const exchange = async () => {
       const response = await send(`${url}${route}?client_version=${relay.catalogVersion()}`, {
         headers: { authorization: `Bearer ${token}`, accept: "application/json" },

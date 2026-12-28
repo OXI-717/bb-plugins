@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { forwardRequestHeaders, returnedHeaders, sharedReadHeaders } from "./forward-headers.js";
 import { POOL_TOKEN_HEADER } from "./contracts.js";
+import { linkSignals, type LinkedSignal } from "./linked-signal.js";
 import { PoolMaintenanceError, type PoolMaintenance } from "./maintenance.js";
 import { VpnRequiredError } from "./network-errors.js";
 import { guardUnreadable } from "./network-flights.js";
@@ -70,9 +71,9 @@ export async function readBounded(response: Response, maxBytes: number): Promise
 }
 
 /** Node passes the client's leaving on only while its Request exists: keep it until the body ends, fails or is cancelled. */
-function heldUntilDone(response: Response, req: Request): Response {
+function heldUntilDone(response: Response, { signal, release }: LinkedSignal, req?: Request): Response {
   const held = new Set([req]);
-  return releaseAfter(response, req.signal, () => held.clear());
+  return releaseAfter(response, signal, () => { held.clear(); release(); });
 }
 
 /**
@@ -191,8 +192,9 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
     const pool = target();
     if (!pool || maintenance.nativeAdmission !== "open") return failed();
     const current = generation;
-    const signal = AbortSignal.any([current.signal, deadline ?? AbortSignal.timeout(route === "/models" ? 5000 : 1_800_000),
-      ...(req ? [req.signal] : [])]);
+    const link = linkSignals(current.signal, deadline ?? AbortSignal.timeout(route === "/models" ? 5000 : 1_800_000), req?.signal);
+    const { signal } = link;
+    let delivered = false;
     try {
       const method = route === "/models" ? "GET" : "POST";
       const url = new URL(pool.url + route);
@@ -231,11 +233,13 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       const outgoing = returnedHeaders(response.headers, "relay");
       outgoing.set("cache-control", "no-store");
       const answer = new Response(response.body, { status: response.status, headers: outgoing });
-      return { response: req ? heldUntilDone(answer, req) : answer, failure: null };
+      const held = heldUntilDone(answer, link, req);
+      delivered = true;
+      return { response: held, failure: null };
     } catch (error) {
       if (current === generation && networkRefusal(error)) distrust();
       return failed(503, transientError(error) ? "transient" : "refused");
-    }
+    } finally { if (!delivered) link.release(); }
   }
 
   /** One catalog read. The network check inside `send` does not take the signal, so the deadline is raced as well. */
@@ -291,13 +295,13 @@ export function codexRelay({ base, send, now, maintenance, target, permits, reje
       if (maintenance.nativeAdmission !== "open") {
         // Only authenticated requests may occupy an upgrade waiter. A parked
         // request must never inherit the next credential on rotation.
-        const signal = AbortSignal.any([req.signal, generation.signal, closed.signal, maintenance.signal]);
+        const { signal, release } = linkSignals(req.signal, generation.signal, closed.signal, maintenance.signal);
         try {
           for (let held = maintenance.waitForUpgrade(signal); held; held = maintenance.waitForUpgrade(signal)) {
             await held;
           }
           signal.throwIfAborted();
-        } catch { return unavailable(handles.has(key) ? 503 : 401); }
+        } catch { return unavailable(handles.has(key) ? 503 : 401); } finally { release(); }
         if (authorized(key) !== lease) return unavailable(401);
       }
       return (await remote(route, req, undefined, () => touch(key, lease, now(), false))).response;

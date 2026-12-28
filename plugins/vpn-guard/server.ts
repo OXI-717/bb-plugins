@@ -2,6 +2,7 @@ import {releasedService} from './released-service.js';
 import {errorCategory,fileEvidenceIsFresh,invalidRpcOutput,probeEvidenceIsFresh,readRemoteEvidence,type HostState} from './remote-evidence.js';
 import {admissionCatalog,catalogMetrics} from './admission-catalog.js';
 import {SharedReadTimeoutError} from './shared-flight.js';
+import {linkSignals,withSignals} from './linked-signal.js';
 import {machineReads} from './machine-read.js';
 import {lateLog,type LateStep} from './late-log.js';
 import {randomUUID} from 'node:crypto';
@@ -288,8 +289,7 @@ export default async function plugin(bb: BbPluginApi) {
   const directHost = (hostId:string) => config.hostIds.includes(hostId) && config.directHostIds.includes(hostId);
   async function directState(hostId:string,deadline:number,metrics:ReturnType<typeof catalogMetrics>,callerSignal?:AbortSignal):Promise<VpnState> {
     const generation=policyVersion;
-    const signal=AbortSignal.any([policyEpoch.signal,lifetime.signal,...(callerSignal?[callerSignal]:[])]);
-    const connected=await catalog.directConnected({hostId,generation,signal,deadline,metrics});
+    const connected=await withSignals([policyEpoch.signal,lifetime.signal,callerSignal],signal=>catalog.directConnected({hostId,generation,signal,deadline,metrics}));
     return connected&&generation===policyVersion&&directHost(hostId)&&!manuallyBlocked(hostId)?'connected':'unknown';
   }
   async function networkState(hostId:string,seen?:Parameters<typeof vpn>[1]):Promise<VpnState> {
@@ -466,7 +466,7 @@ export default async function plugin(bb: BbPluginApi) {
     yieldingCall=yields?cancel:null;
     let reply:z.infer<typeof automationReplySchema>;
     try {
-      const value=await host.call('automation',{action,instanceId,executable:binding.executable,reviewed,restoreRevision,schedulesOnly},{hostId:binding.hostId,timeoutMs:automationCallLimitMs(action),signal:AbortSignal.any([lifetime.signal,cancel.signal])});
+      const value=await withSignals([lifetime.signal,cancel.signal],signal=>host.call('automation',{action,instanceId,executable:binding.executable,reviewed,restoreRevision,schedulesOnly},{hostId:binding.hostId,timeoutMs:automationCallLimitMs(action),signal}));
       assertAutomationCurrent();
       stage='response_validation';
       reply=automationReplySchema.parse(value);
@@ -832,7 +832,10 @@ export default async function plugin(bb: BbPluginApi) {
     const deadline=pollDeadline??started+(v4?4000:2500);
     const budgetMs=Math.max(0,deadline-started);
     const deadlineAbort=new AbortController();
-    const signal=AbortSignal.any([lifetime.signal,deadlineAbort.signal,...(callerSignal?[callerSignal]:[])]);
+    const {signal,release}=linkSignals(lifetime.signal,deadlineAbort.signal,callerSignal);
+    const policyLinks:(()=>void)[]=[];
+    /** The check ends with the policy it began under. */
+    const underPolicy=()=>{const link=linkSignals(signal,policyEpoch.signal);policyLinks.push(link.release);return link.signal;};
     const expired=()=>deadlineAbort.signal.aborted||performance.now()>=deadline;
     const interrupted=()=>expired()?'timeout' as const:signal.aborted?'cancelled' as const:null;
     const assertActive=()=>{if(interrupted())throw new Error('Admission check ended');};
@@ -882,7 +885,7 @@ export default async function plugin(bb: BbPluginApi) {
         assertActive();
         if(!hostId||!config.hostIds.includes(hostId))return allow('outside_scope');
         const direct=directHost(hostId);
-        const iterationSignal=direct||(source==='native'&&provider==='agy')?AbortSignal.any([signal,policyEpoch.signal]):signal;
+        const iterationSignal=direct||(source==='native'&&provider==='agy')?underPolicy():signal;
         // Reject a direct check whose policy now requires VPN evidence.
         if(initiallyDirect&&!direct)return temporary('epoch_changed');
         if(config.mode==='observe'&&(source==='dispatch'||!direct))return allow('observe');
@@ -1028,6 +1031,7 @@ export default async function plugin(bb: BbPluginApi) {
       clearTimeout(timer);
       clearInterval(lagTimer);
       signal.removeEventListener('abort',resolveAbort);
+      for(const end of [release,...policyLinks])end();
     }
   }
   const resumeClaimSchema=z.array(z.object({threadId:z.string().min(1).max(160),stoppedAt:z.number().int().nonnegative()}));

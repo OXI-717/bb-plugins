@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.55
+
+- A finished check leaves nothing on the signals that live as long as the plugin. Before, every check left records there until the next update or restart. They took memory and made every full garbage collection of BB longer. A changed policy, a stop of the plugin and all time limits end a check as before. Account Pooler 0.4.182 does the same for its requests.
+
 ## 0.1.54
 
 - An update releases the previous version from the memory of the BB server also when BB goes on using a connection that was opened for it.

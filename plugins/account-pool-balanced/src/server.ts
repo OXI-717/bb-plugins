@@ -17,6 +17,7 @@ import {policyThresholds} from './account-policy.js';
 import {createManagedConnectSource} from './managed-connect-source.js';
 import {ProxySecrets} from './proxy-secrets.js';
 import {managementCli,registerManagementRpc} from './management-boundary.js';
+import {withSignals} from './linked-signal.js';
 import {PoolMaintenance} from './maintenance.js';
 import {guardDecision,serverGuardRead,runGuardProbe,type GuardServerAccess} from './guard-server.js';
 import type { NativeTaskProcess } from './native-probe-wire.js';
@@ -485,13 +486,13 @@ export function createAccountPoolPlugin(
           const lines=[...strongest.values()].slice(0,8).map(event=>
             `${event.accountId} · ${event.window==='fiveHour'?'5 h':'7 d'} · ${event.threshold}% used · reset ${new Date(event.resetAt).toISOString()}`);
           if (strongest.size>lines.length) lines.push('More quota windows in Pooler status.');
-          void bb.sdk.plugins.callRpc({
+          void withSignals([signal,AbortSignal.timeout(10_000)],own=>bb.sdk.plugins.callRpc({
             pluginId:'push-notifications',
             method:'notifications.send',
             input:{title:'Antigravity quota threshold',body:lines.join('\n')},
             outputSchema:z.object({ok:z.literal(true),channels:z.array(z.string())}),
-            signal:AbortSignal.any([signal,AbortSignal.timeout(10_000)]),
-          }).then(result=>{
+            signal:own,
+          })).then(result=>{
             if(!result.channels.length)bb.log.debug('Account Pooler: no configured channel for a native quota alert.');
           }).catch(()=>{
             if(!signal.aborted)bb.log.debug('Account Pooler: native quota push unavailable. See read-only quota alerts.');
