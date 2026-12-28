@@ -98,7 +98,11 @@ export function registerThreadKeyRetention(bb: BbPluginApi, { tokens, busy, retu
     const run = tokens.removeThreads(gone, asked.keys);
     removal = Promise.allSettled([removal, run]).then(() => undefined);
     await run;
-    for (const id of gone) done(id, asked);
+    for (const id of gone) {
+      if (!tokens.hasThreadKey(id)) done(id, asked);
+      // It was given out after the question, so BB is asked about this chat again.
+      else if (!pending.has(id)) pending.set(id, asked.events);
+    }
   };
   const tracked = <T>(work: Promise<T>): Promise<T> => {
     const settled = work.then(() => undefined, () => undefined).finally(() => { running.delete(settled); });

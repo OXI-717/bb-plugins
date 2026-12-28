@@ -8,6 +8,7 @@
 - What a provider receives is unchanged. Requests up to 256 KB take the same way as before.
 - After a refusal the next account gets exactly the same bytes, as before.
 - A Codex request is read once on its way through the pool. Before, it was read up to four times.
+- The key of an archived or deleted chat no longer stays for up to a day if BB asks for it at the very moment Pooler looks whether the chat has ended. Pooler asks about the chat again after 15 seconds.
 
 ## 0.4.185
 

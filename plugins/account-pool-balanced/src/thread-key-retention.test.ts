@@ -309,6 +309,23 @@ describe('on its own', () => {
     expect(await f.working()).toEqual(['chat-0']);
   });
 
+  it('asks again about an ended chat whose key was given out during the question', async () => {
+    const f = await keys(2);
+    for (const id of f.ids) f.chats.set(id, { archivedAt: 1 });
+    const get = f.get.getMockImplementation()!;
+    let go = () => {};
+    const held = new Promise<void>(resolve => { go = resolve; });
+    f.get.mockImplementation(async input => { await held; return get(input); });
+    const archived = f.event('archived', 'chat-0');
+    await vi.waitFor(() => expect(f.get).toHaveBeenCalled());
+    await f.store.authenticate(await f.store.forThread(HOST, PROJECT, 'chat-0'));
+    go();
+    await archived;
+    expect(await f.working()).toEqual(['chat-0', 'chat-1']);
+    await f.event('idle', 'chat-0');
+    expect(await f.working()).toEqual(['chat-1']);
+  });
+
   it('keeps the key of a returned chat when an older answer comes after a newer one', async () => {
     const f = await keys(1);
     let answer = (_: unknown) => {};
