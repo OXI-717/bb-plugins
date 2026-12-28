@@ -1,6 +1,7 @@
 import {scheduleAllows} from './account-policy.js';
 import type {Account,AccountPolicy} from './contracts.js';
 import {overrideHolds,scheduleOpensAt} from './native-settings.js';
+import {NATIVE_MODEL_GROUPS,REPORTED_NAMES,groupsRecognized,reportedGroupOf,type NativeModelGroup} from './native-model-groups.js';
 import {CALENDAR_WEEK,allowedUtilization,windowOpensAt,type ProgressiveCap,type WorkWeek} from './progressive-cap.js';
 import {nativeQuotaMaxAgeMs,type NativeAccountAdmission,type NativeQuotaView,type NativeQuotaWindows} from './native-quota-wire.js';
 import {currentWeeklyBudget} from './weekly-budget.js';
@@ -51,13 +52,16 @@ function weeklyCeiling(budget:NonNullable<Account['weeklyBudget']>,overridden:bo
 
 /** What one stored measurement says about new sessions. The limits are those of other providers.
  * A window that has been reset since holds nothing back. A limit of zero keeps ordinary
- * sessions out whatever is known: that is a personal reserve. */
-export function assessNativeQuota(reading:NativeQuotaView|undefined,limits:NativeLimits,now:number,week:WorkWeek=CALENDAR_WEEK):NativeQuotaVerdict{
+ * sessions out whatever is known: that is a personal reserve.
+ * With `group` only that group of models counts, and the same limits apply to it alone. Without it, or while the
+ * client reports groups under other names, any usable group keeps the account from being exhausted and any limit closes it. */
+export function assessNativeQuota(reading:NativeQuotaView|undefined,limits:NativeLimits,now:number,week:WorkWeek=CALENDAR_WEEK,group?:NativeModelGroup|null):NativeQuotaVerdict{
   const drain=limits.drain===true,policy=limits.policy?.enabled&&!drain?limits.policy:undefined;
   const budget=drain?undefined:limits.weeklyBudget,cap=drain||budget?null:limits.cap??null,reserveCap=drain||budget||cap?null:limits.reserveCap??null;
   const fiveHourKeep=kept(policy?.fiveHourKeep),weeklyKeep=budget?null:kept(policy?.weeklyKeep);
   const overridden=overrideHolds(budget,(reading?.rows??[]).filter(row=>row.window==='weekly'));
-  const rows=(reading?.rows??[]).map(row=>{
+  const recognized=groupsRecognized(reading?.rows??[]);
+  const all=(reading?.rows??[]).map(row=>{
     const used=(100-row.remainingPercent)/100,window={utilization:used+EXACT,resetAt:row.resetAt,lengthMs:LENGTH_MS[row.window]};
     const current=row.resetAt>now,bounds:{limit:number;until:()=>number}[]=[];
     if(current&&cap)bounds.push({limit:allowedUtilization(cap,window,now,week),until:()=>windowOpensAt(cap,window,now,week)});
@@ -78,19 +82,33 @@ export function assessNativeQuota(reading:NativeQuotaView|undefined,limits:Nativ
     return {...row,used,limit:bounds.length?Math.min(...bounds.map(bound=>bound.limit)):null,spent:current&&row.remainingPercent<=0,
       closedUntil:closing.length?Math.max(...closing.map(bound=>bound.until())):null};
   });
+  const single=group&&recognized?group:null;
+  const rows=single?all.filter(row=>reportedGroupOf(row.group)===single):all;
   const recent=reading!==undefined&&reading.observedAt<=now&&now-reading.observedAt<nativeQuotaMaxAgeMs;
+  const never=cap?.late===0||fiveHourKeep===0||weeklyKeep===0||(budget?.rule.mode==='fixed'&&budget.rule.ceiling===0&&!overridden);
+  // An override holds for the group that has not begun its week too.
+  const firstCeiling=budget&&(single&&overridden&&budget.override!.until>now?budget.override!.ceiling:budget.rule.ceiling);
+  const untouched=(name:Row['window'])=>{
+    const bounds=[cap?.early,name==='weekly'?reserveCap?.early:undefined,name==='fiveHour'?fiveHourKeep:weeklyKeep,
+      name==='weekly'&&firstCeiling!==undefined?firstCeiling/100:undefined].filter(bound=>bound!=null);
+    const limit=bounds.length?Math.min(...bounds):null,closed=recent&&(never||(name==='weekly'&&firstCeiling===0));
+    // Its first use starts the window. A cap that begins with nothing must not keep that from ever happening.
+    return {utilization:0,resetAt:null,limit:limit===0&&!closed?null:limit,closed};
+  };
+  const missing=(name:Row['window'])=>!recognized?[]:NATIVE_MODEL_GROUPS.filter(id=>(!single||id===single)&&
+    !rows.some(row=>row.window===name&&reportedGroupOf(row.group)===id)).map(id=>({group:REPORTED_NAMES[id],...untouched(name)}));
   const shown=(name:Row['window'])=>{
     // The group that closes the window decides what is shown, otherwise the busiest one.
     const [row]=rows.filter(r=>r.window===name).sort((a,b)=>Number(b.resetAt>now)-Number(a.resetAt>now)||
       Number(b.closedUntil!==null)-Number(a.closedUntil!==null)||b.used-a.used);
     return row?{utilization:row.used,resetAt:row.resetAt,observedAt:reading!.observedAt,stale:!recent||row.resetAt<=now,limit:row.limit,group:row.group,
-      groups:rows.filter(r=>r.window===name).map(r=>({group:r.group,utilization:r.used,resetAt:r.resetAt,limit:r.limit,closed:recent&&(r.spent||r.closedUntil!==null)}))}:null;
+      groups:rows.filter(r=>r.window===name).map(r=>({group:r.group,utilization:r.used,resetAt:r.resetAt as number|null,limit:r.limit,closed:recent&&(r.spent||r.closedUntil!==null)})).concat(missing(name))}:null;
   };
   const windows={fiveHour:shown('fiveHour'),weekly:shown('weekly')};
-  const known=recent&&rows.some(row=>row.resetAt>now);
-  const never=cap?.late===0||fiveHourKeep===0||weeklyKeep===0||(budget?.rule.mode==='fixed'&&budget.rule.ceiling===0&&!overridden);
+  // A group that a fresh reading leaves out has not been used: all of it is free.
+  const known=recent&&(single!==null||rows.some(row=>row.resetAt>now));
   // A week that nobody has measured yet starts with the first ceiling of the rule.
-  const startsAtZero=budget?.rule.ceiling===0&&!rows.some(row=>row.window==='weekly'&&row.resetAt>now);
+  const startsAtZero=firstCeiling===0&&!rows.some(row=>row.window==='weekly'&&row.resetAt>now);
   // A schedule that is closed now can open while the quota is still closed, and the other way round.
   const admitted=(at:number|null)=>at===null||drain?at:scheduleOpensAt(limits.policy,at);
   const scheduled=drain||scheduleAllows(limits.policy,now);
@@ -104,9 +122,9 @@ export function assessNativeQuota(reading:NativeQuotaView|undefined,limits:Nativ
     const zero=never||startsAtZero||rows.some(row=>row.limit===0);
     return settle({state:zero?'reserve-only':'quota-unknown',known,nearlySpent,opensAt:null,closedBy:null,priorityOpensAt:null,partly:false,windows});
   }
-  // Which model a session will use is not known here, so only an account without any usable group is exhausted.
+  // While it is not known which group a session will use, only an account without any usable group is exhausted.
   const groups=[...new Set(rows.map(row=>row.group))].map(group=>Math.max(0,...rows.filter(row=>row.group===group&&row.spent).map(row=>row.resetAt)));
-  const spentUntil=Math.min(...groups),capUntil=Math.max(0,...rows.map(row=>row.closedUntil??0));
+  const spentUntil=groups.length?Math.min(...groups):0,capUntil=Math.max(0,...rows.map(row=>row.closedUntil??0));
   const opensAt=Math.max(spentUntil,capUntil)||null;
   const last=rows.find(row=>opensAt!==null&&(row.closedUntil===opensAt||(row.spent&&row.resetAt===opensAt)));
   return settle({state:spentUntil?'exhausted':capUntil||never||startsAtZero?'reserve-only':'open',known,nearlySpent,opensAt:never?null:opensAt,

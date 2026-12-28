@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nativeModelGroupSchema } from "./native-model-groups.js";
 import { nativeKeptReasonSchema, type NativeKeptReason } from "./native-probe-wire.js";
 
 export const NATIVE_MAX_CONCURRENT_SESSIONS = 24;
@@ -618,6 +619,8 @@ export const providerReadinessSchema = z.object({
   checkedAt: z.number().int().nonnegative(),
   ready: z.boolean(),
   reason: z.enum(["ready", "routing-disabled", "paused", "no-enabled-account", "no-selectable-account", "cooldown", "network-unavailable", "credential-unavailable"]),
+  /** Only for Antigravity: each group of models with a quota of its own. `opensAt`: when a closed one takes chats again, if known. */
+  groups: z.array(z.object({ group: nativeModelGroupSchema, ready: z.boolean(), opensAt: z.number().int().positive().nullable() }).strict()).optional(),
 }).strict();
 export type ProviderReadiness = z.infer<typeof providerReadinessSchema>;
 

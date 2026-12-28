@@ -3,7 +3,7 @@ import {reserveHours,scheduleAllows,type PoolThresholdConfig} from './account-po
 import {capStanding} from './balancer.js';
 import {accountPolicySchema,accountProjectsSchema,EMPTY_FAMILY_WEEKLY,weeklyBudgetSchema,type Account,type AccountPolicy,type AccountQuota,type WeeklyRule} from './contracts.js';
 import type {NativeAccountSummary,NativeAccounts} from './native-accounts.js';
-import type {NativeQuotaWindows} from './native-quota-wire.js';
+import {nativeGroupQuotas,type NativeQuotaWindows} from './native-quota-wire.js';
 import type {ProgressiveCap,WorkWeek} from './progressive-cap.js';
 
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
@@ -70,11 +70,12 @@ export function nativeSummary({row,settings,usage,pool,proxy,now,week}:{row:Row;
   const budget=nativeWeeklyBudget(settings,cap,pool.weeklyRule);
   // The shared calculation knows an exact reset only: give it the one shown now, as admission does.
   const weekly=row.quotaWindows?.weekly,own=settings.weeklyBudget;
-  const measured=weekly&&own?.override&&overrideHolds(own,weekly.groups??[weekly])?{...account,weeklyBudget:{...own,override:{...own.override,resetAt:weekly.resetAt}}}:account;
+  const measured=weekly&&own?.override&&overrideHolds(own,(weekly.groups??[weekly]).flatMap(({resetAt})=>resetAt===null?[]:[{resetAt}]))?{...account,weeklyBudget:{...own,override:{...own.override,resetAt:weekly.resetAt}}}:account;
   const standing=capStanding(measured,quota,nativeThresholds(cap?undefined:pool.weeklyRule),drainHours*3_600_000,now,week);
   const capReached=state==='reserve-only'&&!budget&&(cap!==null||standing.capReached);
   const running=row.leases?.filter(lease=>lease.phase==='active'&&lease.kind!=='catalog').length??row.active;
-  return {...account,...quotaFields,...standing,
+  const modelGroups=nativeGroupQuotas(row.quotaWindows,row.admission);
+  return {...account,...quotaFields,...standing,...(modelGroups.length?{modelGroups}:{}),
     drainHours,capReached,
     lastUsedHostName:null,successfulRequests:null,resetCredits:null,inFlight:running,queuedRequests:row.queued,concurrencyLimit:row.maxConcurrentSessions??1,
     status:!enabled?'disabled':state==='exhausted'||(state==='reserve-only'&&!capReached)?'exhausted':'ready',

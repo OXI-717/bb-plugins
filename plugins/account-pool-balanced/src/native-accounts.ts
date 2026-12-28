@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { accountProjectsSchema, accountRefSchema, accountSummarySchema, nativeLeaseKindSchema, NATIVE_MAX_CONCURRENT_SESSIONS, type AccountProjects } from "./contracts.js";
-import {nativeAccountAdmissionSchema,nativeAccountCapSchema,nativeQuotaStatusSchema,nativeQuotaViewSchema,nativeQuotaWindowsSchema} from './native-quota-wire.js';
+import {nativeAccountAdmissionSchema,nativeAccountCapSchema,nativeGroupQuotaSchema,nativeQuotaStatusSchema,nativeQuotaViewSchema,nativeQuotaWindowsSchema} from './native-quota-wire.js';
+import {nativeModelGroupSchema} from './native-model-groups.js';
 import { z } from "zod";
 
 export const nativeProjectsSchema = accountProjectsSchema.refine(value => value.rules.length <= 32 && value.rules.every(rule => /^[A-Za-z0-9_-]{1,80}$/.test(rule.projectId)), 'Native project lists allow at most 32 project IDs');
@@ -56,6 +57,8 @@ export const nativeAccountSummarySchema = accountSummarySchema.extend({
   /** Hours before the weekly reset when this account, as a reserve, joins the primary ones: its own or the pool's. */
   drainHours: z.number(),
   unavailable: z.array(nativeUnavailableSchema),
+  /** Google counts Gemini apart from Claude and GPT. The common 5 h and weekly fields hold the busiest of them. */
+  modelGroups: z.array(nativeGroupQuotaSchema).optional(),
   /** Chats still open here although the account is switched off or closed to them; absent without any. They end after
    * their answer, except `lasting`: the launcher of these cannot stop on request, so they use the account until closed. */
   closedChats: z.object({open: z.number().int().positive(), lasting: z.number().int().nonnegative()}).strict().optional(),
@@ -105,6 +108,12 @@ const nativeClosedSchema = z.enum(['off', 'denied']);
 export const nativeMoveCauseSchema = z.enum(['closed', 'quota', 'schedule']);
 export type NativeMoveCause = z.infer<typeof nativeMoveCauseSchema>;
 /** What happens to the next message of a chat whose account does not take it. Absent: Pooler does not move this chat itself. */
+/** Which group of models has no quota for this chat, when its model and both groups are known. */
+const spentGroupShape = {
+  group: nativeModelGroupSchema.optional(),
+  /** The other group of the same account has quota: the chat goes on there with another model. Pooler never changes the model. */
+  otherFree: z.literal(true).optional(),
+};
 export const nativeAutoMoveSchema = z.object({
   because: nativeMoveCauseSchema,
   /** The account it goes to, as chosen now. The header gives no account identifier. */
@@ -116,6 +125,7 @@ export const nativeAutoMoveSchema = z.object({
   blocked: z.enum(['no-target', 'launcher', 'unconfirmed', 'cooldown']).optional(),
   /** When that changes by the clock; null if no time is known. Only with `no-target` and `cooldown`. */
   until: z.number().int().positive().nullable().optional(),
+  ...spentGroupShape,
 }).strict().refine(value => (value.to === undefined) !== (value.blocked === undefined));
 export type NativeAutoMove = z.infer<typeof nativeAutoMoveSchema>;
 export const nativeThreadAccountSchema = z.object({
@@ -131,6 +141,7 @@ export const nativeThreadAccountSchema = z.object({
     reason: z.enum(['reserve-only', 'exhausted', 'schedule', 'account-unavailable']),
     opensAt: nativeAccountAdmissionSchema.shape.opensAt,
     at: z.number().int().nonnegative(),
+    ...spentGroupShape,
   }).strict().optional(),
   /** The next message waits: this account has the chat and does not serve it. A running answer is finished. */
   closed: nativeClosedSchema.optional(),

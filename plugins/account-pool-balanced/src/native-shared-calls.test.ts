@@ -1,7 +1,7 @@
 import {afterEach,describe,expect,it} from 'vitest';
 import type {Account,AccountSummary} from './contracts.js';
 import type {NativeAccounts} from './native-accounts.js';
-import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
+import {EXECUTOR,SECOND_EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
 
 // Synthetic identities only: the calls and commands of every other provider, given an Antigravity account.
 const cleanups:Array<()=>Promise<unknown>>=[];
@@ -106,6 +106,24 @@ describe('the common commands',()=>{
     expect(await target.cli('account','model-rules',ID)).toMatchObject({exitCode:1,text:expect.stringMatching(/модел/i)});
     expect(await target.cli('browser','open',ID)).toMatchObject({exitCode:1,text:expect.stringContaining('официальный клиент')});
     expect((await target.cli('account','role','subscription-none','reserve')).exitCode).toBe(1);
+  });
+
+  it('show the quota of each group of models',async()=>{
+    const at=Date.now(),HOUR=3_600_000,row=(window:string,remainingPercent:number,hours:number)=>({group:'Gemini Models',window,remainingPercent,resetAt:at+hours*HOUR});
+    const target=await pool([],{state:{managed:true,executors:[EXECUTOR,SECOND_EXECUTOR],leases:[],events:[]},quota:{version:1,failures:[],alerts:[],reports:[{schema:'oxi/native-account-quota/1',executorId:EXECUTOR.id,accountId:ID,hostId:EXECUTOR.hostId,
+      observedAt:at,rows:[row('fiveHour',0,2),row('weekly',36,50)]}]}});
+    const reset=new Date(at+2*HOUR).toISOString(),week=new Date(at+50*HOUR).toISOString();
+    for(const command of [['account','list'],['status']]){
+      const lines=(await target.cli(...command)).text.split('\n').map(line=>line.split('\t')),head=lines.find(([first])=>first==='ID')!;
+      const cell=(id:string,name:string)=>lines.find(([first])=>first===id)![head.indexOf(name)];
+      expect(cell(ID,'Gemini Models')).toBe(`5h=100% ${reset}; 7d=64% ${week}; exhausted until ${reset}`);
+      expect(cell(ID,'Claude and GPT models')).toBe('5h=0% not started; 7d=0% not started');
+      expect(cell(OTHER,'Gemini Models')).toBe('-');
+      const listed=JSON.parse((await target.cli(...command,'--json')).text) as {accounts:Array<{id:string;modelGroups?:object[]}>};
+      expect(listed.accounts.find(({id})=>id===ID)!.modelGroups).toMatchObject([
+        {group:'gemini',state:'exhausted',opensAt:at+2*HOUR,fiveHour:{utilization:1},weekly:{utilization:.64}},
+        {group:'claude',state:'open',opensAt:null,fiveHour:{utilization:0,resetAt:null},weekly:{utilization:0,resetAt:null}}]);
+    }
   });
 
   it('add an account without its sign-in, behind the others, and remove it',async()=>{

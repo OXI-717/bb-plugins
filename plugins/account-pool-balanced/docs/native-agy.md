@@ -494,9 +494,8 @@ is not listed. Pooler 0.4.170 does not know the second entry: after a rollback i
 Pooler reads the quota that the official client reports for each account: a five-hour and
 a weekly window. `native.accounts` shows both in the form used for other providers, as
 the share used, the reset, the time of the measurement and whether it is out of date.
-Google measures several groups of models separately. Which model a session will use is
-not known when it starts, so each window shows the group closest to its limit, and
-`groups` lists the use of every group.
+Google counts two groups of models apart, see [two groups of models](#two-groups-of-models).
+Each window shows the group closest to its limit, and `groups` lists the use of both.
 
 Taking chats and knowing the quota are separate. On the machine this server runs on, Pooler
 also reads the quota of an executor that is switched off. Such an executor still gets no
@@ -526,6 +525,35 @@ reading has `error: "collection-failed"` in `quotaStatus` and, when it is known,
 The reason is kept in memory only. The plugin log gets one line for each new reason, with the
 executor and the code, never text of the client.
 
+### Two groups of models
+
+Google gives an account one quota for Gemini and another one for Claude and GPT, each with five hours and a week of its own.
+A chat is judged by the group of its model alone: `claude-*` and `gpt-*` count for `claude`, `gemini*` for `gemini`. This
+holds for the start, the queue, the choice of the account, [the moves that Pooler makes itself](#moves-that-pooler-makes-itself) and
+the time when the account opens. Caps, personal limits and the weekly rule stay one value per account and apply to each group separately.
+
+The model is read again for every turn, so a change inside a chat counts from the next message:
+
+| Step | Where the model comes from |
+| --- | --- |
+| A message before it is sent, its place in the queue, a move | What BB is about to send, `requestedExecution.model` of the dispatch hook |
+| The account of a new chat, the slot, the chat window, the lists of chats | The last turn BB has recorded, `threads.defaultExecutionOptions` |
+| A client without a BB chat | Its header `x-bb-native-model` on `acquire` and on every `poll`, for example `claude-sonnet-5-5` |
+
+The header is optional and only counts where BB does not know the model. If the model cannot be told within a second, or belongs to neither
+group, the earlier rule holds: any limit closes the account, and it is exhausted only when both groups are. The plugin log says so
+once per chat.
+
+The client leaves a group out of its report until somebody uses it. In a reading of the last five minutes such a group therefore counts as
+free: `resetAt` is `null`, and the page says that the window has not started. This holds only while the report names no group that Pooler does
+not know.
+
+When one group is used up and the other is not, the queue, the chat window and the refusal say that a model of the other group can be
+chosen. Pooler never changes the model itself. `modelGroups` in the summary of an account, `bb pool status` and `bb pool account list`
+show both groups.
+
+### Limits of an account
+
 An account can have a spending cap, the same `early` and `late` shares as for other
 providers. The allowed share grows from `early` at the start of a window to `late` at
 its reset:
@@ -535,7 +563,7 @@ bb pool account cap <account-id> 0.4 0.8
 bb pool account cap <account-id> off
 ```
 
-This cap applies to both windows and to the busiest group of models. It can be changed while
+This cap applies to both windows and to each group of models on its own. It can be changed while
 sessions run. A primary account has no cap until the owner sets one. A reserve account without
 one of its own gets the cap that the pool gives every reserve: 15% of the week at its start, growing to 98% at the
 reset. That cap is applied, never stored, and concerns the weekly window alone. As for other
@@ -545,7 +573,7 @@ The other settings are those of Claude and Codex accounts, with the same calls a
 
 | Setting | On an Antigravity account |
 | --- | --- |
-| Weekly rule, steps, manual ceiling | Replaces every cap for the week, also the five-hour part of the account's own cap. Each group of models is judged with its own reset. |
+| Weekly rule, steps, manual ceiling | Replaces every cap for the week, also the five-hour part of the account's own cap. Each group of models is judged on its own, with its own reset. |
 | Personal limits for 5 h and 7 d | Ordinary sessions stop when only that share is left. With a weekly rule the 7 d share does not apply. |
 | Personal schedule | Outside its hours nobody starts, priority threads neither. The refusal names the next opening. |
 | Use until exhaustion | The account goes first, past its limits and its schedule, until a measurement shows an exhausted window. Then the earlier settings apply again. |
@@ -556,21 +584,23 @@ The other settings are those of Claude and Codex accounts, with the same calls a
 
 Five things do not apply, and the summary names the first three in `unavailable`:
 
-- Model rules: the client chooses and changes the model inside a chat without telling Pooler.
+- Model rules: the client starts the model by itself. Pooler reads from BB which one that is, but cannot refuse it.
 - The number of requests: they go from the client to Google and do not pass Pooler.
 - The account browser: the official client holds the sign-in, and Pooler does not always know its route to the network.
 - The pool-wide fixed thresholds for 5 h, 7 d and other windows.
 - The balancing strategy: Antigravity accounts are chosen as described below.
 
 `admission` is one answer to the question whether an ordinary session can start now, with
-the time from which it can. `closedBy` names the group of models and the window that hold it back:
+the time from which it can. `closedBy` names the group of models and the window that hold it back.
+`groups` has the answer for each group. For an account as such the state is that of the group that is open, or opens
+first; for a chat it is that of the group in `group`, which is the one the chat uses:
 
 | State | New sessions |
 | --- | --- |
 | `open` | Start. |
 | `schedule` | The personal schedule is closed. Nobody starts, priority threads neither. |
 | `reserve-only` | A limit is reached: the cap, the weekly rule or a personal limit. Only [priority threads](#priority-threads) start and may use the rest. |
-| `exhausted` | A window is used up in every group of models. Nobody starts, priority threads neither. |
+| `exhausted` | A window is used up, for an account as such in both groups of models. Nobody starts, priority threads neither. |
 | `slots-full` | There is quota but no free slot. Sessions wait in the queue. |
 | `quota-unknown` | There is no measurement of the last five minutes. Sessions start. |
 

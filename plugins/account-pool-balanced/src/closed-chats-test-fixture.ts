@@ -11,7 +11,9 @@ afterEach(async()=>{vi.useRealTimers();for(const cleanup of cleanups.splice(0).r
 type Row={type:string;seq:number;createdAt:number;data:Record<string,unknown>};
 type Message={id:string;text:string;by?:string;retryOf?:string;reason?:string};
 type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;archivedAt:number|null;updatedAt:number;rows:Row[];
-  queue:Array<Message&{waiting:string}>;delivered:string[]};
+  queue:Array<Message&{waiting:string}>;delivered:string[];
+  /** What the composer sends the next message with, and what BB has recorded for the last turn. */
+  model:string|null;lastModel:string|null};
 
 /** BB 0.52 as far as a message goes: the hook, its queue, the launch of the agent, the failed turn and its repeat. */
 export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
@@ -21,7 +23,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const chats=new Map<string,Chat>(),stops:string[]=[],hints:Array<[string,string|null]>=[];
   const chat=(id:string)=>{
     let found=chats.get(id);
-    if(!found)chats.set(id,found={status:'idle',title:`Chat ${id}`,projectId:'project-one',archivedAt:null,updatedAt:pool.now(),rows:[],queue:[],delivered:[]});
+    if(!found)chats.set(id,found={status:'idle',title:`Chat ${id}`,projectId:'project-one',archivedAt:null,updatedAt:pool.now(),rows:[],queue:[],delivered:[],model:null,lastModel:null});
     return found;
   };
   const row=(id:string,type:string,data:Record<string,unknown>)=>{const c=chat(id);c.updatedAt=pool.now();c.rows.push({type,seq:++seq,createdAt:pool.now(),data});};
@@ -33,7 +35,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:pool.now(),payload:message.reason===undefined?{kind:'inline'}:
       {kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}});
     const answer=await host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
-      project:{id:c.projectId},host:{id:'host-one'},requestedExecution:{providerId:'acp-agy'},attempt:'start-turn',queuedMessages:queued?[entry]:[]} as never));
+      project:{id:c.projectId},host:{id:'host-one'},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',queuedMessages:queued?[entry]:[]} as never));
     const at=c.queue.findIndex(waiting=>waiting.id===message.id);
     if(answer.action==='wait'){
       if(at>=0)c.queue[at]!.waiting=answer.reason;else c.queue.push({...message,waiting:answer.reason});
@@ -47,7 +49,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const launch=async(id:string,message:Message):Promise<'sent'|'failed'>=>{
     const c=chat(id),requestId=randomUUID();
     row(id,'client/turn/requested',{requestId,...(message.retryOf?{retryOfRequestId:message.retryOf}:{}),originPluginId:message.by??null,text:message.text});
-    c.status='active';
+    c.status='active';c.lastModel=c.model;
     // BB resolves the instructions before it starts the agent.
     const hint=host.harness.registrations.instructionProvider!({threadId:id,projectId:c.projectId});
     const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:c.projectId,threadId:id});
@@ -84,6 +86,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const connect=()=>{
     const {sdk}=host.harness;
     sdk.stub('threads.get',(async({threadId}:{threadId:string})=>answers({...thread(threadId),environment:{hostId:'host-one'}})) as never);
+    sdk.stub('threads.defaultExecutionOptions',(async({threadId}:{threadId:string})=>{const {lastModel}=answers(chat(threadId));return lastModel===null?null:{model:lastModel};}) as never);
     sdk.stub('threads.list',(async({archived}:{archived?:boolean}={})=>answers([...chats.keys()].map(id=>({...thread(id),environmentHostId:'host-one'}))
       .filter(entry=>archived!==false||entry.archivedAt===null))) as never);
     sdk.stub('threads.events.list',(async({threadId,types,limit}:{threadId:string;types:string[];limit:string})=>unread?Promise.reject(Error('BB does not answer')):answers(chat(threadId).rows
@@ -99,7 +102,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   };
   connect();
   const cli=(...args:string[])=>host.harness.behavior.runCli(args);
-  return {pool,chats,chat,thread,stops,hints,retry,recheck,cli,
+  return {pool,chats,chat,thread,stops,hints,retry,recheck,cli,logEntries:()=>host.harness.inspection.logEntries,
     send:(id:string,text:string,by?:string)=>dispatch(id,{id:randomUUID(),text,...(by?{by}:{})}),
     /** "Send now" of BB goes past the hook, and so did every message before this release. */
     past:(id:string,text:string,by?:string)=>launch(id,{id:randomUUID(),text,...(by?{by}:{})}),

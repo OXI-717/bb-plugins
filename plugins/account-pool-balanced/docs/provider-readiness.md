@@ -15,6 +15,17 @@ select an account, refresh quota or send a provider request. Existing network
 policy is checked and stored credentials must be readable. A failed network
 check produces a fixed reason rather than propagating diagnostic contents.
 
+Antigravity (`agy`) is judged by the accounts of the official client while Pooler manages it, with the same admission as a new chat of
+the project. It is ready while one [group of models](native-agy.md#two-groups-of-models) takes new chats on one account; full slots and a
+missing reading do not make it unready, because a chat then waits or starts. The record has one more field, `groups`:
+
+```json
+{"provider":"agy","ready":true,"reason":"ready","groups":[{"group":"gemini","ready":false,"opensAt":1790000000000},{"group":"claude","ready":true,"opensAt":null}]}
+```
+
+`opensAt` is the earliest time at which a closed group takes chats again, or `null` if none is known. VPN Guard is asked at the start of a
+session, on its machine, and not here. Records of the other providers have no `groups`.
+
 Readiness is advisory and provider-level, not a model catalog or a guarantee
 that a request will succeed. Dispatch still enforces its current model-family
 quota, capacity, purpose and project rules. Native BB separately checks launcher
