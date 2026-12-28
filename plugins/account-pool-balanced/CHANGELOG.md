@@ -5,9 +5,23 @@
 **The pool key of a chat now ends with the chat.** BB gives every chat its own key for the pool. It used to stay valid until the key of the machine was replaced or the machine was removed, so the pool kept thousands of keys of old chats.
 
 - The key goes at once when the chat is archived or deleted. If a turn, an answer, a background agent or an Antigravity process of the chat still runs, it goes right after that, so nothing is cut off.
+- Two limits: background agents keep the key for a day at most, and a background workflow of Claude Code in an archived chat does not keep it, because BB does not report such workflows to Pooler. Its requests are refused until the chat is back from the archive and gets a message.
 - A chat that comes back from the archive gets a new key with its next message. Nothing has to be done.
 - Keys of chats that ended earlier are removed in the background, beginning a minute after the start. BB is asked in small groups in between its other work, and the look is repeated once a day.
 - A key is removed only when BB itself says that its chat is archived or gone. If BB does not answer or its list is empty, all keys stay and Pooler looks again ten minutes later.
+
+## 0.4.183
+
+**The quotas of Gemini and of Claude with GPT on an Antigravity account count apart.** Google gives every account both, each with five hours and a week of its own. Pooler judged a chat by the two together. With Gemini used up and Claude used once the account counted as open, so a Gemini chat started, failed and did not move on. With Claude not used at all the account counted as used up, and a Claude chat was not let in. A cap reached by one group stopped the chats of the other.
+
+- A chat is judged by the group of its model: `claude-*` and `gpt-*` are one group, `gemini*` the other. This holds for the start, the queue, the account of a new chat, the moves that Pooler makes itself and the time when the account opens. The model is read again for every turn.
+- Caps, personal limits and the weekly rule are still one value per account. Each group is held to it on its own.
+- A group that a fresh reading leaves out has not been used yet and is free. The page says **окно не начато** (**window not started**).
+- The row of the account, its card, the window of a chat, `bb pool status` and `bb pool account list` show both groups. The window of a chat begins with the group of its model. An account with one group used up reads **В работе, кроме Gemini** (**Active, except Gemini**).
+- A chat that waits for quota says which one and until when. If the other group has quota, it says that a model of that group can be chosen. Pooler never changes the model.
+- `modelGroups` in `native.accounts` and in the JSON of both commands gives each group already judged: free, used up or closed by a limit of the owner, with the share used, the reset and the limit in force. The read-only snapshot of `bb pool status` has the same field, with the access and the role of the account in the project taken into account; its schema stays at version 1.
+- `bb pool readiness` no longer answers `no-enabled-account` for Antigravity while its accounts work. It is ready while one group takes new chats, and `groups` lists both. See [provider readiness](docs/provider-readiness.md).
+- If the model of a chat cannot be told, both groups count as before, and the plugin log says so once per chat. A client without a BB chat can name its model in the header `x-bb-native-model` of each request. See [two groups of models](docs/native-agy.md#two-groups-of-models).
 
 ## 0.4.182
 

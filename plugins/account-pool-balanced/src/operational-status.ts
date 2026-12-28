@@ -2,6 +2,7 @@ import {PROVIDER_BUDGET_MAX_AGE_MS, providerSchema, type AccountQuota, type Pool
 import {projectRole,projectTier} from './project-policy.js';
 import {quotaGroupId, type NativeQuota} from './native-quota.js';
 import {nativeQuotaMaxAgeMs} from './native-quota-wire.js';
+import type {NativeAccounts} from './native-accounts.js';
 import type {NativeSessions} from './native-sessions.js';
 import type {AccountStore, QuotaStore} from './store.js';
 
@@ -116,6 +117,7 @@ export async function readOperationalStatus(input: {
             stale:row.resetAt<=sampledAt || quota.observedAt+nativeQuotaMaxAgeMs<=sampledAt,
             remainingPercent:row.remainingPercent,resetAt:row.resetAt,observedAt:quota.observedAt,
           }))??[],
+          ...judgedGroups(account),
         };
       }),
     },
@@ -131,6 +133,12 @@ export async function readOperationalStatus(input: {
       };
     }),
   };
+}
+
+/** Both groups of models as the pool judged them. A name that is not known here is arbitrary text, so it stays out. */
+function judgedGroups({summary}:NativeAccounts['accounts'][number]){
+  const modelGroups=summary?.modelGroups?.filter(({group})=>group!==undefined);
+  return modelGroups?.length?{modelGroups}:{};
 }
 
 export type OperationalSnapshot=Awaited<ReturnType<typeof readOperationalStatus>>;

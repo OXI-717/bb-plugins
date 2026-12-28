@@ -1,7 +1,8 @@
 import { EMPTY_FAMILY_WEEKLY, type AccountSummary } from "./src/contracts.js";
 import type { NativeAccounts, NativeAutoMove, NativeAccountUpdate, NativeThreadAccount, NativeUnavailable } from "./src/native-accounts.js";
 import type { QuotaThresholds } from "./src/account-policy.js";
-import type { NativeAccountAdmission } from "./src/native-quota-wire.js";
+import { nativeGroupQuotas, type NativeAccountAdmission } from "./src/native-quota-wire.js";
+import { otherModelGroup, type NativeModelGroup } from "./src/native-model-groups.js";
 import { copy, type Copy } from "./copy";
 import { readUiLanguage } from "./ui-language";
 
@@ -18,8 +19,8 @@ export type PoolAccount = AccountSummary & {
   quotaStale?: { fiveHour: boolean; weekly: boolean };
   /** The limits in force, when the server states them itself. */
   limits?: QuotaThresholds;
-  /** Scales of single groups of models, when there is more than one group. */
-  quotaGroups?: Array<{ group: string; window: "fiveHour" | "weekly"; utilization: number; resetAt: number | null; limit: number }>;
+  /** Groups of models with a quota of their own, in the order they are shown. */
+  quotaGroups?: QuotaGroup[];
   /** When a closed account opens, when the server knows it. */
   opensAt?: number | null;
   /** A smooth ceiling of its own holds the short window too, and only priority threads go past it. */
@@ -40,6 +41,16 @@ export type PoolAccount = AccountSummary & {
   awaitsSignIn?: boolean;
 };
 
+export interface QuotaGroup {
+  key: string;
+  name: string;
+  /** Chats with a model of this group do not start now. */
+  closed: boolean;
+  opensAt: number | null;
+  /** `resetAt: null`: nobody has used this group yet, so its window has not begun. */
+  scales: Array<{ window: "fiveHour" | "weekly"; utilization: number; resetAt: number | null; limit: number }>;
+}
+
 const TIME_ZONE = "Europe/Moscow";
 export const NATIVE_NAME = copy.ru.common.googleAccount;
 const activeCopy = (t?: Copy): Copy => t ?? copy[readUiLanguage()];
@@ -49,7 +60,10 @@ function buildNativeSummary(native: NativeAccount, resolved: Copy): PoolAccount 
   // A failed reading leaves the previous one on the page, whatever its age.
   const failed = native.quotaStatus?.error != null;
   const observedAt = weekly?.observedAt ?? fiveHour?.observedAt ?? null;
-  const rows = native.quota?.rows ?? [];
+  const groups = nativeGroupQuotas(native.quotaWindows, native.admission);
+  // The window of a chat begins with the models this chat uses.
+  const own = native.admission?.group;
+  if (own) groups.sort((a, b) => Number(b.group === own) - Number(a.group === own));
   const defaultName = resolved.common.googleAccount;
   const summary: PoolAccount = native.summary ? { ...native.summary, successfulRequests: native.summary.successfulRequests ?? 0 } : {
     id: native.accountId, provider: "agy", kind: "oauth", label: native.label ?? defaultName, email: native.label ?? defaultName,
@@ -74,9 +88,11 @@ function buildNativeSummary(native: NativeAccount, resolved: Copy): PoolAccount 
     ...(failed && !fiveHour && !weekly ? { quotaCollection: "error" as const } : {}),
     quotaStale: { fiveHour: !!fiveHour && (failed || fiveHour.stale), weekly: !!weekly && (failed || weekly.stale) },
     limits: { other: 1, fiveHour: fiveHour?.limit ?? 1, weekly: weekly?.limit ?? 1 },
-    ...(new Set(rows.map(row => row.group)).size > 1 ? { quotaGroups: rows.map(({ group, window, remainingPercent, resetAt }) => ({
-      group, window, utilization: 1 - remainingPercent / 100, resetAt,
-      limit: native.quotaWindows?.[window]?.groups?.find(entry => entry.group === group)?.limit ?? 1,
+    ...(groups.length > 1 ? { quotaGroups: groups.map(({ name, group, state, opensAt, fiveHour, weekly }) => ({
+      key: name, name: group ? resolved.nativeView.modelGroups[group] : name, opensAt: opensAt ?? null,
+      closed: state !== undefined ? state !== "open" && state !== "quota-unknown" : !!fiveHour?.closed || !!weekly?.closed,
+      scales: ([["fiveHour", fiveHour], ["weekly", weekly]] as const).flatMap(([window, scale]) => scale === null ? []
+        : [{ window, utilization: scale.utilization, resetAt: scale.resetAt, limit: scale.limit ?? 1 }]),
     })) } : {}),
     opensAt: native.admission?.opensAt ?? null, capsBothWindows: true,
     ...(native.uncertain ? { notice: resolved.nativeView.uncertainNotice(native.uncertain) } : {}),
@@ -108,15 +124,16 @@ function clock(at: number, now: number, locale: string) {
 }
 
 /** What the server decided about new sessions, in the words of the common account picker. Nothing is computed here. */
-export function admissionText({ state, opensAt }: NativeAccountAdmission, now = Date.now(), t?: Copy) {
+export function admissionText({ state, opensAt, group }: NativeAccountAdmission, now = Date.now(), t?: Copy) {
   const resolved = activeCopy(t);
   const adm = resolved.nativeView.admission;
   const until = opensAt === null ? "" : adm.until(clock(opensAt, now, resolved.locale));
+  const models = group && resolved.nativeView.modelGroups[group];
   switch (state) {
     // Without a reading the account still works.
     case "open": case "quota-unknown": return adm.open;
-    case "reserve-only": return adm["reserve-only"](until);
-    case "exhausted": return adm.exhausted(until);
+    case "reserve-only": return adm["reserve-only"](until, models);
+    case "exhausted": return adm.exhausted(until, models);
     case "schedule": return adm.schedule(until);
     case "slots-full": return adm["slots-full"](until);
   }
@@ -152,12 +169,19 @@ function lostText({ reason, at, pending, to, by, because, from }: NonNullable<Na
   return reason === "moved" ? hl.movedDone(formatted) : hl.deletedDone(formatted);
 }
 
+/** Pooler never changes the model of a chat, so it says when another one would go on at once. */
+function otherModelsText({ group, otherFree }: { group?: NativeModelGroup; otherFree?: true }, t: Copy): string {
+  if (!group || !otherFree) return "";
+  const other = otherModelGroup(group);
+  return ` ${t.nativeView.thread.otherModels[other]}`;
+}
+
 /** Where a chat goes by itself with its next message, or why it stays. */
-export function autoMoveText({ to, blocked, until }: NativeAutoMove, t?: Copy): string {
-  const resolved = activeCopy(t), th = resolved.nativeView.thread;
-  if (to) return `${th.autoWill(to.label ?? resolved.common.googleAccount)} ${resolved.nativeThreadMove.losesHistory}`;
+export function autoMoveText({ to, blocked, until, group, otherFree }: NativeAutoMove, t?: Copy): string {
+  const resolved = activeCopy(t), th = resolved.nativeView.thread, hint = otherModelsText({ group, otherFree }, resolved);
+  if (to) return `${th.autoWill(to.label ?? resolved.common.googleAccount)} ${resolved.nativeThreadMove.losesHistory}${hint}`;
   if (blocked === "unconfirmed") return resolved.nativeThreadMove.blocked[blocked];
-  return th.autoStays[blocked!](until ? th.autoFrom(clock(until, Date.now(), resolved.locale)) : "");
+  return th.autoStays[blocked!](until ? th.autoFrom(clock(until, Date.now(), resolved.locale)) : "") + hint;
 }
 
 /** The account of one thread: its name, whether it is available and why the thread waits. */
@@ -185,11 +209,12 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, c
       accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,
       active: account.used, queued: 0, uncertain: 0,
       quota: account.quota, quotaStatus: account.quotaStatus, quotaWindows: account.quotaWindows,
+      admission: account.admission,
     }, resolved),
   });
   const available = account?.admission ? admissionText(account.admission, undefined, resolved) : account ? th.available : th.unavailableNow;
   // First of all: whatever the quota says, nothing starts here.
-  if (autoMove?.to) return view(`${autoMove.because === "closed" ? th.closedState[closed ?? "off"] : autoMove.because === "quota" ? th.refusedExhaustedState : th.refusedScheduleState}, ${th.autoState}`, autoMoveText(autoMove, resolved), th.autoState);
+  if (autoMove?.to) return view(`${autoMove.because === "closed" ? th.closedState[closed ?? "off"] : autoMove.because === "quota" ? th.refusedExhaustedState(autoMove.group && resolved.nativeView.modelGroups[autoMove.group]) : th.refusedScheduleState}, ${th.autoState}`, autoMoveText(autoMove, resolved), th.autoState);
   const closedShort = closed === "denied" ? th.deniedShort : undefined;
   if (closed && autoMove) return view(th.closedWaits(th.closedState[closed]), autoMoveText(autoMove, resolved), closedShort);
   if (closed) return view(phase === "active" ? th.closedState[closed] : th.closedWaits(th.closedState[closed]), th.closedDetails[closed], phase === "active" ? undefined : closedShort);
@@ -200,12 +225,15 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, c
     if (refused.reason === "account-unavailable")
       return view(th.refusedUnavailableState, th.refusedUnavailableDetails(last, from));
     if (refused.reason === "schedule") return view(th.refusedScheduleState, th.refusedScheduleDetails(last, from));
-    if (refused.reason === "exhausted") return view(th.refusedExhaustedState, th.refusedExhaustedDetails(last, from));
-    return view(th.refusedReserveState, th.refusedReserveDetails(last, from));
+    const models = refused.group && resolved.nativeView.modelGroups[refused.group], hint = otherModelsText(refused, resolved);
+    if (refused.reason === "exhausted") return view(th.refusedExhaustedState(models), `${models
+      ? th.refusedGroupDetails(last, models, refused.opensAt === null ? "" : clock(refused.opensAt, Date.now(), resolved.locale)) : th.refusedExhaustedDetails(last, from)}${hint}`, th.refusedExhaustedState());
+    return view(th.refusedReserveState, `${th.refusedReserveDetails(last, from, models)}${hint}`);
   }
-  if (phase === "active") return view(available, th.activeDetails(name, at));
+  const brief = account?.admission?.group ? admissionText({ ...account.admission, group: undefined }, undefined, resolved) : available;
+  if (phase === "active") return view(available, th.activeDetails(name, at), brief);
   if (phase === "uncertain") return view(th.uncertainState, th.uncertainDetails);
-  if (phase === "ended") return view(available, th.endedDetails(name, at));
+  if (phase === "ended") return view(available, th.endedDetails(name, at), brief);
   if (waitReason === "guard-unavailable") return view(th.waitVpnState, th.waitVpnDetails(at));
   const reason = waitReason === "uncertain" ? th.waitReasons.uncertain
     : waitReason === "diagnostic" ? th.waitReasons.diagnostic

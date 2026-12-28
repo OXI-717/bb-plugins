@@ -3,7 +3,7 @@ import { cleanup, configure, fireEvent, waitFor, within } from "@testing-library
 import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { PREVIEW_NOW, fixture, googleAccount, googleQuota, googleSessions, googleStates } from "./preview/fixtures";
+import { PREVIEW_NOW, fixture, googleAccount, googleGroups, googleQuota, googleSessions, googleStates } from "./preview/fixtures";
 import { copy } from "./copy";
 import { nativeThreadView } from "./native-account-view";
 import { providerSchema } from "./src/contracts.js";
@@ -271,9 +271,22 @@ describe("one card for every provider", () => {
       quotaWindows: { ...quota.quotaWindows, weekly: { ...weekly, group: "Second", groups: [group("First", 0.7, 0.75, false), group("Second", 0.6, 0.5, true)] } } })]);
     fireEvent.click(await row());
     const card = section().getByRole("region", { name: "native@example.com" }).textContent!;
-    const [, first, second] = card.split("7 дней · ");
+    const [, first, second] = card.split(/· 7\sдней/);
     expect(first).toContain("потолок 75%");
     expect(second).toContain("потолок 50%");
+  });
+
+  it("shows a spent group next to one that nobody has used", async () => {
+    const { section, row } = open([googleAccount(googleGroups(googleQuota(1, 0.63), null, "exhausted"))]);
+    const closed = await row();
+    expect(closed.textContent).toMatch(/В работе, кроме Gemini · сброс/);
+    expect(closed.textContent!.match(/(Gemini|Claude и GPT) · \d/g)).toEqual(["Gemini · 5", "Gemini · 7", "Claude и GPT · 5", "Claude и GPT · 7"]);
+    expect(closed.textContent!.match(/окно не начато/g)).toHaveLength(2);
+    fireEvent.click(closed);
+    const card = section().getByRole("region", { name: "native@example.com" });
+    expect(card.textContent).toMatch(/Claude и GPT · 5.часов0% · осталось 100% · окно не начато/);
+    // The time of the reset is in the row; one line of a phone has no place for both.
+    expect(within(card).getByText("В работе, кроме Gemini")).toBeTruthy();
   });
 });
 
@@ -767,6 +780,20 @@ describe("a Google account in the thread header", () => {
     expect(await ui.findByText(details)).toBeTruthy();
     expect(await ui.findByText(/21% · осталось 79%/)).toBeTruthy();
     expect(ui.getByText(/63% · осталось 37%/)).toBeTruthy();
+  });
+  it.each([
+    ["claude", ["Claude и GPT", "Gemini"], /У моделей Gemini на этом аккаунте квота есть/],
+    ["gemini", ["Gemini", "Claude и GPT"], /У моделей Claude на этом аккаунте квота есть/],
+  ] as const)("begins with the quota of the model a chat uses: %s", async (group, order, hint) => {
+    const { quota, quotaStatus, quotaWindows } = googleAccount(googleGroups(googleQuota(0.21, 0.63), { fiveHour: 0.4, weekly: 0.5 }));
+    const opensAt = PREVIEW_NOW + 2.5 * 3_600_000;
+    const ui = show({ refused: { reason: "exhausted", opensAt, at: PREVIEW_NOW, group, otherFree: true },
+      account: { label: "native@example.com", role: "primary", used: 0, capacity: 8, quota, quotaStatus, quotaWindows, admission: { state: "exhausted", opensAt, group } } });
+    fireEvent.click(await ui.findByRole("button", { name: /^Подписка треда/ }));
+    const text = (await ui.findByRole("dialog")).textContent!;
+    await waitFor(() => expect(ui.getByRole("dialog").textContent!.match(/(Gemini|Claude и GPT)(?= · 5.часов)/g)).toEqual(order));
+    expect(text).toMatch(new RegExp(`кончилась квота ${order[0]}, откроется 17:30`));
+    expect(text).toMatch(hint);
   });
   it("does not call the account removed when a thread never had one", async () => {
     const ui = show({ account: null, refused: { reason: "exhausted", opensAt: null, at: PREVIEW_NOW } });

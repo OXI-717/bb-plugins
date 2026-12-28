@@ -33,6 +33,7 @@ import type { NativeSetEgressResult } from "./native-egress-wire.js";
 import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
+import {nativeReadiness} from './native-readiness.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
@@ -374,6 +375,9 @@ export function createAccountPoolPlugin(
       return {finished:settled&&thread.status==='idle',failed:settled&&thread.status==='error',
         held:own&&!settled&&(thread.status==='idle'||thread.status==='error'),since:thread.updatedAt};
     };
+    // What the next turn of a chat runs with: its last request, which BB records before it starts the agent.
+    nativeSessions.readModel=async(threadId,signal)=>(await bb.sdk.threads.defaultExecutionOptions({threadId,signal}))?.model??null;
+    nativeSessions.onModelUnknown=entry=>bb.log.info('Account Pooler could not tell which Antigravity quota this chat spends, both count for it '+JSON.stringify(entry));
     await nativeSessions.initialize();
     // The plugin may have ended between the move of a chat and the stop of its process.
     for(const threadId of nativeSessions.movedChatIds())threadRelease.note(threadId);
@@ -1141,6 +1145,10 @@ export function createAccountPoolPlugin(
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
+    operations.nativeReadiness=async projectId=>{
+      const found=await nativeSessions.newChats(projectId);
+      return found&&nativeReadiness(found,projectId,now(),maintenance.nativeAdmission!=='open');
+    };
     operations.native={
       add:async({label,...extra})=>{
         const added=await addNativeAccount(label,extra);

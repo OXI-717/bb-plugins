@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {accountCapSchema} from './contracts.js';
+import {NATIVE_MODEL_GROUPS,nativeModelGroupSchema,reportedGroupOf} from './native-model-groups.js';
 
 export const nativeQuotaMaxAgeMs = 5 * 60_000;
 
@@ -62,7 +63,8 @@ export const nativeQuotaWindowSchema = z.object({
   groups: z.array(z.object({
     group: nativeQuotaRowSchema.shape.group,
     utilization: z.number().min(0).max(1),
-    resetAt: nativeQuotaRowSchema.shape.resetAt,
+    /** Null: nobody has used this group since its last reset, so its window has not begun. */
+    resetAt: nativeQuotaRowSchema.shape.resetAt.nullable(),
     closed: z.boolean(),
     /** The share allowed to this group now. It differs from `limit` above when the groups reset at different times. */
     limit: z.number().min(0).max(1).nullable().optional(),
@@ -82,15 +84,53 @@ export type NativeQuotaWindows = z.infer<typeof nativeQuotaWindowsSchema>;
  * `slots-full`: quota is there, but no slot is free.
  * `quota-unknown`: sessions start, although no other account with fresh quota was available. */
 export const nativeAdmissionStateSchema = z.enum(['open', 'reserve-only', 'exhausted', 'schedule', 'quota-unknown', 'slots-full']);
+const groupAdmissionSchema = z.object({
+  group: nativeModelGroupSchema,
+  state: nativeAdmissionStateSchema,
+  opensAt: z.number().int().positive().nullable(),
+}).strict();
 export const nativeAccountAdmissionSchema = z.object({
   state: nativeAdmissionStateSchema,
   /** When ordinary sessions can start again by the clock; null if they can now or if no time is known. */
   opensAt: z.number().int().positive().nullable(),
   /** The model group and window that keep the account closed until then; null if none does. */
   closedBy: z.object({group: nativeQuotaRowSchema.shape.group, window: nativeQuotaRowSchema.shape.window}).strict().nullable().optional(),
+  /** The group of models the chat uses: the answer above is about this one alone. Absent for the account as such. */
+  group: nativeModelGroupSchema.optional(),
+  /** The answer for each group of models; absent while a fresh reading does not tell them apart. */
+  groups: z.array(groupAdmissionSchema).max(2).optional(),
 }).strict();
 export type NativeAdmissionState = z.infer<typeof nativeAdmissionStateSchema>;
 export type NativeAccountAdmission = z.infer<typeof nativeAccountAdmissionSchema>;
+
+const groupScaleSchema = nativeQuotaWindowSchema.shape.groups.unwrap().element.omit({group: true});
+/** One group of models with both of its windows, and whether chats that use it can start. */
+export const nativeGroupQuotaSchema = z.object({
+  /** As the official client calls it. */
+  name: nativeQuotaRowSchema.shape.group,
+  group: nativeModelGroupSchema.optional(),
+  state: nativeAdmissionStateSchema.optional(),
+  opensAt: nativeAccountAdmissionSchema.shape.opensAt.optional(),
+  /** `resetAt: null`: the window has not begun, all of it is free. */
+  fiveHour: groupScaleSchema.nullable(),
+  weekly: groupScaleSchema.nullable(),
+}).strict();
+export type NativeGroupQuota = z.infer<typeof nativeGroupQuotaSchema>;
+/** The groups of an account in a fixed order. Empty while the windows do not tell them apart. */
+export function nativeGroupQuotas(windows: NativeQuotaWindows | undefined, admission: NativeAccountAdmission | undefined): NativeGroupQuota[] {
+  const place = (name: string) => { const known = reportedGroupOf(name); return known ? NATIVE_MODEL_GROUPS.indexOf(known) : NATIVE_MODEL_GROUPS.length; };
+  const names = [...new Set([...windows?.fiveHour?.groups ?? [], ...windows?.weekly?.groups ?? []].map(entry => entry.group))].sort((a, b) => place(a) - place(b));
+  return names.map(name => {
+    const scale = (window: 'fiveHour' | 'weekly') => {
+      const found = windows?.[window]?.groups?.find(entry => entry.group === name);
+      if (!found) return null;
+      const {group: _name, ...rest} = found;
+      return rest;
+    };
+    const group = reportedGroupOf(name), judged = admission?.groups?.find(entry => entry.group === group);
+    return {name, ...(group ? {group} : {}), ...(judged ? {state: judged.state, opensAt: judged.opensAt} : {}), fiveHour: scale('fiveHour'), weekly: scale('weekly')};
+  });
+}
 
 /** The spending cap, the same record as for other providers. Null: no cap. */
 export const nativeAccountCapSchema = accountCapSchema;
