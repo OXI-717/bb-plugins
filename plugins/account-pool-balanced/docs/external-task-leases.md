@@ -37,7 +37,7 @@ the account. The reply is unchanged:
 
 A queued reply also carries the existing `wait` object.
 
-- Send the header on `acquire` only, and send the same value on every retry of
+- Send `X-BB-Native-Linux-Task-Process` on `acquire` only, and send the same value on every retry of
   that `acquire`. On `poll` and `release` it is refused with `403 native-task-process-denied`.
 - `acquire` is idempotent per credential and `sessionId`: a retry returns the same
   lease. Another unit, controller, boot, namespace, executor or kind under the same
@@ -45,9 +45,10 @@ A queued reply also carries the existing `wait` object.
   retry is refused the same way.
 - One unit belongs to one lease. A unit that another lease already names is
   refused with `403 native-task-process-denied`.
-- `x-bb-native-model: <model id>` on `acquire` is optional. It says which model the unit
-  will use, so that only the [quota of its group](native-agy.md#two-groups-of-models) counts. Without it
-  both groups count, as before 0.4.183.
+- `x-bb-native-model: <model id>` is optional. It says which model the unit will use, so that
+  only the [quota of its group](native-agy.md#two-groups-of-models) counts. Send it with the same value on
+  `acquire` and on every `poll`: Pooler does not store it, and after a restart the next `poll` of a waiting
+  lease names the group again. Without it both groups count, as before 0.4.183.
 - `X-BB-Native-Linux-Task-Process` is accepted from an external client with a project, for a task lease,
   on an executor without a prepared execution binding. Any other caller keeps the
   existing rules for this header.

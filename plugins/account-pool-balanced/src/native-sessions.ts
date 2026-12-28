@@ -347,7 +347,8 @@ export class NativeSessions {
   private longTerms=new Set<string>();
   /** Chats that asked for a start lately, and the account that has their history. */
   private begunOn=new Map<string,string>();
-  /** The group of models each waiting session asked for. In memory only: after a restart its next poll finds it again. */
+  /** The group of models each waiting session asked for. In memory only: after a restart its next poll finds it
+   * again, from BB or from the header that a client without a chat sends with every request. */
   private leaseGroups=new Map<string,NativeModelGroup|null>();
   /** The model of the last message that BB asked about, for the moment before BB has recorded its turn. */
   private sentModels=new Map<string,string>();
@@ -1694,16 +1695,19 @@ export class NativeSessions {
         ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
     },()=>now);
     const accounts=view.accounts.map(account=>{
-      const row={...account,...this.budgetView(account.accountId)},{accountId}=account;
+      const row={...account,...this.budgetView(account.accountId,undefined,projectId)},{accountId}=account;
       return {...row,summary:{...projectId===undefined?this.closedChats(accountId):{},...nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
         proxy:this.poolHost!==null&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})}};
     });
     markReserves(accounts.map(({summary})=>summary),now);
     return {...view,accounts,selectionRevision:this.selectionRevision()};
   }
-  private budgetView(accountId:string,group?:NativeModelGroup|null){
-    const executor=this.state.executors.find(e=>e.accountId===accountId)!;
-    return {quotaWindows:this.quotaVerdict(accountId).windows,cap:this.caps.get(accountId)??null,admission:this.accountAdmission(executor,undefined,group)};
+  /** With a project: as a new chat of that project meets the account, on the machine where it has the better role. */
+  private budgetView(accountId:string,group?:NativeModelGroup|null,projectId?:string){
+    const own=this.state.executors.filter(e=>e.accountId===accountId),permitted=projectId===undefined?[]:own.filter(e=>e.enabled&&this.permitsProject(e,projectId));
+    const primary=permitted.find(e=>projectRole({projects:e.projects,role:this.routing(e).role},projectId!)==='primary');
+    const executor=primary??permitted[0]??own[0]!,chat=permitted.length?{executor,projectId:projectId!,begun:false}:undefined;
+    return {quotaWindows:this.quotaVerdict(accountId,chat).windows,cap:this.caps.get(accountId)??null,admission:this.accountAdmission(executor,chat,group)};
   }
   async uncertainLeases() {
     await this.tail;

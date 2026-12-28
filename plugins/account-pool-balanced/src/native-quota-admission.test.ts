@@ -1414,6 +1414,17 @@ describe('two groups of models on one account',()=>{
     expect(await ask(thread('thread-1'),CLAUDE)).toMatchObject({status:409});
   });
 
+  it('hears the model of a waiting client again after a restart, from its next poll',async()=>{
+    const target=await models(),external:NativeCaller={hostId:'host-one',projectId:'project-one'},headers={'x-bb-native-model':CLAUDE};
+    await target.update('one',{maxConcurrentSessions:1});
+    const first=await target.launch('thread-2'),waiting=await target.send(external,{action:'acquire',executorId:'executor-one',sessionId:randomUUID()},headers);
+    expect(waiting.state).toBe('queued');
+    await target.release('thread-2',first.leaseId!);
+    await target.restart();
+    target.readings.set('account-one',both(START,100,null));
+    expect(await target.send(external,{action:'poll',leaseId:waiting.leaseId},headers)).toMatchObject({status:200,state:'active'});
+  });
+
   it('applies the weekly rule to each group and closes an unused one only when the rule begins with zero',async()=>{
     const target=await models(),rule=(ceiling:number)=>target.sessions.setWeeklyBudget({accountId:'account-one',expected:null,change:{kind:'rule',
       rule:{mode:'scheduled',ceiling,steps:[{hoursBeforeReset:24,ceiling:90}]}}});

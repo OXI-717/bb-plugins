@@ -538,7 +538,7 @@ The model is read again for every turn, so a change inside a chat counts from th
 | --- | --- |
 | A message before it is sent, its place in the queue, a move | What BB is about to send, `requestedExecution.model` of the dispatch hook |
 | The account of a new chat, the slot, the chat window, the lists of chats | The last turn BB has recorded, `threads.defaultExecutionOptions` |
-| A client without a BB chat | Its header `x-bb-native-model` on `acquire`, for example `claude-sonnet-5-5` |
+| A client without a BB chat | Its header `x-bb-native-model` on `acquire` and on every `poll`, for example `claude-sonnet-5-5` |
 
 The header is optional and only counts where BB does not know the model. If the model cannot be told within a second, or belongs to neither
 group, the earlier rule holds: any limit closes the account, and it is exhausted only when both groups are. The plugin log says so
