@@ -7,6 +7,7 @@ npm ci --prefix scripts/ui-smoke
 npm ci --prefix plugins/vpn-guard
 node scripts/ui-smoke/run.mjs vpn-guard
 node scripts/ui-smoke/run.mjs vpn-guard --engine webkit
+node scripts/ui-smoke/run.mjs vpn-guard --engine webkit --theme dark
 ```
 
 The runner never installs browsers. Set `PLAYWRIGHT_MODULE` to an existing
@@ -16,7 +17,9 @@ specified with `--receipts DIR`. CI uploads only the card.
 
 In CI a pull request runs Chromium. A pull request that changes the version of
 a plugin runs its preview in WebKit too, even when nothing else changes: main
-and the release tag reuse that result.
+and the release tag reuse that result. WebKit runs the light and the dark theme
+in two jobs side by side, each with both negative controls. Every preview has
+exactly these two themes.
 
 For a new preview, follow [VPN Guard](../../plugins/vpn-guard/preview/smoke.json):
 declare a local build command (argv, relative to the package), the served
