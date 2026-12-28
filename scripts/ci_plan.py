@@ -18,7 +18,7 @@ PORTABLE = {'balancer', 'account-policy', 'project-policy', 'purpose-affinity',
 OP_POOL_MODULES = {'native-sessions', 'native-probe-wire', 'native-management-wire', 'native-accounts', 'native-quota-wire',
                    'native-unlock-rpc', 'contracts', 'project-policy', 'network-errors',
                    'native-admission', 'native-settings', 'balancer', 'account-policy', 'weekly-budget', 'progressive-cap',
-                   'native-guard', 'guard-network'}
+                   'native-guard', 'guard-network', 'linked-signal'}
 
 
 POOL = 'plugins/account-pool-balanced/'
