@@ -48,7 +48,9 @@ A queued reply also carries the existing `wait` object.
 - `x-bb-native-model: <model id>` is optional. It says which model the unit will use, so that
   only the [quota of its group](native-agy.md#two-groups-of-models) counts. Send it with the same value on
   `acquire` and on every `poll`: Pooler does not store it, and after a restart the next `poll` of a waiting
-  lease names the group again. Without it both groups count, as before 0.4.183.
+  lease names the group again. Without it both groups count, as before 0.4.183. Pooler cannot check the claim:
+  a cap, a personal limit or a weekly rule that either group has reached still refuses the unit with
+  `409 native-quota-reserved`.
 - `X-BB-Native-Linux-Task-Process` is accepted from an external client with a project, for a task lease,
   on an executor without a prepared execution binding. Any other caller keeps the
   existing rules for this header.

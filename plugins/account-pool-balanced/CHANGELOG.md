@@ -11,7 +11,7 @@
 - A chat that waits for quota says which one and until when. If the other group has quota, it says that a model of that group can be chosen. Pooler never changes the model.
 - `modelGroups` in `native.accounts` and in the JSON of both commands gives each group already judged: free, used up or closed by a limit of the owner, with the share used, the reset and the limit in force. The read-only snapshot of `bb pool status` has the same field, with the access and the role of the account in the project taken into account; its schema stays at version 1.
 - `bb pool readiness` no longer answers `no-enabled-account` for Antigravity while its accounts work. It is ready while one group takes new chats, and `groups` lists both. See [provider readiness](docs/provider-readiness.md).
-- If the model of a chat cannot be told, both groups count as before, and the plugin log says so once per chat. A client without a BB chat can name its model in the header `x-bb-native-model` of each request. See [two groups of models](docs/native-agy.md#two-groups-of-models).
+- If the model of a chat cannot be told, both groups count as before, and the plugin log says so once per chat. A client without a BB chat can name its model in the header `x-bb-native-model` of each request; a limit of the owner that either group has reached holds for it all the same. See [two groups of models](docs/native-agy.md#two-groups-of-models).
 
 ## 0.4.182
 

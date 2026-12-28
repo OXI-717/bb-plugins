@@ -1414,6 +1414,17 @@ describe('two groups of models on one account',()=>{
     expect(await ask(thread('thread-1'),CLAUDE)).toMatchObject({status:409});
   });
 
+  it.each([['Gemini',[70,10],CLAUDE],['Claude',[10,70],GEMINI]] as const)('keeps the limit that %s has reached for a client that only claims the other model',async(_name,[gemini,claude],claim)=>{
+    const target=await models(),external:NativeCaller={hostId:'host-one',projectId:'project-one'};
+    const ask=()=>target.send(external,{action:'acquire',executorId:'executor-one',sessionId:randomUUID()},{'x-bb-native-model':claim});
+    target.readings.set('account-one',both(START,gemini,claude));
+    expect(await ask()).toMatchObject({status:200});
+    await target.cap('one');
+    expect(await ask()).toMatchObject({status:409,error:'native-quota-reserved',opensAt:new Date(START+(gemini>claude?2:3)*HOUR).toISOString()});
+    // What BB says about the model of a chat is no claim.
+    expect(await target.launch(claim===CLAUDE?'thread-2':'thread-1')).toMatchObject({status:200,state:'active'});
+  });
+
   it('hears the model of a waiting client again after a restart, from its next poll',async()=>{
     const target=await models(),external:NativeCaller={hostId:'host-one',projectId:'project-one'},headers={'x-bb-native-model':CLAUDE};
     await target.update('one',{maxConcurrentSessions:1});

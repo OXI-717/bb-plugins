@@ -540,7 +540,8 @@ The model is read again for every turn, so a change inside a chat counts from th
 | The account of a new chat, the slot, the chat window, the lists of chats | The last turn BB has recorded, `threads.defaultExecutionOptions` |
 | A client without a BB chat | Its header `x-bb-native-model` on `acquire` and on every `poll`, for example `claude-sonnet-5-5` |
 
-The header is optional and only counts where BB does not know the model. If the model cannot be told within a second, or belongs to neither
+The header is optional and only counts where BB does not know the model. Nobody can check it, so it opens an account whose other group is
+used up, where Google itself would stop a wrong claim, but not one whose other group has reached a limit of the owner. If the model cannot be told within a second, or belongs to neither
 group, the earlier rule holds: any limit closes the account, and it is exhausted only when both groups are. The plugin log says so
 once per chat.
 

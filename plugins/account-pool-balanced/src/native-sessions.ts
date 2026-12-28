@@ -51,8 +51,12 @@ export interface NativeThreadScope {hostId:string; projectId:string; threadId:st
   idle?:boolean;
   /** The model of the message that waits to be sent, when the caller knows it. Otherwise BB is asked for that of the last turn. */
   model?:string|null}
-/** A chat together with the group of models its next turn uses. Null: not known. */
-type Asking=NativeCaller&{group?:NativeModelGroup|null};
+/** The group of models the next turn uses. Null: not known. */
+interface Uses {group?:NativeModelGroup|null;
+  /** Only the client says so, and nobody can check it. */
+  claimed?:true}
+/** A chat together with it. */
+type Asking=NativeCaller&Uses;
 export type NativeStopVerifier = (hostId:string, binding:NativeTaskProcess)=>Promise<boolean>;
 /** Asks the assigned executor host about one external launch. The reply is
  * validated again here; anything but a well-formed verdict keeps the lease. */
@@ -349,7 +353,7 @@ export class NativeSessions {
   private begunOn=new Map<string,string>();
   /** The group of models each waiting session asked for. In memory only: after a restart its next poll finds it
    * again, from BB or from the header that a client without a chat sends with every request. */
-  private leaseGroups=new Map<string,NativeModelGroup|null>();
+  private leaseGroups=new Map<string,Uses>();
   /** The model of the last message that BB asked about, for the moment before BB has recorded its turn. */
   private sentModels=new Map<string,string>();
   /** Chats whose group could not be told, so that each is reported once. */
@@ -674,7 +678,7 @@ export class NativeSessions {
   }
   /** Why an ordinary launch of this chat would be refused for quota, whatever process it has open. */
   private launchRefusal(executor:Executor,caller:Asking,begun:boolean){
-    return this.quotaRefusal({kind:'task',executor,caller},{executor,projectId:caller.projectId,begun,group:caller.group});
+    return this.quotaRefusal({kind:'task',executor,caller},{executor,projectId:caller.projectId,begun,group:caller.group,claimed:caller.claimed});
   }
   /** Where a stuck chat goes: to the account a new chat of this project and machine would get, if that one takes it
    * right now. Before it has started there, it rather goes back to the account that still has its history. */
@@ -1179,7 +1183,7 @@ export class NativeSessions {
   /** The groups of models that the last reading of this account tells apart. */
   private groupsOf(accountId:string):readonly NativeModelGroup[]{return groupsRecognized(this.quotaReading(accountId)?.rows??[])?NATIVE_MODEL_GROUPS:[];}
   /** The chat with the group of models it uses. A model that cannot be told never holds a chat back by itself. */
-  private async asking<T extends NativeCaller&{model?:string|null}>({model,...scope}:T,declared?:string):Promise<Omit<T,'model'>&{group:NativeModelGroup|null}>{
+  private async asking<T extends NativeCaller&{model?:string|null}>({model,...scope}:T,declared?:string):Promise<Omit<T,'model'>&{group:NativeModelGroup|null;claimed?:true}>{
     const {threadId}=scope;
     if(threadId!==undefined&&model){
       this.sentModels.delete(threadId);
@@ -1192,6 +1196,7 @@ export class NativeSessions {
       known=await Promise.race([Promise.resolve().then(()=>this.readModel(threadId,timeout)).catch(()=>null),
         new Promise<null>(resolve=>timeout.addEventListener('abort',()=>resolve(null),{once:true}))])??this.sentModels.get(threadId)??null;
     }
+    const claimed=known===null&&declared!==undefined;
     known??=declared??null;
     const group=modelGroupOf(known);
     if(!group&&threadId!==undefined&&!this.groupless.has(threadId)){
@@ -1199,7 +1204,7 @@ export class NativeSessions {
       this.groupless.add(threadId);
       try{this.onModelUnknown({threadId,model:known});}catch{/* Diagnostics cannot change admission. */}
     }
-    return {...scope,group};
+    return {...scope,group,...(claimed?{claimed}:{})};
   }
   private async askingAll<T extends NativeThreadScope>(scopes:readonly T[]){
     const found:Array<Omit<T,'model'>&{group:NativeModelGroup|null}>=[];
@@ -1217,17 +1222,20 @@ export class NativeSessions {
   /** Why this session may not start now. A model list and an owner's probe spend no reserve;
    * a process that already runs is not a start. */
   private quotaRefusal(lease:Pick<Lease,'kind'|'executor'|'taskProcess'>&{id?:string;caller:Asking},
-    chat=this.chat(lease.caller,lease.executor,lease.id===undefined?lease.caller.group:this.leaseGroups.get(lease.id))):Refusal|null{
+    chat=this.chat(lease.caller,lease.executor,lease.id===undefined?lease.caller:this.leaseGroups.get(lease.id))):Refusal|null{
     if(lease.kind!=='task'||this.isResting(lease))return null;
-    const {accountId}=lease.executor,{group}=chat,verdict=this.quotaVerdict(accountId,chat);
-    const models=group&&this.groupsOf(accountId).includes(group)?{group,
-      ...(this.quotaVerdict(accountId,{...chat,group:otherModelGroup(group)}).state==='open'?{otherFree:true as const}:{})}:{};
+    const {accountId}=lease.executor,{group,claimed}=chat,own=this.quotaVerdict(accountId,chat);
+    const other=group&&this.groupsOf(accountId).includes(group)?this.quotaVerdict(accountId,{...chat,group:otherModelGroup(group)}):undefined;
+    // Google itself stops a client that named the wrong model at a used up quota. Nobody stops it at a limit of
+    // the owner, so the limit that the other group has reached holds for a claimed model too.
+    const verdict=claimed&&own.state==='open'&&other?.state==='reserve-only'?other:own;
+    const models=other&&verdict===own?{group:group!,...(other.state==='open'?{otherFree:true as const}:{})}:{};
     if(verdict.state==='schedule')return {reason:'schedule' as const,opensAt:this.isPriority(lease)?verdict.priorityOpensAt:verdict.opensAt};
     if(verdict.state==='exhausted')return {reason:'exhausted' as const,opensAt:this.isPriority(lease)?verdict.priorityOpensAt:verdict.opensAt,...models};
     return verdict.state==='reserve-only'&&!this.isPriority(lease)?{reason:'reserve-only' as const,opensAt:verdict.opensAt,...models}:null;
   }
-  private chat({threadId,projectId}:NativeCaller,executor:Executor,group?:NativeModelGroup|null){
-    return {executor,projectId,group,begun:threadId!==undefined&&this.begunOn.get(threadId)===executor.accountId};
+  private chat({threadId,projectId}:NativeCaller,executor:Executor,{group,claimed}:Uses={}){
+    return {executor,projectId,group,claimed,begun:threadId!==undefined&&this.begunOn.get(threadId)===executor.accountId};
   }
   /** The home of a chat is read from the store; its quota is judged where nothing can be read. */
   private noteHome({threadId}:NativeCaller,home:ThreadHome|undefined){
@@ -1305,7 +1313,7 @@ export class NativeSessions {
   private choose(all:Executor[],caller:Asking):Executor|undefined{
     const {projectId,group}=caller;
     const judged=all.map(executor=>{
-      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId,this.chat(caller,executor,caller.group));
+      const {state,known,nearlySpent,opensAt,priorityOpensAt,partly}=this.quotaVerdict(executor.accountId,this.chat(caller,executor,caller));
       const priority=this.isPriority({kind:'task',executor,caller});
       const closed=state==='exhausted'||state==='schedule'||(state==='reserve-only'&&!priority);
       return {executor,known,nearlySpent,closed,until:(priority?priorityOpensAt:opensAt)??Infinity,
@@ -2197,7 +2205,7 @@ export class NativeSessions {
     let checkedHost:string|undefined;
     let guardPending:GuardRequiredError|undefined;
     let startsOn:string|undefined;
-    let group:NativeModelGroup|null|undefined;
+    let uses:Uses|undefined;
     // A session that waits has not begun, also when its client repeats the acquire.
     const begun=()=>this.state.leases.some(l=>l.state!=='queued'&&sameCaller(l.caller,caller)&&
       (input.action==='acquire'?l.sessionId===input.sessionId:l.id===input.leaseId));
@@ -2213,7 +2221,10 @@ export class NativeSessions {
         }
         this.assertNotMoved(home,executor.accountId);
         startsOn=executor.accountId;
-        if(!previous||!this.leaseGroups.has(previous.id))({group}=await this.asking(caller,model));
+        if(!previous||!this.leaseGroups.has(previous.id)){
+          const {group,claimed}=await this.asking(caller,model);
+          uses={group,claimed};
+        }
       }
       if(!executor||!this.mayGoOn(executor,caller,input.action==='acquire'?input:previous!,begun(),input.action==='acquire'?quotaReading:undefined))throw new NativeSessionError(403,'native-executor-denied');
       if(taskProcess&&!localTaskProcessScope(caller,executor)&&!(externalTaskScope(caller,executor)&&'unit' in taskProcess))
@@ -2294,7 +2305,7 @@ export class NativeSessions {
         // One unit is one launch. A second lease cannot borrow its evidence.
         if(externalProcess&&this.state.leases.some(l=>[l.taskProcess,l.externalTaskProcess].some(p=>p&&'unit' in p&&p.unit===externalProcess.unit)))
           throw new NativeSessionError(403,'native-task-process-denied');
-        this.assertQuota({kind:input.kind,executor,caller:{...caller,group},taskProcess},input.sessionId);
+        this.assertQuota({kind:input.kind,executor,caller:{...caller,...uses},taskProcess},input.sessionId);
         const places=MAX_LEASES-(this.isPriority({kind:input.kind,executor,caller})?0:this.unclaimedReserve());
         if(this.state.leases.length>=places)throw new NativeSessionError(429,'native-queue-full');
         const now=this.now();
@@ -2304,7 +2315,7 @@ export class NativeSessions {
         this.state.leases.push(lease);this.event(lease,'queued');this.audit(lease,'claimed');
       }
     }else lease=this.owned(caller,input.leaseId);
-    if(group!==undefined&&!this.leaseGroups.has(lease.id))this.leaseGroups.set(lease.id,group);
+    if(uses&&!this.leaseGroups.has(lease.id))this.leaseGroups.set(lease.id,uses);
     if(lease.kind==='diagnostic'&&lease.sessionId!==reservation?.sessionId)throw new NativeSessionError(403,'native-diagnostic-denied');
     const interrupted=this.awaitsOwner(lease);
     if(lease.state==='uncertain'&&!interrupted)throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
