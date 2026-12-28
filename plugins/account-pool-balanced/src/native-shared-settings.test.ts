@@ -14,9 +14,9 @@ const LIMITS={enabled:true,fiveHourKeep:null,weeklyKeep:null,reserveDrainHours:n
 const executor=(name:string,extra:object={})=>({id:`executor-${name}`,accountId:`account-${name}`,hostId:'host-one',
   callerIds:['host-one'],projectIds:['project-one'],enabled:true,autopilotAllowed:true,...extra});
 const thread=(threadId:string,projectId='project-one'):NativeCaller=>({hostId:'host-one',projectId,threadId});
-const quota=(now:number,short:number,week=10,weekEnds=START+80*HOUR):NativeQuotaView=>({observedAt:now,rows:[
-  {group:'Gemini Models',window:'fiveHour',remainingPercent:100-short,resetAt:START+2*HOUR},
-  {group:'Gemini Models',window:'weekly',remainingPercent:100-week,resetAt:weekEnds}]});
+const quota=(now:number,short:number,week=10,weekEnds=START+80*HOUR):NativeQuotaView=>({observedAt:now,rows:
+  ['Gemini Models','Claude and GPT models'].flatMap(group=>[{group,window:'fiveHour' as const,remainingPercent:100-short,resetAt:START+2*HOUR},
+    {group,window:'weekly' as const,remainingPercent:100-week,resetAt:weekEnds}])});
 function keyed(entries:Record<string,unknown>={}){
   const data=new Map(Object.entries(entries));
   return {data,get:async<T>(key:string)=>structuredClone(data.get(key)) as T,

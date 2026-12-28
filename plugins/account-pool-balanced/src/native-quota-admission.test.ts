@@ -26,11 +26,13 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
   let now=START;
   const readings=new Map<string,NativeQuotaView|undefined>(),busy=new Set<string>(),rejections:NativeHttpRejection[]=[];
   const network=vi.fn(async(_hostId:string)=>{});
+  const models=new Map<string,string>();
   const turnState=vi.fn(async({threadId}:{threadId:string})=>({finished:!busy.has(threadId),since:Number(threadId.split('-').at(-1))||0}));
   const start=async()=>{
     // Guard has confirmed the machine as direct. Only a launcher that asks for the long term gets it.
     const next=new NativeSessions(kv,()=>now,async(hostId,_caller,budget)=>{await network(hostId);if(budget)budget.direct=true;});
     next.turnState=turnState;
+    next.readModel=async threadId=>{const model=models.get(threadId);if(model==='fails')throw Error('BB does not answer');return model??null;};
     next.autoMoves=()=>autoMoves;
     await next.initialize();
     next.setQuotaSource(accountId=>readings.get(accountId));
@@ -51,7 +53,7 @@ async function fixture({names=['one'],kv=keyed(),capacity=1,extra={} as Record<s
     return {status:response.status,opensAt:response.headers.get('x-bb-native-opens-at'),...await response.json() as object};
   };
   const target={
-    kv,readings,busy,network,turnState,rejections,update,send,
+    kv,readings,models,busy,network,turnState,rejections,update,send,
     get sessions(){return sessions;},now:()=>now,at:(value:number)=>{now=value;},
     /** An update stops the old version first; a crash does not. */
     restart:async(how:'update'|'crash'='update')=>{if(how==='update')await sessions.close();sessions=await start();},
@@ -206,7 +208,8 @@ describe('choice between accounts',()=>{
   it('prefers a free slot to a queue',async()=>{
     const target=await fixture({names:['one','two']});
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-one',state:'active'});
-    expect((await target.account('one')).admission).toEqual({state:'slots-full',opensAt:null,closedBy:null});
+    expect((await target.account('one')).admission).toEqual({state:'slots-full',opensAt:null,closedBy:null,
+      groups:[{group:'gemini',state:'open',opensAt:null},{group:'claude',state:'open',opensAt:null}]});
     expect(await target.launch('thread-2')).toMatchObject({executorId:'executor-two',state:'active'});
   });
 
@@ -1295,5 +1298,145 @@ describe('a chat that Pooler moves itself',()=>{
       // The answer that runs is finished where it is.
       expect(await target.poll('thread-1',leaseId!,headers)).toMatchObject({status:200,state:'active'});
     }
+  });
+});
+
+describe('two groups of models on one account',()=>{
+  /** The used share of both windows of a group; null while nobody has used it, as the client then leaves it out. */
+  const both=(now:number,gemini:number|null,claude:number|null):NativeQuotaView=>({observedAt:now,rows:([['Gemini Models',gemini,2],['Claude and GPT models',claude,3]] as const)
+    .flatMap(([group,used,hours])=>used===null?[]:[{group,window:'fiveHour' as const,remainingPercent:100-used,resetAt:START+hours*HOUR},
+      {group,window:'weekly' as const,remainingPercent:100-used/2,resetAt:START+80*HOUR}])});
+  const GEMINI='gemini-example',CLAUDE='claude-example';
+  const models=async({names=['one'],autoMoves=false}={})=>{
+    const target=await fixture({names,capacity:8,autoMoves});
+    for(const id of ['thread-1','thread-3','thread-5'])target.models.set(id,GEMINI);
+    for(const id of ['thread-2','thread-4','thread-6'])target.models.set(id,CLAUDE);
+    return target;
+  };
+
+  it('refuses a Gemini chat when only Gemini is spent, and says when Gemini opens',async()=>{
+    const target=await models();
+    target.readings.set('account-one',both(START,100,30));
+    expect(await target.launch('thread-1')).toMatchObject({status:409,error:'native-quota-exhausted',opensAt:new Date(START+2*HOUR).toISOString()});
+    expect((await target.header('thread-1'))!.refused).toEqual({reason:'exhausted',opensAt:START+2*HOUR,at:START,group:'gemini',otherFree:true});
+    expect(await target.launch('thread-2')).toMatchObject({status:200,state:'active'});
+  });
+
+  it('starts a Claude chat on an account whose Gemini is spent and whose Claude nobody has used',async()=>{
+    const target=await models();
+    target.readings.set('account-one',both(START,100,null));
+    expect(await target.launch('thread-2')).toMatchObject({status:200,state:'active'});
+    expect(await target.launch('thread-1')).toMatchObject({status:409,error:'native-quota-exhausted'});
+    const account=await target.account('one');
+    expect(account.admission).toMatchObject({state:'open',groups:[{group:'gemini',state:'exhausted',opensAt:START+2*HOUR},{group:'claude',state:'open',opensAt:null}]});
+    expect(account.summary).toMatchObject({status:'ready',eligible:true,modelGroups:[
+      {name:'Gemini Models',group:'gemini',state:'exhausted',fiveHour:{utilization:1,resetAt:START+2*HOUR,closed:true},weekly:{utilization:.5}},
+      {name:'Claude and GPT models',group:'claude',state:'open',fiveHour:{utilization:0,resetAt:null,closed:false},weekly:{utilization:0,resetAt:null}}]});
+  });
+
+  it.each([['Gemini',[70,10],'thread-1','thread-2'],['Claude',[10,70],'thread-2','thread-1']] as const)(
+    'the cap of the owner that %s has reached leaves the other group alone',async(_name,[gemini,claude],closed,open)=>{
+      const target=await models();
+      await target.cap('one');
+      target.readings.set('account-one',both(START,gemini,claude));
+      expect(await target.launch(closed)).toMatchObject({status:409,error:'native-quota-reserved'});
+      expect(await target.launch(open)).toMatchObject({status:200,state:'active'});
+    });
+
+  it('gives each new chat the account that has quota for its model',async()=>{
+    const target=await models({names:['one','two']});
+    target.readings.set('account-one',both(START,100,20));target.readings.set('account-two',both(START,20,100));
+    expect(await target.choice('thread-1')).toBe('executor-two');
+    expect(await target.choice('thread-2')).toBe('executor-one');
+    // Nobody has Gemini left: the account that opens first for Gemini is named, not the one that opens first for Claude.
+    target.readings.set('account-two',{observedAt:START,rows:[{group:'Gemini Models',window:'fiveHour',remainingPercent:0,resetAt:START+HOUR},
+      {group:'Gemini Models',window:'weekly',remainingPercent:50,resetAt:START+80*HOUR}]});
+    expect(await target.choice('thread-3')).toBe('executor-two');
+  });
+
+  it('reads the model anew for every turn of a chat',async()=>{
+    const target=await models();
+    target.readings.set('account-one',both(START,20,20));
+    const {leaseId}=await target.launch('thread-1');
+    await target.release('thread-1',leaseId!);
+    target.readings.set('account-one',both(START,100,20));
+    expect(await target.launch('thread-1')).toMatchObject({status:409});
+    target.models.set('thread-1',CLAUDE);
+    expect(await target.launch('thread-1')).toMatchObject({status:200,state:'active'});
+  });
+
+  it('keeps the group of a waiting session, also after a restart',async()=>{
+    const target=await models();
+    await target.update('one',{maxConcurrentSessions:1});
+    const first=await target.launch('thread-2'),gemini=await target.acquire('thread-1'),claude=await target.acquire('thread-4');
+    expect([gemini.state,claude.state]).toEqual(['queued','queued']);
+    await target.release('thread-2',first.leaseId!);
+    await target.restart();
+    target.readings.set('account-one',both(START,100,20));
+    expect(await target.poll('thread-1',gemini.leaseId!)).toMatchObject({status:409,error:'native-quota-exhausted'});
+    expect(await target.poll('thread-4',claude.leaseId!)).toMatchObject({status:200,state:'active'});
+  });
+
+  it.each([['no answer','fails'],['a model of no known group','unknown-example']])('goes by both groups as before with %s',async(_name,model)=>{
+    const target=await models();
+    target.models.set('thread-1',model);target.models.set('thread-3',model);
+    target.readings.set('account-one',both(START,100,20));
+    expect(await target.launch('thread-1')).toMatchObject({status:200});
+    target.readings.set('account-one',both(START,100,null));
+    expect(await target.launch('thread-3')).toMatchObject({status:409,error:'native-quota-exhausted'});
+    expect((await target.header('thread-3'))!.refused).toEqual({reason:'exhausted',opensAt:START+2*HOUR,at:START});
+  });
+
+  it('does not take a group for unused while the client reports one under an unknown name',async()=>{
+    const target=await models();
+    const reading=both(START,100,null);
+    reading.rows.push({group:'Renamed models',window:'weekly',remainingPercent:0,resetAt:START+80*HOUR});
+    target.readings.set('account-one',reading);
+    expect(await target.launch('thread-2')).toMatchObject({status:409,error:'native-quota-exhausted'});
+    expect((await target.account('one')).admission).not.toHaveProperty('groups');
+  });
+
+  it('knows nothing about an unused group from an old reading',async()=>{
+    const target=await models();
+    target.readings.set('account-one',both(START-10*60_000,100,null));
+    expect((await target.account('one')).admission).toEqual({state:'quota-unknown',opensAt:null,closedBy:null});
+  });
+
+  it('takes the word of a client only where BB knows no model',async()=>{
+    const target=await models(),external:NativeCaller={hostId:'host-one',projectId:'project-one'};
+    target.readings.set('account-one',both(START,100,20));
+    const ask=(who:NativeCaller,model?:string)=>target.send(who,{action:'acquire',executorId:'executor-one',sessionId:randomUUID()},model?{'x-bb-native-model':model}:{});
+    expect(await ask(external,GEMINI)).toMatchObject({status:409,error:'native-quota-exhausted'});
+    expect(await ask(external,CLAUDE)).toMatchObject({status:200});
+    // Without the header, or with something that is no model, everything is as it was.
+    expect(await ask(external)).toMatchObject({status:200});
+    expect(await ask(external,'not a model')).toMatchObject({status:200});
+    expect(await ask(thread('thread-1'),CLAUDE)).toMatchObject({status:409});
+  });
+
+  it('hears the model of a waiting client again after a restart, from its next poll',async()=>{
+    const target=await models(),external:NativeCaller={hostId:'host-one',projectId:'project-one'},headers={'x-bb-native-model':CLAUDE};
+    await target.update('one',{maxConcurrentSessions:1});
+    const first=await target.launch('thread-2'),waiting=await target.send(external,{action:'acquire',executorId:'executor-one',sessionId:randomUUID()},headers);
+    expect(waiting.state).toBe('queued');
+    await target.release('thread-2',first.leaseId!);
+    await target.restart();
+    target.readings.set('account-one',both(START,100,null));
+    expect(await target.send(external,{action:'poll',leaseId:waiting.leaseId},headers)).toMatchObject({status:200,state:'active'});
+  });
+
+  it('applies the weekly rule to each group and closes an unused one only when the rule begins with zero',async()=>{
+    const target=await models(),rule=(ceiling:number)=>target.sessions.setWeeklyBudget({accountId:'account-one',expected:null,change:{kind:'rule',
+      rule:{mode:'scheduled',ceiling,steps:[{hoursBeforeReset:24,ceiling:90}]}}});
+    target.readings.set('account-one',both(START,80,null));
+    await rule(30);
+    // 40 % of the week of Gemini is used.
+    expect(await target.launch('thread-1')).toMatchObject({status:409,error:'native-quota-reserved'});
+    expect(await target.launch('thread-2')).toMatchObject({status:200});
+    expect((await target.account('one')).summary!.modelGroups![1]).toMatchObject({state:'open',weekly:{limit:.3,closed:false}});
+    const strict=await models();
+    strict.readings.set('account-one',both(START,80,null));
+    await strict.sessions.setWeeklyBudget({accountId:'account-one',expected:null,change:{kind:'rule',rule:{mode:'scheduled',ceiling:0,steps:[{hoursBeforeReset:24,ceiling:90}]}}});
+    expect(await strict.launch('thread-2')).toMatchObject({status:409,error:'native-quota-reserved'});
   });
 });

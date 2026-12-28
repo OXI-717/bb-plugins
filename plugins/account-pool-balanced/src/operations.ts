@@ -65,6 +65,8 @@ export class PoolOperations {
   routeTracking?:()=>Promise<NonNullable<PoolStatus["routeTracking"]>>;
   /** Accounts of the official Antigravity client. They live in a registry of their own and take the same calls. */
   native?: NativeAccountActions;
+  /** Null while the official client is not managed here. */
+  nativeReadiness?: (projectId: string | null) => Promise<ProviderReadiness | null>;
   private nativeFor(id: string): NativeAccountActions | undefined {
     return this.native?.hasAccount(id) ? this.native : undefined;
   }
@@ -554,7 +556,7 @@ export class PoolOperations {
 
   async providerReadiness(provider: PoolProvider, projectId: string | null): Promise<ProviderReadiness> {
     if (!(await this.isRoutingEnabled(provider))) return {provider, projectId, checkedAt: this.now(), ready: false, reason: "routing-disabled"};
-    return this.hub.providerReadiness(provider, projectId);
+    return (provider === "agy" && await this.nativeReadiness?.(projectId)) || this.hub.providerReadiness(provider, projectId);
   }
 
   async readiness(projectId: string | null): Promise<ProviderReadiness[]> {

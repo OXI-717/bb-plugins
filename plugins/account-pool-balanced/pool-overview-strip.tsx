@@ -1,4 +1,4 @@
-import type { AccountSummary, PoolProvider } from "./src/contracts.js";
+import type { PoolProvider } from "./src/contracts.js";
 import type { PoolThresholdConfig } from "./src/account-policy.js";
 import { policyThresholds } from "./src/account-policy.js";
 import { blockingResetAt } from "./src/quota.js";
@@ -36,7 +36,21 @@ export interface PoolOverviewKpis {
   attentionProviders: string[];
 }
 
-function accountFiveHourPct(account: AccountSummary, now: number): number | null {
+/** Of the groups of models that still take chats, the one with the most quota left: that is what the account can give. */
+function roomiestGroup(account: PoolAccount) {
+  const busiest = ({ scales }: { scales: Array<{ utilization: number }> }) => Math.max(0, ...scales.map(({ utilization }) => utilization));
+  const open = account.quotaGroups?.filter(group => !group.closed) ?? [];
+  return open.length ? open.reduce((best, group) => busiest(group) < busiest(best) ? group : best) : null;
+}
+
+function groupPct(account: PoolAccount, window: "fiveHour" | "weekly", now: number): number | null {
+  const scale = roomiestGroup(account)?.scales.find(entry => entry.window === window);
+  return !scale || (scale.resetAt !== null && scale.resetAt <= now) ? null : Math.round(scale.utilization * 100);
+}
+
+function accountFiveHourPct(account: PoolAccount, now: number): number | null {
+  const group = groupPct(account, "fiveHour", now);
+  if (group !== null) return group;
   const win = account.limitWindows.find(
     (w) =>
       w.windowMinutes === 300 ||
@@ -54,7 +68,9 @@ function accountFiveHourPct(account: AccountSummary, now: number): number | null
   return null;
 }
 
-function accountWeeklyPct(account: AccountSummary, now: number): number | null {
+function accountWeeklyPct(account: PoolAccount, now: number): number | null {
+  const group = groupPct(account, "weekly", now);
+  if (group !== null) return group;
   const win = account.limitWindows.find(
     (w) =>
       w.windowMinutes === 10080 ||
