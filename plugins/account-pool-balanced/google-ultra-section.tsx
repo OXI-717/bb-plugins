@@ -8,16 +8,14 @@ import { Switch } from "./ui/components/ui/switch";
 import { DialogFrame } from "./dialog-frame";
 import { useKeptData } from "./kept-data";
 import type { GoogleUltraChange, GoogleUltraInfo, GoogleUltraStatus } from "./src/google-ultra-wire.js";
-import type { HostLoginAnswer, HostLoginFailure, HostLoginProgress, HostLoginRefusal, HostLoginStart } from "./src/host-login-wire.js";
+import type { HostLoginAnswer, HostLoginProgress, HostLoginStart } from "./src/host-login-wire.js";
+import { REFUSED_ACCOUNT, useHostLogin } from "./use-host-login";
 import { useCopy } from "./use-copy";
 
 /** Google asks for a new sign-in every seven days. */
 const LOGIN_TERM_MS = 7 * 24 * 60 * 60_000;
-const PROGRESS_MS = 3_000;
 /** When to ask again while a machine has not told whether it has the client. */
 const ASK_AGAIN_MS = [60_000, 5 * 60_000, 15 * 60_000];
-/** Google said no to the account. Its page asks for the account anew each time. */
-const REFUSED: ReadonlySet<string> = new Set<HostLoginFailure>(["declined", "admin-blocked", "account-not-allowed", "no-access"]);
 
 type Login = { hostId: string; loginId: string };
 export interface GoogleUltraRpc {
@@ -97,7 +95,7 @@ export function GoogleUltraSection({ rpc, time, link }: GoogleUltraProps) {
       </>}
     </div>
     <Dialog open={dialog !== null} onOpenChange={open => { if (!open) setDialog(null); }}>
-      {dialog === "login" && <LoginDialog hostId={machine.hostId} name={machine.name} rpc={rpc} link={link} signedIn={read.refresh} close={() => setDialog(null)}
+      {dialog === "login" && <LoginDialog key={machine.hostId} hostId={machine.hostId} name={machine.name} rpc={rpc} link={link} signedIn={read.refresh} close={() => setDialog(null)}
         result={login === null ? null : <>
           <p className="[overflow-wrap:anywhere]">{[login.email, until === null ? null : t.until(time(until))].filter(Boolean).join(" · ")}</p>
           {foreign(login) && <p className="text-warning-text">{t.foreign}</p>}
@@ -159,67 +157,18 @@ function LoginDialog({ hostId, name, rpc, link, signedIn, result, close }: {
   signedIn: () => Promise<void>; result: ReactNode; close: () => void;
 }) {
   const t = useCopy().googleUltra, common = useCopy().common;
-  const [attempt, setAttempt] = useState(0);
-  const [step, setStep] = useState<Extract<HostLoginStart, { state: "started" }> | null>(null);
-  const [failure, setFailure] = useState<HostLoginFailure | "unreachable" | null>(null);
-  const [refusal, setRefusal] = useState<HostLoginRefusal | null>(null);
-  const [address, setAddress] = useState("");
-  const [sending, setSending] = useState(false);
-  const [done, setDone] = useState(false);
-  const access = useRef({ rpc, signedIn }); access.current = { rpc, signedIn };
-  const busy = useRef(false);
-  /** The sign-in that still waits on the machine. */
-  const open = useRef<Login | null>(null);
-  const settle = async (answer: HostLoginAnswer) => {
-    if (answer.state === "refused") return setRefusal(answer.reason);
-    open.current = null;
-    if (answer.state === "failed") { setStep(null); setFailure(answer.reason); }
-    if (answer.state === "complete") { await access.current.signedIn(); setDone(true); }
-  };
-  const settled = useRef(settle); settled.current = settle;
-  useEffect(() => {
-    let live = true, timer: ReturnType<typeof setTimeout> | undefined;
-    const cancel = (which: Login) => void access.current.rpc.cancel(which).catch(() => undefined);
-    const watch = (which: Login) => {
-      timer = setTimeout(async () => {
-        // The answer to a sent address tells more than this question.
-        const progress = busy.current ? null : await access.current.rpc.progress(which).catch(() => null);
-        if (!live || open.current !== which) return;
-        if (progress === null || progress.state === "waiting" || busy.current) return watch(which);
-        await settled.current(progress);
-      }, PROGRESS_MS);
-    };
-    setStep(null); setFailure(null); setRefusal(null); setAddress("");
-    access.current.rpc.start(hostId).then(answer => {
-      const which = answer.state === "started" ? { hostId, loginId: answer.loginId } : null;
-      if (!live) { if (which) cancel(which); return; }
-      if (answer.state === "failed") return setFailure(answer.reason);
-      open.current = which;
-      setStep(answer);
-      watch(which!);
-    }, () => { if (live) setFailure("unreachable"); });
-    return () => {
-      live = false; clearTimeout(timer);
-      if (open.current) cancel(open.current);
-      open.current = null;
-    };
-  }, [hostId, attempt]);
-  const submit = async () => {
-    if (!step || busy.current) return;
-    busy.current = true; setSending(true); setRefusal(null);
-    const text = address.trim();
-    setAddress("");
-    await settle(await rpc.submit({ hostId, loginId: step.loginId, pasted: text }).catch((): HostLoginAnswer => ({ state: "failed", reason: "no-answer" })));
-    busy.current = false; setSending(false);
-  };
+  const { step, failure, refusal, pasted: address, paste, sending, done, submit, again } = useHostLogin({
+    start: () => rpc.start(hostId), progress: loginId => rpc.progress({ hostId, loginId }),
+    submit: (loginId, pasted) => rpc.submit({ hostId, loginId, pasted }), cancel: loginId => rpc.cancel({ hostId, loginId }),
+  }, signedIn);
   return <DialogFrame title={t.loginTitle} className="sm:max-w-xl" footer={done ? <Button onClick={close}>{t.done}</Button> : <>
     <Button variant="outline" onClick={close}>{common.cancel}</Button>
-    {failure !== null ? <Button onClick={() => setAttempt(attempt + 1)}>{t[REFUSED.has(failure) ? "otherAccount" : "again"]}</Button>
+    {failure !== null ? <Button onClick={again}>{t[REFUSED_ACCOUNT.has(failure) ? "otherAccount" : "again"]}</Button>
       : <Button disabled={!step || sending || !address.trim()} onClick={() => void submit()}>{sending ? t.sending : t.finish}</Button>}
   </>}>
     <div className="space-y-4 text-sm">
       {done ? <div role="status" className="space-y-1"><h3 className="text-base font-semibold">{t.signedIn}</h3>{result}<p className="text-muted-foreground">{t.planUnchecked}</p></div>
-        : failure !== null ? <p role="alert" className="text-destructive-text">{t.failures[failure]}</p>
+        : failure !== null ? <p role="alert" className="text-destructive-text">{t.failures[failure as keyof typeof t.failures] ?? t.failures["client-failed"]}</p>
         : <>
           <p className="text-muted-foreground">{t.where(name)} {t.personalOnly}</p>
           {step === null ? <p role="status">{t.preparing}</p> : <>
@@ -228,10 +177,10 @@ function LoginDialog({ hostId, name, rpc, link, signedIn, result, close }: {
               <label className="block space-y-2"><span className="block">{t.stepPaste}</span>
                 <Input type="password" autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:…" value={address} disabled={sending}
                   aria-invalid={refusal === null ? undefined : true}
-                  onChange={event => { setAddress(event.target.value); setRefusal(null); }}
-                  onKeyDown={event => { if (event.key === "Enter" && address.trim()) void submit(); }} />
+                  onChange={event => paste(event.target.value)}
+                  onKeyDown={event => { if (event.key === "Enter") void submit(); }} />
               </label>
-              {refusal !== null && <p role="alert" className="text-destructive-text">{t.refusals[refusal]}</p>}
+              {refusal !== null && <p role="alert" className="text-destructive-text">{t.refusals[refusal as keyof typeof t.refusals] ?? t.refusals["not-address"]}</p>}
               <p className="text-xs text-muted-foreground">{t.brokenPage}</p>
               <p className="text-xs text-muted-foreground">{t.noReturn}</p>
             </div>

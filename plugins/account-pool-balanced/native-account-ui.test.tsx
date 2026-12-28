@@ -9,6 +9,7 @@ import { nativeThreadView } from "./native-account-view";
 import { providerSchema } from "./src/contracts.js";
 import { ACCOUNT_POOL_NATIVE_CHANGED } from "./src/realtime.js";
 import type { NativeAccounts, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
+import type { AgyStatus } from "./src/agy-account-wire.js";
 import type { NativeAccountChat } from "./src/native-chats-wire.js";
 
 // The same synthetic replies as the preview, checked against the wire schemas there.
@@ -653,7 +654,11 @@ describe("the settings of a Google account go through the calls of the other acc
     await waitFor(() => expect(calls(cap.slot)).toEqual([{ method: "account.setCap", input: { accountId: "example", cap: { early: 0.8, late: 0.98 } } }]));
     cleanup();
     const removal = await act("Удалить");
-    fireEvent.click(within(await removal.slot.findByRole("dialog")).getByRole("button", { name: "Удалить" }));
+    const removing = within(await removal.slot.findByRole("dialog"));
+    // Pooler keeps no secret of it.
+    expect(removing.queryByText(/Файл секрета/)).toBeNull();
+    expect(removing.getByText(/^Профиль без входа удалится и с машин/)).toBeTruthy();
+    fireEvent.click(removing.getByRole("button", { name: "Удалить" }));
     await waitFor(() => expect(calls(removal.slot)).toEqual([{ method: "account.remove", input: { id: "example" } }]));
   });
 
@@ -717,43 +722,36 @@ describe("the settings of a Google account go through the calls of the other acc
   });
 });
 
-describe("a new Google account", () => {
-  const unused = { quota: undefined, quotaWindows: { fiveHour: null, weekly: null }, quotaStatus: { observedAt: null, stale: false, error: null },
-    executors: [{ id: "preview", hostId: "host_example1", enabled: false, autopilotAllowed: false }] } satisfies Partial<Google>;
+describe("connecting a Google account by machine", () => {
+  const good = { login: "ok", exit: "ok", models: "ok", hooks: "ok", email: "native@example.com", at: PREVIEW_NOW } as const;
+  const status = (change: object = {}): AgyStatus => ({ exits: [], machines: [{ hostId: "host_example1", name: "example-server", state: "ready", client: "ok" }],
+    accounts: [{ accountId: "example", exit: { id: "exit-one", label: "Exit one" }, machines: [{ hostId: "host_example1", state: "signed-in", accepted: true, check: good, conflict: null, ...change }] }] });
+  const card = async (answer: AgyStatus, more: Partial<Google> = {}) => {
+    const { slot, section, row } = open([googleAccount(more)], { "agyAccounts.status": () => answer });
+    fireEvent.click(await row());
+    return { slot, card: within(await section().findByRole("region", { name: "native@example.com" })) };
+  };
+  const block = (at: Awaited<ReturnType<typeof card>>["card"]) => at.queryByText("Подключение по машинам", { selector: "summary" })?.closest("details") ?? null;
 
-  it("is prepared first and then offers to sign in, as for Claude and Codex", async () => {
-    const accounts: Google[] = [];
-    const { slot, section, row } = open(accounts, {
-      "account.add": () => { accounts.push(googleAccount(unused)); return { id: "example" }; },
-    });
-    await section().findByText("Аккаунтов пока нет.");
-    fireEvent.pointerDown(section().getByRole("button", { name: "Добавить аккаунт" }));
-    fireEvent.click(await slot.findByRole("menuitem", { name: /^Добавить без входа…/ }));
-    const dialog = within(await slot.findByRole("dialog"));
-    fireEvent.change(dialog.getByLabelText("Имя нового аккаунта"), { target: { value: "native@example.com" } });
-    fireEvent.change(dialog.getByLabelText("Почта нового аккаунта"), { target: { value: "person@example.com" } });
-    fireEvent.click(dialog.getByRole("button", { name: "Создать и настроить" }));
-    expect(within(await row()).getByText("Ожидает входа")).toBeTruthy();
-    expect(slot.rpcCalls.filter(call => call.method === "account.add").map(call => call.input))
-      .toEqual([{ provider: "agy", source: { kind: "draft", email: "person@example.com" }, label: "native@example.com", priority: 100 }]);
-    const card = within(await section().findByRole("region", { name: "native@example.com" }));
-    const button = card.getByRole("button", { name: "Войти в аккаунт" });
-    expect(button.closest("details")!.open).toBe(true);
-    fireEvent.click(button);
-    const steps = await slot.findByRole("dialog", { name: "Вход в Antigravity" });
-    expect(steps.textContent).toMatch(/официальный клиент Antigravity на машине аккаунта: example-server\. Pooler не получает пароль и код/);
-    expect(steps.textContent).toMatch(/Сначала выберите выход в разделе «Доступ и маршрут»/);
+  it("stays closed while all is well and names the exit that the owner cannot change here", async () => {
+    const { card: at } = await card(status(), { summary: { ...googleAccount().summary!, unavailable: ["requests", "modelRules", "proxy", "browser"] } });
+    await waitFor(() => expect(block(at)?.open).toBe(false));
+    expect(block(at)!.textContent).toContain("всё в порядке");
+    expect(at.getByText("Выход задан при подключении и один на всех машинах: Exit one.")).toBeTruthy();
   });
 
-  it("starts from the sign-in as well", async () => {
-    const { slot, section } = open([], { "account.add": () => { throw new Error("An account with this name exists already."); } });
-    await section().findByText("Аккаунтов пока нет.");
-    fireEvent.pointerDown(section().getByRole("button", { name: "Добавить аккаунт" }));
-    fireEvent.click(await slot.findByRole("menuitem", { name: /^Вход в Antigravity/ }));
-    const dialog = within(await slot.findByRole("dialog"));
-    fireEvent.change(dialog.getByLabelText("Почта нового аккаунта"), { target: { value: "native@example.com" } });
-    fireEvent.click(dialog.getByRole("button", { name: "Создать и настроить" }));
-    expect((await dialog.findByRole("alert")).textContent).toBe("Аккаунт с таким именем уже есть.");
+  it("opens by itself when something needs the owner and leads to the sign-in", async () => {
+    const { slot, card: at } = await card(status({ state: "sign-in-needed", check: { ...good, login: "sign-in-needed", models: "sign-in-needed" } }));
+    await waitFor(() => expect(block(at)?.open).toBe(true));
+    fireEvent.click(within(block(at)!).getByRole("button", { name: "Войти снова" }));
+    expect(await slot.findByRole("dialog", { name: "Подключение: native@example.com" })).toBeTruthy();
+    expect(slot.rpcCalls.some(({ method }) => method === "agyAccounts.check")).toBe(false);
+  });
+
+  it("shows nothing where no machine knows the account", async () => {
+    const { card: at } = await card({ ...status(), accounts: [{ accountId: "example", exit: null, machines: [{ hostId: "host_example1", state: null, accepted: true, check: null, conflict: null }] }] });
+    await at.findByText("Диагностика", { selector: "summary" });
+    expect(block(at)).toBeNull();
   });
 });
 

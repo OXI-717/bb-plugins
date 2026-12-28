@@ -31,7 +31,7 @@ class PlanTests(unittest.TestCase):
                      'src/weekly-budget.ts', 'src/native-quota-wire.ts',
                      'src/contracts.ts', 'src/rpc.ts', 'src/realtime.ts',
                      'src/codex-reset-wire.ts', 'src/subscription-wire.ts',
-                     'src/agy-wire.ts',
+                     'src/agy-account-wire.ts', 'use-host-login.ts',
                      'src/native-management-wire.ts', 'src/native-probe-wire.ts',
                      'package.json', 'tsconfig.json'):
             with self.subTest(path=path):

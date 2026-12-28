@@ -590,8 +590,8 @@ describe('switching off an account with an open chat', () => {
   });
 });
 
-describe('adding a Google account and choosing its exit', () => {
-  it('adds a switched-off account and saves the exit chosen in its settings', async () => {
+describe('choosing the exit of a Google account', () => {
+  it('saves the exit chosen in the settings of a switched-off account', async () => {
     const {pool, page, snapshot} = await open();
     const configure = async (version: number) => {
       const configured = await pool.runCli(['egress', 'configure', JSON.stringify({id: 'exit-one', version, label: 'Example exit', node: 'exit-one',
@@ -600,19 +600,9 @@ describe('adding a Google account and choosing its exit', () => {
       expect(configured.stderr ?? '').toBe('');
     };
     await configure(1);
+    await pool.client('native.addAccount', {label: 'third@example.com'});
     const slot = page();
-    const google = within((await slot.findByText('Example Google')).closest('[id="pool-provider-agy"]') as HTMLElement);
-    fireEvent.pointerDown(google.getByRole('button', {name: 'Добавить аккаунт'}));
-    fireEvent.click(await slot.findByText('Добавить без входа…'));
-    const dialog = within(await slot.findByRole('dialog'));
-    fireEvent.change(dialog.getByRole('textbox', {name: 'Почта нового аккаунта'}), {target: {value: 'third@example.com'}});
-    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя нового аккаунта'}), {target: {value: 'Example Google'}});
-    fireEvent.click(dialog.getByRole('button', {name: 'Создать и настроить'}));
-    await dialog.findByText('Аккаунт с таким именем уже есть.');
-    fireEvent.change(dialog.getByRole('textbox', {name: 'Имя нового аккаунта'}), {target: {value: 'third@example.com'}});
-    // The button stays off until the refused request has fully ended.
-    await waitFor(() => expect(dialog.getByRole('button', {name: 'Создать и настроить'}).hasAttribute('disabled')).toBe(false));
-    fireEvent.click(dialog.getByRole('button', {name: 'Создать и настроить'}));
+    fireEvent.click(await slot.findByRole('button', {name: 'Открыть third@example.com'}));
     const card = within(await slot.findByRole('region', {name: 'third@example.com'}));
     const picker = await card.findByRole('combobox', {name: 'Выходной профиль'});
     expect(slot.queryByRole('dialog')).toBeNull();

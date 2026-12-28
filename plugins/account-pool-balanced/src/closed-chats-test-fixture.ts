@@ -56,7 +56,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     const value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
     const send=async(body:object)=>{
       const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{'x-bb-account-pool-token':value('OXI_AGY_NATIVE_TOKEN')},body:JSON.stringify(body)});
-      return {code:response.status,...await response.json() as {leaseId?:string}};
+      return {code:response.status,...await response.json() as {leaseId?:string;accountId?:string}};
     };
     const reply=await send({action:'acquire',executorId:value('OXI_AGY_NATIVE_EXECUTOR'),sessionId:randomUUID()});
     if(reply.code!==200){
@@ -68,6 +68,8 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
       await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId:id,requestId,attemptNumber:1,errorInfo:null}));
       return 'failed';
     }
+    // As the launcher does: it has chosen the profile by this name before it asked.
+    expect(value('OXI_AGY_NATIVE_ACCOUNT')).toBe(reply.accountId);
     hints.push([message.text,hint]);
     c.delivered.push(`${message.text} @ ${value('OXI_AGY_NATIVE_EXECUTOR')}`);
     await send({action:'release',leaseId:reply.leaseId,stopped:true});

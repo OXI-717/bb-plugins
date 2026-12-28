@@ -31,6 +31,8 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'journal.list',
   'googleUltra.status', 'googleUltra.loginStart', 'googleUltra.loginProgress', 'googleUltra.loginSubmit', 'googleUltra.loginCancel',
   'googleUltra.setProject', 'googleUltra.logout',
+  'agyAccounts.status', 'agyAccounts.connect', 'agyAccounts.check', 'agyAccounts.repair',
+  'agyAccounts.loginStart', 'agyAccounts.loginProgress', 'agyAccounts.loginSubmit', 'agyAccounts.loginCancel',
 ]);
 
 export function registerManagementRpc(

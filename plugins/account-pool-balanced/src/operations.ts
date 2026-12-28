@@ -3,7 +3,6 @@ import type { AccountProjects, WeeklyBudgetChange } from "./contracts.js";
 import { NATIVE_UNAVAILABLE_TEXT, type NativeAccountSummary } from "./native-accounts.js";
 import type { NativeManagementActor } from "./native-management-wire.js";
 import { summarizeDiagnostics } from './diagnostics.js';
-import type {AgyAuthorization} from "./agy-oauth-login.js";
 import { createHash } from 'node:crypto';
 import type {
   Account,
@@ -93,7 +92,7 @@ export class PoolOperations {
         const { email } = input.source;
         return this.native.add({ label: input.label ?? email, email, priority: input.priority });
       }
-      throw new Error("Use Antigravity login in the Pooler UI; local credentials are not imported.");
+      throw new Error("Add an Antigravity account in the Pooler UI; local credentials are not imported.");
     }
     if(input.source.kind==='draft'){
       if(input.provider!=='claude'&&input.provider!=='codex'&&input.provider!=='grok')throw Error('Предварительное добавление доступно только для Claude, Codex и Grok.');
@@ -257,14 +256,6 @@ export class PoolOperations {
     const summary = (await this.list()).find((item) => item.id === account.id);
     if (summary === undefined) throw new Error("Grok account could not be read back.");
     return summary;
-  }
-
-  async addAgyOAuth(authenticated:AgyAuthorization):Promise<Account> {
-    const account=await this.accounts.add({provider:'agy',kind:'oauth',label:authenticated.label,
-      email:authenticated.email,accountUuid:null,subscriptionType:authenticated.subscriptionType,
-      rateLimitTier:null,enabled:true,priority:100},authenticated.secret);
-    this.onAccountsChanged();
-    return account;
   }
 
   async list(): Promise<AccountSummary[]> {

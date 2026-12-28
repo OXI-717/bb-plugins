@@ -35,7 +35,6 @@ import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {nativeReadiness} from './native-readiness.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
-import {AgyOAuthLogin,readNativeAgyConfig,type AgyAppConfig} from "./agy-oauth-login.js";
 import { RequestJournal } from "./request-journal.js";
 import { configVpnOnly, parseVpnOnly, separateVpnOnly, VPN_ONLY_KEY } from "./vpn-only-store.js";
 import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
@@ -102,6 +101,7 @@ import { registerUsageSource } from "./usage-source.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { BrowserExitHost } from "./browser-exit-host.js";
 import { GoogleUltraPanel } from "./google-ultra-panel.js";
+import { AgyAccounts } from "./agy-accounts.js";
 import { BrowserExitTunnels, POOL_SERVER } from "./browser-exit-tunnels.js";
 import { openAccountBrowser, listBrowserProfiles, checkBrowserExit, BrowserLaunchError } from "./browser-profiles.js";
 import {createBrowserRouter,browserHostContract} from "./browser-host.js";
@@ -128,7 +128,6 @@ export interface AccountPoolPluginOptions {
   // Internal override; production uses the root-owned host-side observer by default.
   // Never substitute Guard readiness, a receipt file or caller-supplied metadata.
   httpScopeEnforcement?:HttpScopeEnforcementSource;
-  agyAppConfig?:()=>Promise<AgyAppConfig>;
   fetch?: typeof fetch;
   codexResetFetch?: typeof fetch;
   fetchIpv4?:typeof fetch;
@@ -629,7 +628,7 @@ export function createAccountPoolPlugin(
     bb.onDispose(()=>{void egress.close().catch(()=>undefined);});
     const nativeEgress=new NativeEgress(bb.storage.kv,{hostId:()=>serverHost.identity(),accounts:()=>nativeSessions.accounts(),
       holdAdmission:run=>nativeSessions.holdAdmission(run),assignable:(ref,hostId)=>egress.assignableOn(ref,hostId),target:ref=>egress.proxyTarget(ref),
-      onError:event=>bb.log.warn('Account Pooler native egress '+JSON.stringify(event))},now);
+      ownExit:accountId=>nativeSessions.hasOwnExit(accountId),onError:event=>bb.log.warn('Account Pooler native egress '+JSON.stringify(event))},now);
     bb.onDispose(()=>nativeEgress.close());
     // Other providers keep working if this optional record is damaged; these accounts then have no exit and stop.
     await nativeEgress.initialize().catch(()=>bb.log.error('Account Pooler: the saved Antigravity exits cannot be read. Accounts that use them stay offline until an exit is chosen again.'));
@@ -658,21 +657,6 @@ export function createAccountPoolPlugin(
     const transport =
       options.fetch === undefined ? createUpstreamTransport() : null;
     const upstreamFetch = options.fetch ?? transport?.fetch;
-    // BB HTTP registrations are exact paths. Cache only validated model IDs,
-    // never credentials, and derive routes from authenticated provider catalogs.
-    const agyModels=new Set<string>();
-    const registerAgyModels=async(ids:string[])=>{
-      const safe=z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)).max(512).parse(ids);
-      const next=new Set([...agyModels,...safe]);
-      if(next.size>512)throw Error('Antigravity registered model limit reached');
-      for(const id of next){
-        if(agyModels.has(id))continue;
-        for(const action of ['generateContent','streamGenerateContent'])bb.http.route('POST',`/agy/v1beta/models/${id}:${action}`,context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
-        agyModels.add(id);
-      }
-      await bb.storage.kv.set('agy-model-ids-v1',[...agyModels]);
-    };
-    await registerAgyModels((await bb.storage.kv.get<string[]>('agy-model-ids-v1'))??[]);
     const guardAccess:GuardServerAccess={
       serverHost:signal=>serverHost.connected(signal),
       decision:guardDecision(
@@ -692,8 +676,6 @@ export function createAccountPoolPlugin(
       pinnedRouteAccount:sessionKey=>egress.pinnedAccount(sessionKey),
       quotaRouteMatches:(key,home,target,route)=>egress.quotaRouteMatches(key,home,target,route),
       routeCompatible:(accountId,sessionKey)=>egress.compatible(accountId,sessionKey),
-      nativeAgyManaged:()=>nativeSessions.managed(),
-      agyModels:registerAgyModels,
       route: hubBasePath(bb.pluginId),
       accounts,
       quotas,
@@ -882,13 +864,6 @@ export function createAccountPoolPlugin(
       profileUrl: options.oauthProfileUrl,
       addAccount: (authenticated, targetAccountId) => operations.addOAuth(authenticated, targetAccountId),
     });
-    const agyLogin=new AgyOAuthLogin({fetch:async(input,init)=>{
-      if(nativeSessions.managed())throw Error('Use the official Antigravity client login on its executor machine.');
-      return hub.outboundFetch('agy')(input,init);
-    },appConfig:async()=>{
-      if(nativeSessions.managed())throw Error('Use the official Antigravity client login on its executor machine.');
-      return (options.agyAppConfig??readNativeAgyConfig)();
-    },onModels:registerAgyModels,now});
     const codexLogin = new CodexDeviceLogin({
       fetch: hub.outboundFetch("codex"),
       accountFetch: async accountId => {
@@ -1103,6 +1078,29 @@ export function createAccountPoolPlugin(
       call: (method, input, call) => browserHost.call(method, input as never, call),
       record: (hostId, refusal) => adminJournal.record({ action: "google-ultra.login", outcome: refusal === null ? "ok" : "refused", reasonCode: refusal, after: { hostId } }),
     });
+    const agyAccounts = new AgyAccounts({
+      kv: bb.storage.kv,
+      hosts: () => bb.sdk.hosts.list(),
+      call: (method, input, call) => browserHost.call(method, input as never, call),
+      accounts: async () => (await nativeSessions.accounts()).accounts.map(({ accountId, executors, summary }) =>
+        ({ accountId, hostIds: executors.flatMap(({ hostId }) => hostId ?? []), email: summary?.email ?? null,
+          enabled: executors.flatMap(({ hostId, enabled }) => enabled && hostId ? [hostId] : []) })),
+      register: async ({ accountId, hostIds, name }) => {
+        const project = (await bb.sdk.projects.list({ includePersonal: true }))[0];
+        if (!project) throw Error("Create a project in BB first");
+        const result = await nativeSessions.addMachines(accountId, hostIds, name, project.id);
+        bb.log.info("Account Pooler native owner action " + JSON.stringify({ action: "machines-add", accountId, hostIds, result }));
+        return result;
+      },
+      accept: async ({ accountId, hostId, name, email }) => { await nativeSessions.acceptMachine(accountId, hostId, name, email); },
+      renew: async ({ accountId, was, email }) => { await nativeSessions.renewEmail(accountId, was, email); },
+      record: ({ accountId, hostId }, refusal) => adminJournal.record({ action: "native.login", provider: "agy", targetId: accountId,
+        outcome: refusal === null ? "ok" : "refused", reasonCode: refusal, after: { hostId } }),
+      now,
+    });
+    nativeSessions.setConnections(agyAccounts);
+    // A damaged record leaves the accounts as they are. Their machines are then neither shown nor changed.
+    await agyAccounts.initialize().catch(() => bb.log.error("Account Pooler: the saved Antigravity connections cannot be read."));
     registerManagementRpc(bb,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
@@ -1149,7 +1147,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, agyLogin, url=>browser.openAgyLogin(url),egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal,googleUltra),
+      }, egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal,googleUltra,agyAccounts),
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
@@ -1170,7 +1168,11 @@ export function createAccountPoolPlugin(
         await nativeQuota.refreshAccount(candidates,true);
         return (await nativeSummaries()).find(account=>account.id===id)??null;
       },
-      remove:async id=>{await nativeSessions.removeAccount(id);return true;},
+      remove:async id=>{
+        await nativeSessions.removeAccount(id);
+        await agyAccounts.removed(id).catch(()=>bb.log.warn('Account Pooler: the connection record of a removed Antigravity account could not be cleared.'));
+        return true;
+      },
       setEnabled:(id,enabled,by)=>nativeSessions.setEnabled(id,enabled,by),
       setAccountProjects:(id,projects,expected)=>nativeSessions.setAccountProjects(id,projects,expected),
       setAutopilotAllowed:(id,allowed,expected)=>nativeSessions.setAutopilotAllowed(id,allowed,expected),
@@ -1275,7 +1277,6 @@ export function createAccountPoolPlugin(
       return remote || !("projectId" in context) ? null
         : { status: "unavailable" as const, label: "Unavailable", statusMessage: "External Codex pool is unavailable." };
     });
-    bb.http.route('GET','/agy/v1beta/models',context=>hub.handle(context.req.raw,'agy'),{auth:'none'});
     bb.http.route('POST','/native/agy',context=>nativeHttp(context.req.raw,nativeSessions,
       async token=>{
         const tokens=combinedTokens(hubTokens,externalClients.tokens);
@@ -1287,22 +1288,21 @@ export function createAccountPoolPlugin(
     bb.providers.experimental_contributeEnv('acp-agy',async context=>{
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;
-        const executorId=!(await operations.isRoutingEnabled('agy'))||await isThreadBypassed(context)?null:
-          catalog?await nativeSessions.catalogExecutorFor(context.hostId,context.projectId):await nativeSessions.executorFor(context);
+        const launch=!(await operations.isRoutingEnabled('agy'))||await isThreadBypassed(context)?null:
+          catalog?await nativeSessions.catalogLaunchFor(context.hostId,context.projectId):await nativeSessions.launchFor(context);
         // Missing admission never restores local fallback or old gateway auth.
         return [{name:'OXI_AGY_NATIVE_REQUIRED',value:'1',reason:'Official native AGY managed by Pooler'},
-          {name:'OXI_AGY_NATIVE_EXECUTOR',value:executorId??'',reason:'Explicit host and project executor'},
+          {name:'OXI_AGY_NATIVE_EXECUTOR',value:launch?.executorId??'',reason:'Explicit host and project executor'},
+          {name:'OXI_AGY_NATIVE_ACCOUNT',value:launch?.accountId??'',reason:'Account of that executor: its profile and its exit'},
           {name:'OXI_AGY_NATIVE_URL',value:{serverPath:`${hubBasePath(bb.pluginId)}/native/agy`},reason:'Session admission only; no Google tokens'},
           {name:'OXI_AGY_NATIVE_CATALOG_ONLY',value:catalog?'1':'0',reason:'Catalog admission never grants task access'},
           {name:'OXI_AGY_NATIVE_TOKEN',value:catalog?'':await scopedHubToken(context),reason:'Task credential or explicit private catalog pointer; never sent to AGY'}];
       }
-      if(!(await operations.isRoutingEnabled('agy'))||await isThreadBypassed(context))return [];
-      const token=await scopedHubToken(context);
-      return [{name:'OXI_AGY_POOL_BASE_URL',value:{serverPath:`${hubBasePath(bb.pluginId)}/agy`},reason:'Native Antigravity gateway through Pooler'},
-        {name:'OXI_AGY_POOL_AUTH_TOKEN',value:token,reason:'Pool credential only; Google OAuth remains server-side'}];
+      // Without managed accounts the official client keeps to its own sign-in.
+      return [];
     });
     bb.providers.experimental_contributeEnvHealth('acp-agy',async context=>{
-      if(!nativeSessions.managed())return proxiedHealth('agy',context);
+      if(!nativeSessions.managed())return null;
       const projectId='projectId' in context&&typeof context.projectId==='string'?context.projectId:null;
       const executor=projectId?await nativeSessions.executorFor({hostId:context.hostId,projectId}):await nativeSessions.catalogExecutorFor(context.hostId);
       return executor?null:
@@ -1558,7 +1558,6 @@ export function createAccountPoolPlugin(
       );
     }
     bb.onDispose(async () => {
-      agyLogin.dispose();
       codexLogin.dispose();
       grokLogin.dispose();
       let timer: ReturnType<typeof setTimeout> | null = null;

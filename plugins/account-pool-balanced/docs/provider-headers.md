@@ -41,7 +41,5 @@ clients warn about a limit with them. `retry-after` always passes.
 
 ## Exceptions
 
-- **Antigravity.** Pooler writes the request anew in another protocol for another endpoint. The headers
-  of the caller describe a request that is not sent, so the new one has only its own.
 - **The Codex model list.** Several callers get one stored answer, so it has only the headers that are
   true for all of them.

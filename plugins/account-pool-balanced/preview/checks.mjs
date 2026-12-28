@@ -346,11 +346,7 @@ export async function checks(page, {name, expect}, check) {
     return;
   }
   if (name === 'google-exit') {
-    await agy.getByRole('button', {name: 'Добавить аккаунт', exact: true}).click();
-    await page.getByRole('menuitem', {name: /^Добавить без входа/}).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Почта нового аккаунта').fill('native@example.com');
-    await dialog.getByRole('button', {name: 'Создать и настроить', exact: true}).click();
+    await row.click();
     const card = agy.getByRole('region', {name: 'native@example.com'});
     // As with every prepared account, the first thing offered is to sign in.
     await visible(card.getByText('Ожидает входа', {exact: true}));
@@ -358,15 +354,51 @@ export async function checks(page, {name, expect}, check) {
     await card.locator('summary').filter({hasText: 'Доступ и маршрут'}).click();
     const picker = card.getByLabel('Выходной профиль');
     await visible(picker);
-    check(await dialog.count() === 0, 'the dialog stays open after adding');
-    // On a phone the closed menu stays in the page below the screen, for every provider.
-    await page.locator('[data-persistent-drawer-content][data-state=closed]').evaluateAll(all =>
-      all.forEach(element => { element.style.visibility = 'hidden'; }));
     check(await picker.locator('option').count() === 2, 'an older version of the exit is offered');
     await picker.selectOption('example-exit');
     await card.locator('summary').filter({hasText: 'Особенности Antigravity'}).click();
     await visible(card.getByText(expect));
     await picker.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
+  if (name === 'google-connect') {
+    const add = agy.getByRole('button', {name: 'Добавить аккаунт', exact: true}), dialog = page.getByRole('dialog');
+    await add.click();
+    await visible(dialog.getByRole('heading', {name: 'Новый аккаунт Antigravity'}));
+    check(await dialog.getByRole('checkbox', {checked: true}).count() === 2, 'not every machine is chosen at first');
+    await dialog.getByRole('button', {name: 'Продолжить', exact: true}).click();
+    // Left in the middle and opened again, it goes on with the same account.
+    await dialog.getByRole('button', {name: 'Закончить позже', exact: true}).click();
+    await add.click();
+    await visible(dialog.getByText('Подключение не закончено', {exact: true}));
+    await dialog.getByRole('button', {name: 'Продолжить', exact: true}).first().click();
+    for (const machine of [0, 1]) {
+      const step = dialog.locator('ol > li').nth(machine);
+      await step.getByRole('button', {name: 'Войти', exact: true}).click();
+      await visible(step.getByLabel('Ссылка авторизации Antigravity'));
+      const code = step.getByLabel(/^2\./), finish = step.getByRole('button', {name: 'Завершить вход', exact: true});
+      if (machine === 0) {
+        await code.fill('example');
+        await finish.click();
+        await visible(step.getByRole('alert'));
+        check(await code.inputValue() === '', 'the code stays in the field');
+      }
+      await code.fill('code-for-someone');
+      await finish.click();
+      await visible(step.getByText('Модели: видны', {exact: true}));
+    }
+    await visible(dialog.getByRole('status').filter({hasText: 'Готово, аккаунт работает'}));
+    await dialog.getByRole('button', {name: 'Готово', exact: true}).click();
+    const made = agy.getByRole('button', {name: 'Открыть someone@example.com', exact: true});
+    await visible(made);
+    const names = await agy.getByRole('button', {name: /^Открыть карточку: /}).evaluateAll(all => all.map(item => item.getAttribute('aria-label')));
+    check(names.length === 2, `other accounts than expected: ${names.join()}`);
+    await made.click();
+    const card = agy.getByRole('region', {name: 'someone@example.com'}), summary = card.locator('summary').filter({hasText: 'Подключение по машинам'});
+    await visible(summary.getByText('всё в порядке', {exact: true}));
+    await summary.click();
+    await visible(card.getByText(expect, {exact: true}));
+    await summary.evaluate(element => element.scrollIntoView({block: 'start', behavior: 'instant'}));
     return;
   }
   if (name === 'google-ultra') {

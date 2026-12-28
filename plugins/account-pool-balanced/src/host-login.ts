@@ -1,10 +1,10 @@
 /** Signs an official command-line client in on the machine where it will run.
  *
- * The client gets a terminal of its own, prints a link and waits for what the person brings back from the
- * browser: the address that the sign-in page returns to, or a code. This module knows no client: a description
- * names its command, its texts and its check. What is pasted goes to the client's terminal and is kept nowhere,
- * and what the client prints is only matched against the description, so neither can reach a log, an answer or
- * an error. */
+ * The client prints a link and waits for what the person brings back from the browser: the address that the
+ * sign-in page returns to, or a code. This module knows no client: a description names its command, its texts,
+ * its check and whether it needs a terminal of its own. What is pasted goes to the client's input and is kept
+ * nowhere, and what the client prints is only matched against the description, so neither can reach a log, an
+ * answer or an error. */
 import {spawn, type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
@@ -16,14 +16,31 @@ const OUTPUT_CHARS = 256 * 1024;
 const TIMES = {login: 10 * 60_000, link: 45_000, answer: 45_000};
 
 export interface HostLoginClient {
-  /** The whole command. Nothing from a request is ever added to it. */
+  /** The whole command. Nothing from a request is ever added to it unchecked. */
   command: readonly string[];
   /** All variables of the client, a proxy too. Nothing from a request is ever added to them. */
   env: NodeJS.ProcessEnv;
-  /** Where the printed link may lead. */
-  authorizeUrl: string;
+  /** `pipes`: an ordinary program that reads lines. A terminal would repeat what is pasted in the output. */
+  over: 'terminal' | 'pipes';
+  /** The sign-in in all that the client has printed so far, once it is ready to take what the person brings back. */
+  read(printed: string): HostLoginOpened | null;
+  /** Why the client ended without a sign-in, by what it printed last. Null: it did not tell. */
+  failure(printed: string): HostLoginFailure | null;
+  /** Does what it printed last say that it is signed in? Without this its good end is enough. */
+  succeeded?(printed: string): boolean;
+}
+export interface HostLoginOpened {
+  /** The link to show. */
+  link: string;
   /** What the person brings back from the browser. */
   takes: HostLoginTakes;
+  /** What to type in, or why the pasted text is not taken. `failed` ends the sign-in. */
+  check(pasted: string): {send: string} | {refused: HostLoginRefusal} | {failed: HostLoginFailure};
+}
+/** A client that talks to a person: it prints a link among other words, then a question. */
+export interface TalkingClient {
+  /** Where the printed link may lead. */
+  authorizeUrl: string;
   /** The sign-in that this link begins, or null for a link that is not the described one. */
   open(link: URL): HostLoginOpened | null;
   /** Printed when the client is ready to take it. */
@@ -31,12 +48,11 @@ export interface HostLoginClient {
   /** What the client says when it fails. The first match counts. */
   failures: readonly (readonly [RegExp, HostLoginFailure])[];
 }
-export interface HostLoginOpened {
-  /** The link to show. */
-  link: string;
-  /** What to type into the terminal, or why the pasted text is not taken. `failed` ends the sign-in. */
-  check(pasted: string): {send: string} | {refused: HostLoginRefusal} | {failed: HostLoginFailure};
-}
+export const talking = (client: TalkingClient): Pick<HostLoginClient, 'over' | 'read' | 'failure'> => ({
+  over: 'terminal',
+  read: printed => printed.includes(client.prompt) ? readLink(printed, client) : null,
+  failure: printed => client.failures.find(([pattern]) => pattern.test(printed))?.[1] ?? null,
+});
 
 /** Node has no terminals of its own. Closing this program's input, as the death of the plugin does, ends the
  * client with everything it started. */
@@ -95,8 +111,27 @@ finally:
 sys.exit(os.WEXITSTATUS(status) if status is not None and os.WIFEXITED(status) else 1)
 `;
 
+/** How long a program without a terminal may take to end by itself once its input is closed, and then once it is asked to. */
+const LEAVE_MS = 5_000, KILL_MS = 2_000;
+/** Starts the client. `leave` ends it with everything it started; the death of the plugin closes its input too. */
+function launch({command, env, over}: HostLoginClient): {child: ChildProcess; line: string; leave(): void} {
+  const options = {cwd: homedir(), env, stdio: ['pipe', 'pipe', 'ignore'] as ['pipe', 'pipe', 'ignore']};
+  if (over === 'terminal') {
+    const child = spawn('python3', ['-I', '-c', TERMINAL, ...command], options);
+    return {child, line: '\r', leave: () => void child.stdin.end()};
+  }
+  const child = spawn(command[0]!, command.slice(1), {...options, detached: true});
+  const everyone = (signal: NodeJS.Signals) => {try {process.kill(-child.pid!, signal);} catch {/* Gone, or not ours to stop. */}};
+  return {child, line: '\n', leave: () => {
+    child.stdin.end();
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    let timer = setTimeout(() => {everyone('SIGTERM'); timer = setTimeout(everyone, KILL_MS, 'SIGKILL');}, LEAVE_MS);
+    child.once('close', () => clearTimeout(timer));
+  }};
+}
+
 /** The first printed link that begins the described sign-in. */
-export function readLink(text: string, client: Pick<HostLoginClient, 'authorizeUrl' | 'open'>): HostLoginOpened | null {
+export function readLink(text: string, client: Pick<TalkingClient, 'authorizeUrl' | 'open'>): HostLoginOpened | null {
   // Only finished lines: a link that is still being printed would lose its end.
   for (const word of text.slice(0, text.lastIndexOf('\n') + 1).split(/\s+/)) {
     const opened = word.startsWith(client.authorizeUrl + '?') && URL.canParse(word) ? client.open(new URL(word)) : null;
@@ -106,12 +141,12 @@ export function readLink(text: string, client: Pick<HostLoginClient, 'authorizeU
 }
 
 /** For clients that take the address of a page on this machine: `open` of their description, without the link to show.
- * Takes only the address of this very sign-in, and of that only what the client needs. */
-export function returnAddress(link: URL, path: string, refused: (error: string) => HostLoginFailure): HostLoginOpened['check'] | null {
+ * Null for a `path` that each link chooses anew. Takes only the address of this very sign-in, and of that only what the client needs. */
+export function returnAddress(link: URL, path: string | null, refused: (error: string) => HostLoginFailure): HostLoginOpened['check'] | null {
   const target = link.searchParams.get('redirect_uri') ?? '', expected = link.searchParams.get('state');
   if (!expected || !URL.canParse(target)) return null;
   const page = new URL(target);
-  if (page.protocol !== 'http:' || page.hostname !== '127.0.0.1' || !page.port || page.pathname !== path ||
+  if (page.protocol !== 'http:' || page.hostname !== '127.0.0.1' || !page.port || (path !== null && page.pathname !== path) ||
     page.username || page.password || page.search || page.hash) return null;
   return pasted => {
     const text = pasted.trim();
@@ -133,9 +168,25 @@ export function returnAddress(link: URL, path: string, refused: (error: string) 
   };
 }
 
+/** For clients that take a code. The page that shows it has it in its address too, so that address will do as well. */
+export function returnedCode(link: URL): HostLoginOpened['check'] | null {
+  const target = link.searchParams.get('redirect_uri') ?? '', expected = link.searchParams.get('state');
+  return pasted => {
+    const text = pasted.trim();
+    if (!/^https?:/i.test(text)) return /^[\x21-\x7e]{4,2048}$/.test(text) ? {send: text} : {refused: 'not-code'};
+    if (!URL.canParse(text) || !URL.canParse(target)) return {refused: 'not-code'};
+    const url = new URL(text), page = new URL(target), code = url.searchParams.getAll('code');
+    if (code.length !== 1 || !/^[\x21-\x7e]{4,2048}$/.test(code[0]!)) return {refused: 'not-code'};
+    return expected !== null && url.origin === page.origin && url.pathname === page.pathname && url.searchParams.get('state') === expected
+      ? {send: code[0]!} : {refused: 'other-login'};
+  };
+}
+
 interface Session {
   id: string;
   child: ChildProcess;
+  line: string;
+  leave(): void;
   output: string;
   opened: HostLoginOpened | null;
   expiresAt: number;
@@ -148,18 +199,16 @@ interface Session {
 
 export class HostLogin {
   private session: Session | null = null;
-  constructor(private readonly client: () => Promise<HostLoginClient | null>, private readonly times = TIMES) {}
+  constructor(private readonly times = TIMES) {}
 
   /** `retain` keeps the plugin's process on this machine: BB ends an idle one sooner than a person signs in. */
-  async start(retain: () => {dispose(): unknown}): Promise<HostLoginStart> {
-    const client = await this.client();
+  async start(client: HostLoginClient | null, retain: () => {dispose(): unknown}): Promise<HostLoginStart> {
     if (!client) return {state: 'failed', reason: 'client-missing'};
     // The page that began the earlier one may be gone.
     this.dispose();
     const lease = retain();
-    const child = spawn('python3', ['-I', '-c', TERMINAL, ...client.command],
-      {cwd: homedir(), env: client.env, stdio: ['pipe', 'pipe', 'ignore']});
-    const session: Session = {id: randomUUID(), child, output: '', opened: null, expiresAt: Date.now() + this.times.login,
+    const {child, line, leave} = launch(client);
+    const session: Session = {id: randomUUID(), child, line, leave, output: '', opened: null, expiresAt: Date.now() + this.times.login,
       progress: {state: 'waiting'}, sent: false, waiting: new Set(), release: () => void lease.dispose(),
       timer: setTimeout(() => this.settle(session, 'expired'), this.times.login)};
     this.session = session;
@@ -169,20 +218,20 @@ export class HostLogin {
       session.output += data;
       if (session.output.length > OUTPUT_CHARS) return this.settle(session, 'client-failed');
       if (session.opened) return;
-      const text = stripVTControlCharacters(session.output);
-      if (text.includes(client.prompt)) session.opened = readLink(text, client);
+      session.opened = client.read(stripVTControlCharacters(session.output));
       this.wake(session);
     });
     child.once('error', () => this.settle(session, 'client-failed'));
     child.once('close', code => {
-      const text = stripVTControlCharacters(session.output);
-      this.settle(session, code === 0 ? null : client.failures.find(([pattern]) => pattern.test(text))?.[1] ?? 'client-failed');
+      const printed = stripVTControlCharacters(session.output);
+      this.settle(session, code === 0 && (client.succeeded?.(printed) ?? true) ? null : client.failure(printed) ?? 'client-failed');
     });
     await this.until(session, () => session.opened !== null, this.times.link);
     if (session.opened && session.progress.state === 'waiting')
-      return {state: 'started', loginId: session.id, authorizeUrl: session.opened.link, takes: client.takes, expiresAt: session.expiresAt};
+      return {state: 'started', loginId: session.id, authorizeUrl: session.opened.link, takes: session.opened.takes, expiresAt: session.expiresAt};
     this.settle(session, 'client-failed');
-    return session.progress.state === 'failed' ? session.progress : {state: 'failed', reason: 'client-failed'};
+    // Complete: it was signed in already, or the browser of this machine was faster than the link.
+    return session.progress.state === 'waiting' ? {state: 'failed', reason: 'client-failed'} : session.progress;
   }
 
   /** Also `complete` when the browser runs on this machine and reached the client by itself. */
@@ -202,7 +251,7 @@ export class HostLogin {
       }
       session.sent = true;
       session.output = '';
-      session.child.stdin!.write(checked.send + '\r');
+      session.child.stdin!.write(checked.send + session.line);
     }
     await this.until(session, () => false, this.times.answer);
     this.settle(session, 'no-answer');
@@ -223,7 +272,7 @@ export class HostLogin {
     session.progress = reason === null ? {state: 'complete'} : {state: 'failed', reason};
     clearTimeout(session.timer);
     session.output = '';
-    session.child.stdin?.end();
+    session.leave();
     session.release();
     this.wake(session);
   }

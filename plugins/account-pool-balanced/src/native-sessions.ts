@@ -225,6 +225,9 @@ const IDLE_CHECK_MS=1_500;
 /** `held`: no turn runs, only messages wait in the queue of BB. */
 export interface NativeTurnState {finished:boolean;failed?:boolean;held?:boolean;since:number}
 /** A chat that has begun: its account, whether that account is closed to it, and where it could go. */
+/** What a launcher is told before it asks for a place. Both come from one look: it refuses a pair that does not match. */
+export interface NativeLaunch {executorId:string;accountId:string}
+const launchOf=({id:executorId,accountId}:{id:string;accountId:string}):NativeLaunch=>({executorId,accountId});
 export interface NativeHomeChat {threadId:string;accountId:string;closed:boolean;accounts:NativeThreadChoices['accounts'];autoMove?:NativeAutoMove}
 /** Stands for every project no executor names. Not a valid project identifier. */
 const ANY_PROJECT='*';
@@ -1117,26 +1120,28 @@ export class NativeSessions {
       l.caller.threadId===undefined||l.caller.projectId===null).length}}:{};
   }
   async available(caller:NativeCaller){return this.serial(()=>this.state.managed&&this.state.executors.some(e=>this.allowed(e,caller)));}
-  /** The executor for the next launch of this caller. A chat that has begun stays where its history
+  async executorFor(caller:NativeCaller){return (await this.launchFor(caller))?.executorId??null;}
+  /** The executor for the next launch of this caller, with its account. A chat that has begun stays where its history
    * is; only a new one is given to whichever permitted account can start it now. */
-  async executorFor(caller:NativeCaller){
+  async launchFor(caller:NativeCaller):Promise<NativeLaunch|null>{
     const [home,asking]=await Promise.all([this.threadHome(caller),this.asking(caller)]);
     return this.serial(()=>{
       const {threadId}=caller;
       const held=threadId===undefined?undefined:this.state.leases.filter(l=>l.kind==='task'&&l.state!=='queued'&&
         l.caller.hostId===caller.hostId&&l.caller.projectId===caller.projectId&&l.caller.threadId===threadId).at(-1);
-      if(held&&!this.leftBehind(home,held.executor.accountId))return held.executor.id;
+      if(held&&!this.leftBehind(home,held.executor.accountId))return launchOf(held.executor);
       // Also when it is switched off: the launch is then refused with that reason, not moved.
-      if(home)return this.homeExecutor(home,caller).id;
+      if(home)return launchOf(this.homeExecutor(home,caller));
       const matches=this.state.executors.filter(e=>this.allowed(e,caller));
       const now=this.now();
       for(const [key,plan] of this.plans)if(plan.until<=now)this.plans.delete(key);
       const plan=this.plans.get(planKey(caller));
-      if(plan&&matches.some(e=>e.id===plan.executorId))return plan.executorId;
+      const planned=plan&&matches.find(e=>e.id===plan.executorId);
+      if(planned)return launchOf(planned);
       const executor=this.choose(matches,asking);
       if(executor&&threadId!==undefined&&this.plans.size<MAX_LEASES)
         this.plans.set(planKey(caller),{threadId,executorId:executor.id,accountId:executor.accountId,until:now+PLAN_MS});
-      return executor?.id??null;
+      return executor?launchOf(executor):null;
     });
   }
   /** Executors whose quota can be read. On the server's own machine also the ones that are switched off:
@@ -1152,11 +1157,13 @@ export class NativeSessions {
         ? this.state.accountRouting[executor.accountId]?.label : undefined) ?? executor.label,
     }));
   }
-  async catalogExecutorFor(hostId:string,projectId:string|null=null){return this.serial(()=>{
+  async catalogExecutorFor(hostId:string,projectId:string|null=null){return (await this.catalogLaunchFor(hostId,projectId))?.executorId??null;}
+  async catalogLaunchFor(hostId:string,projectId:string|null=null):Promise<NativeLaunch|null>{return this.serial(()=>{
     const matches=this.state.executors.filter(e=>e.enabled&&e.hostId===hostId&&e.catalogCallerIds.length>0&&
       (projectId===null||this.permitsProject(e,projectId)));
     // A model list spends no quota, so the account's state does not matter.
-    return this.pick(matches,projectId)??this.first(matches,projectId,hostId)?.id??null;
+    const picked=this.pick(matches,projectId),executor=matches.find(e=>e.id===picked)??this.first(matches,projectId,hostId);
+    return executor?launchOf(executor):null;
   });}
   private routing(executor:Executor) {
     return Object.hasOwn(this.state.accountRouting,executor.accountId)?this.state.accountRouting[executor.accountId]:{role:'primary' as const,priority:this.state.preferredExecutors[executor.hostId]===executor.id?0:10};
@@ -1385,6 +1392,7 @@ export class NativeSessions {
   async configure(value:unknown,by?:NativeManagementActor){const executor=nativeExecutorSchema.parse(value);return this.serial(()=>{
     if(executor.unlock&&!executor.execution)throw new NativeSessionError(400,'native-unlock-unprepared');
     this.validateExecution(executor);
+    if(executor.enabled&&this.unchecked(executor.accountId,executor.hostId))throw new NativeSessionError(409,'native-machine-unchecked');
     const existing=this.state.executors.findIndex(e=>e.id===executor.id);
     if(this.state.leases.some(l=>l.executor.id===executor.id))throw new NativeSessionError(409,'native-executor-busy');
     if(existing<0&&this.state.executors.length>=32)throw new NativeSessionError(409,'native-executor-limit');
@@ -1405,14 +1413,65 @@ export class NativeSessions {
       const suffix=randomUUID().slice(0,8),accountId='native-account-'+suffix;
       this.state.executors.push(nativeExecutorSchema.parse({id:'native-'+suffix,accountId,hostId,label:label.trim(),callerIds:[hostId],
         catalogCallerIds:[],projectIds:[anyProjectId],projects:{onlySelected:false,rules:[]},enabled:false,autopilotAllowed:false}));
-      // The first stored routing entry switches the older selection rules off for every account, so
-      // it is written only where such entries are in use already or there is nobody else to affect.
-      if(Object.keys(this.state.accountRouting).length||this.state.executors.length===1)
-        this.state.accountRouting={...this.state.accountRouting,[accountId]:{role:'primary',priority:checked}};
+      this.routeNew(accountId,checked);
       if(email)this.patchSettings(accountId,{email});
       this.writePending=true;
       return {state:'added',accountId};
     });
+  }
+  /** The first stored routing entry switches the older selection rules off for every account, so
+   * it is written only where such entries are in use already or there is nobody else to affect. */
+  private routeNew(accountId:string,priority:number){
+    if(Object.keys(this.state.accountRouting).length||this.state.executors.every(e=>e.accountId===accountId))
+      this.state.accountRouting={...this.state.accountRouting,[accountId]:{role:'primary',priority}};
+  }
+  /** Puts an account on these machines, each switched off and without automation. An account that is here already keeps
+   * its settings and gets only the machines it lacks. */
+  async addMachines(accountId:string,hostIds:readonly string[],label:string,anyProjectId:string):Promise<'saved'|'executor-limit'>{
+    return this.serial<'saved'|'executor-limit'>(()=>{
+      const group=this.state.executors.filter(e=>e.accountId===accountId),missing=hostIds.filter(hostId=>!group.some(e=>e.hostId===hostId));
+      if(!missing.length)return 'saved';
+      if(this.state.executors.length+missing.length>32)return 'executor-limit';
+      const like=group[0]??{label,projectIds:[anyProjectId],projects:{onlySelected:false,rules:[]}};
+      this.state.executors=[...this.state.executors,...missing.map(hostId=>nativeExecutorSchema.parse({id:'native-'+randomUUID().slice(0,8),accountId,hostId,
+        label:like.label,projectIds:like.projectIds,projects:structuredClone(like.projects),callerIds:[hostId],catalogCallerIds:[hostId],enabled:false,autopilotAllowed:false}))];
+      if(!group.length)this.routeNew(accountId,100);
+      this.writePending=true;
+      return 'saved';
+    });
+  }
+  /** The first good check of a machine: it takes chats from now on. The email replaces the name that the account got at its start.
+   * With the first account of all, Pooler begins to hand out Antigravity accounts. */
+  async acceptMachine(accountId:string,hostId:string,name:string,email:string){
+    return this.serial(()=>{
+      const next=this.state.executors.map(e=>e.accountId!==accountId?e:{...e,...(e.label===name?{label:email.slice(0,120)}:{}),...(e.hostId===hostId?{enabled:true}:{})});
+      this.state.executors.forEach((before,index)=>this.recordSwitches(before,next[index]!));
+      this.state.executors=next;
+      if(next.every(e=>e.accountId===accountId))this.state.managed=true;
+      if(this.settings.get(accountId)?.email===undefined)this.patchSettings(accountId,{email});
+      this.writePending=true;
+      return null;
+    });
+  }
+  /** The machines of the account are signed in with another email now. A name that the owner gave stays. */
+  async renewEmail(accountId:string,was:string|null,email:string){
+    return this.serial(()=>{
+      const renamed=(label?:string)=>was!==null&&label?.toLowerCase()===was.toLowerCase()?{label:email.slice(0,120)}:{};
+      this.state.executors=this.state.executors.map(e=>e.accountId!==accountId?e:{...e,...renamed(e.label)});
+      const routing=Object.hasOwn(this.state.accountRouting,accountId)?this.state.accountRouting[accountId]:undefined;
+      if(routing)this.state.accountRouting={...this.state.accountRouting,[accountId]:{...routing,...renamed(routing.label)}};
+      this.patchSettings(accountId,{email});
+      this.writePending=true;
+      return null;
+    });
+  }
+  /** Machines that have not passed their first check. No switch turns them on. */
+  private unchecked:(accountId:string,hostId:string)=>boolean=()=>false;
+  /** Accounts whose machines give them their exit. */
+  hasOwnExit:(accountId:string)=>boolean=()=>false;
+  setConnections(source:{unchecked:(accountId:string,hostId:string)=>boolean;ownExit:(accountId:string)=>boolean}){
+    this.unchecked=(accountId,hostId)=>source.unchecked(accountId,hostId);
+    this.hasOwnExit=accountId=>source.ownExit(accountId);
   }
   async setManaged(managed:boolean){return this.serial(()=>{this.state.managed=managed;return {managed};});}
   /** Removes a disabled account without leases: its executors and every setting that names it or them.
@@ -1490,6 +1549,9 @@ export class NativeSessions {
       const group=this.state.executors.filter(e=>e.accountId===input.accountId);
       if(!group.length)throw new NativeSessionError(404,'native-account-not-found');
       if(input.executor&&!group.some(e=>e.id===input.executor!.id))throw new NativeSessionError(403,'native-executor-denied');
+      const waits=(e:Executor)=>!e.enabled&&this.unchecked(e.accountId,e.hostId);
+      if(input.executor?.enabled?waits(group.find(e=>e.id===input.executor!.id)!):input.machines?.enabled===true&&group.every(waits))
+        throw new NativeSessionError(409,'native-machine-unchecked');
       const reducesCapacity=input.maxConcurrentSessions!==undefined&&input.maxConcurrentSessions<this.accountCapacity(input.accountId);
       // Never shrink a promised reserve silently: the owner reduces it first.
       if(reducesCapacity&&input.maxConcurrentSessions!<=(this.reserve.get(input.accountId)?.reservedSlots??0))throw new NativeSessionError(409,'native-reserve-exceeds-capacity');
@@ -1503,6 +1565,7 @@ export class NativeSessions {
           ...(input.executor.autopilotAllowed!==undefined?{autopilotAllowed:input.executor.autopilotAllowed}:{}),
         }:{}),
         ...input.machines,
+        ...(input.machines?.enabled&&waits(e)?{enabled:false}:{}),
       });
       if((input.maxConcurrentSessions===undefined&&input.cap===undefined&&!input.machines)||input.role!==undefined||input.priority!==undefined||input.label!==undefined||input.projects||input.executor){
         this.state.accountRouting={...this.state.accountRouting,[input.accountId]:routing};
@@ -1699,7 +1762,7 @@ export class NativeSessions {
     const accounts=view.accounts.map(account=>{
       const row={...account,...this.budgetView(account.accountId,undefined,projectId)},{accountId}=account;
       return {...row,summary:{...projectId===undefined?this.closedChats(accountId):{},...nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
-        proxy:this.poolHost!==null&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})}};
+        proxy:this.poolHost!==null&&!this.hasOwnExit(accountId)&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})}};
     });
     markReserves(accounts.map(({summary})=>summary),now);
     return {...view,accounts,selectionRevision:this.selectionRevision()};

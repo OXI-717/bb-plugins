@@ -38,7 +38,9 @@ export function answerThreads(sdk:{stub(path:string,answer:(...args:never[])=>un
   });
 }
 
-export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown;exits?:unknown}={}){
+export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_EXECUTOR],stored:{slots?:unknown;state?:unknown;quota?:unknown;exits?:unknown;
+  /** What the plugin's process on a machine answers. */
+  machine?:(method:string,input:unknown,call:{hostId:string})=>Promise<unknown>}={}){
   const dataDir=await fs.mkdtemp(path.join(tmpdir(),'pool-native-owner-'));
   let clock=Date.now();
   const machines=[makeHostResponse({id:'host-one',name:'One'}),makeHostResponse({id:'host-two',name:'Two'})];
@@ -69,6 +71,7 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     host.bb.storage.migrate(db,QUOTA_MIGRATIONS);
     db.prepare('INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify(stored.quota));
   }
+  if(stored.machine)host.bb.hosts.experimental_client=(()=>({call:stored.machine})) as never;
   await plugin(host.bb);
   /** The host after the last reload. */
   let live:Pick<typeof host,'harness'>=host;

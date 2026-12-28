@@ -2,7 +2,7 @@ import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, expect, it, vi} from 'vitest';
-import {HostLogin, readLink, returnAddress, type HostLoginClient} from './host-login.js';
+import {HostLogin, readLink, returnAddress, talking, type TalkingClient} from './host-login.js';
 
 const PROMPT = 'Paste the address';
 const AUTHORIZE = 'https://accounts.example.com/auth';
@@ -46,24 +46,24 @@ afterEach(async () => {
   directory = '';
 });
 
-const opens: HostLoginClient['open'] = link => {
+const opens: TalkingClient['open'] = link => {
   const check = returnAddress(link, '/back', error => error === 'managed' ? 'account-not-allowed' : 'declined');
-  return check && {link: link.href, check};
+  return check && {link: link.href, takes: 'address', check};
 };
-async function setup(mode: string, times = {login: 30_000, link: 15_000, answer: 15_000}, more: Partial<HostLoginClient> = {}) {
+async function setup(mode: string, times = {login: 30_000, link: 15_000, answer: 15_000}, more: Partial<TalkingClient> = {}) {
   directory = await mkdtemp(path.join(tmpdir(), 'host-login-'));
   const file = path.join(directory, 'client');
   await writeFile(file, CLIENT);
   await chmod(file, 0o700);
-  const client: HostLoginClient = {command: [file, mode], env: {PATH: process.env.PATH, TERM: 'xterm'}, authorizeUrl: AUTHORIZE, takes: 'address', open: opens,
-    prompt: PROMPT, failures: [[/bad_code/, 'code-rejected']], ...more};
-  const release = vi.fn(), login = new HostLogin(async () => client, times);
+  const client = {command: [file, mode], env: {PATH: process.env.PATH, TERM: 'xterm'},
+    ...talking({authorizeUrl: AUTHORIZE, open: opens, prompt: PROMPT, failures: [[/bad_code/, 'code-rejected']], ...more})};
+  const release = vi.fn(), login = new HostLogin(times);
   logins.push(login);
-  return {login, release, start: () => login.start(() => ({dispose: release}))};
+  return {login, release, start: () => login.start(client, () => ({dispose: release}))};
 }
-async function started(mode: string, times?: {login: number; link: number; answer: number}, more?: Partial<HostLoginClient>) {
+async function started(mode: string, times?: {login: number; link: number; answer: number}, more?: Partial<TalkingClient>) {
   const made = await setup(mode, times, more), answer = await made.start();
-  if (answer.state !== 'started') throw Error(`Not started: ${answer.reason}`);
+  if (answer.state !== 'started') throw Error(`Not started: ${JSON.stringify(answer)}`);
   return {...made, id: answer.loginId, answer};
 }
 const back = (query: string) => `http://127.0.0.1:41234/back?${query}`;
@@ -90,8 +90,8 @@ it('gives the link of the client, types the address into its terminal and ends w
 });
 
 it('signs in a client that waits for a code, with the check of its description', async () => {
-  const {login, id, answer} = await started('good', undefined, {takes: 'code',
-    open: () => ({link: 'https://accounts.example.com/shown', check: pasted => /^[\w/-]+$/.test(pasted) ? {send: pasted} : {refused: 'not-address'}})});
+  const {login, id, answer} = await started('good', undefined, {
+    open: () => ({link: 'https://accounts.example.com/shown', takes: 'code', check: pasted => /^[\w/-]+$/.test(pasted) ? {send: pasted} : {refused: 'not-address'}})});
   expect(answer).toMatchObject({takes: 'code', authorizeUrl: 'https://accounts.example.com/shown'});
   expect(await login.submit(id, 'two words')).toEqual({state: 'refused', reason: 'not-address'});
   expect(await login.submit(id, CODE)).toEqual({state: 'complete'});
@@ -102,6 +102,7 @@ it('learns that a browser on the same machine finished the sign-in', async () =>
   const {login, start} = await setup('browser-here'), answer = await start();
   // The stand-in may be done before its link is handed over.
   if (answer.state === 'started') await vi.waitFor(() => expect(login.progress(answer.loginId)).toEqual({state: 'complete'}), {timeout: 5_000});
+  else expect(answer).toEqual({state: 'complete'});
   await gone();
 });
 
@@ -186,9 +187,30 @@ it('a new sign-in ends the earlier one', async () => {
   await gone(earlier);
 });
 
+it('ends an ordinary program that does not mind its closed input', async () => {
+  directory = await mkdtemp(path.join(tmpdir(), 'host-login-'));
+  const file = path.join(directory, 'client');
+  await writeFile(file, `#!/usr/bin/env python3
+import os, subprocess
+child = subprocess.Popen(['sleep', '60'])
+with open(os.path.dirname(os.path.abspath(__file__)) + '/pids', 'w') as file: file.write(f'{os.getpid()} {child.pid}')
+print('ready', flush=True)
+child.wait()
+`);
+  await chmod(file, 0o700);
+  const login = new HostLogin(), release = vi.fn(), opened = {link: AUTHORIZE, takes: 'code' as const, check: (pasted: string) => ({send: pasted})};
+  logins.push(login);
+  const answer = await login.start({command: [file], env: {PATH: process.env.PATH}, over: 'pipes', read: printed => printed.includes('ready') ? opened : null, failure: () => null},
+    () => ({dispose: release}));
+  if (answer.state !== 'started') throw Error('Not started');
+  login.cancel(answer.loginId);
+  expect(login.progress(answer.loginId)).toEqual({state: 'failed', reason: 'cancelled'});
+  await gone();
+}, 20_000);
+
 it('says that there is no client', async () => {
   const retain = vi.fn();
-  expect(await new HostLogin(async () => null).start(retain)).toEqual({state: 'failed', reason: 'client-missing'});
+  expect(await new HostLogin().start(null, retain)).toEqual({state: 'failed', reason: 'client-missing'});
   expect(retain).not.toHaveBeenCalled();
 });
 

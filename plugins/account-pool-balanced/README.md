@@ -64,6 +64,8 @@ with its account, because the official client keeps the history there. The owner
 move it from the thread header.
 
 Sign-in stays with Google's official client on the machine that runs the account.
+**Add account** leads through it with buttons: machines, exit, sign-in on each, check. See
+[connecting an Antigravity account](docs/antigravity.md).
 What only these accounts have is under **Особенности Antigravity** in the card:
 priority threads, callers, the sign-in machine, stuck places and the access check. Removal is a
 [CLI command](docs/native-agy.md#removing-an-account). See

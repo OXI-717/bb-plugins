@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { createAgyAdapter } from "./agy-adapter.js";
 import { createClaudeAdapter } from "./claude-adapter.js";
 import { createCodexAdapter } from "./codex-adapter.js";
 import { createCursorAdapter } from "./cursor-adapter.js";
@@ -84,8 +83,7 @@ describe("model rules", () => {
     const compatible = (provider: PoolProvider, mountPrefix: string) => createOpenAiCompatibleAdapter({
       provider, upstreamName: provider, mountPrefix, upstreamBaseUrl: () => "https://upstream.invalid", usagesUrl: "https://upstream.invalid/usages", parseUsages: () => null,
     });
-    const adapters: Record<PoolProvider, ProviderAdapter> = {
-      agy: createAgyAdapter(),
+    const adapters: Record<Exclude<PoolProvider, "agy">, ProviderAdapter> = {
       claude: createClaudeAdapter({ refreshUrl: "https://upstream.invalid/token", usageUrl: "https://upstream.invalid/usage", profileUrl: "https://upstream.invalid/profile" }),
       codex: createCodexAdapter({ refreshUrl: "https://upstream.invalid/token", usageUrl: "https://upstream.invalid/usage" }),
       kimi: createKimiAdapter({ usagesUrl: "https://upstream.invalid/usages" }),
@@ -98,7 +96,7 @@ describe("model rules", () => {
     };
     const body = new TextEncoder().encode(JSON.stringify({ model: "probe-model" }));
     const seesModel = (adapter: ProviderAdapter) => { try { return typeof adapter.parseRequest(body, new Headers()).model === "string"; } catch { return false; } };
-    for (const provider of providerSchema.options) expect(modelRulesApply(provider), provider).toBe(seesModel(adapters[provider]));
+    for (const provider of providerSchema.options) expect(modelRulesApply(provider), provider).toBe(provider !== "agy" && seesModel(adapters[provider]));
     expect([...MODEL_RULE_PROVIDERS].sort()).toEqual(providerSchema.options.filter(modelRulesApply).sort());
   });
 });

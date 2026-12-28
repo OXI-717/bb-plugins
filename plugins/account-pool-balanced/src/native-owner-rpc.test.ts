@@ -14,7 +14,9 @@ const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.exec
   'native.priorityReserve','native.priorityThreads','native.updatePriorityReserve','native.accountChats','native.waitingChats','native.addAccount','native.egress','native.setEgress','native.moveThread','remoteCodex.set',
   'egress.scopeAccept','egress.scopeRevoke','egress.registerProxy',
   'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear','journal.list',
-  'googleUltra.status','googleUltra.loginStart','googleUltra.loginProgress','googleUltra.loginSubmit','googleUltra.loginCancel','googleUltra.setProject','googleUltra.logout'];
+  'googleUltra.status','googleUltra.loginStart','googleUltra.loginProgress','googleUltra.loginSubmit','googleUltra.loginCancel','googleUltra.setProject','googleUltra.logout',
+  'agyAccounts.status','agyAccounts.connect','agyAccounts.check','agyAccounts.repair',
+  'agyAccounts.loginStart','agyAccounts.loginProgress','agyAccounts.loginSubmit','agyAccounts.loginCancel'];
 
 describe('who may call the owner actions',()=>{
   function boundary(){
