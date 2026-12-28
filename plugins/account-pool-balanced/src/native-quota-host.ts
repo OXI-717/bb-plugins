@@ -37,8 +37,9 @@ export async function collectNativeQuota(target: NativeQuotaRequest, signal: Abo
   try {
     ({stdout} = await run(path.join(homedir(), '.local/bin/agy-managed'), ['quota', target.executorId], {
       signal, timeout: 75_000, maxBuffer: 128 * 1024, encoding: 'utf8',
-      // An older launcher does not know the permit and ignores it.
-      env: {PATH:'/usr/bin:/bin', LANG:'C.UTF-8', HOME:homedir(), OXI_AGY_NATIVE_QUOTA_READING:target.reading},
+      // The launcher chooses the profile and the exit by the account. An older one ignores the account and the permit.
+      env: {PATH:'/usr/bin:/bin', LANG:'C.UTF-8', HOME:homedir(), OXI_AGY_NATIVE_ACCOUNT:target.accountId,
+        OXI_AGY_NATIVE_QUOTA_READING:target.reading},
     }));
   } catch (error) {
     signal.throwIfAborted();

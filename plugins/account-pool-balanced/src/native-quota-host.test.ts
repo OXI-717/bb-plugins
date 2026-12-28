@@ -33,6 +33,11 @@ it('reads the quota through the launcher',async()=>{
   expect(await collectNativeQuota(target,never)).toEqual(report);
 });
 
+it('names the account to the launcher, which chooses the profile and the exit by it',async()=>{
+  launcher(`[ "$OXI_AGY_NATIVE_ACCOUNT" = "google-one" ] || exit 70; printf '%s' '${JSON.stringify(report)}'`);
+  expect(await collectNativeQuota(target,never)).toEqual(report);
+});
+
 it('does not run anything on another system',async()=>{
   machine.platform='darwin';
   launcher(`printf '%s' '${JSON.stringify(report)}'`);
