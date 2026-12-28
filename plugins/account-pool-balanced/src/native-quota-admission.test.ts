@@ -626,9 +626,18 @@ describe('the process that a moved chat leaves behind',()=>{
     const stopped=vi.fn(async()=>{throw Error('offline');});
     target.sessions.processStopped=stopped;
     expect(await other(target)).toMatchObject({blocked:'launcher'});
-    target.sessions.processStopped=async()=>true;
+    // As on a Mac: BB unloads the idle chat, its host reports the end, and then the owner's move is made.
+    let ended=false;
+    target.sessions.processStopped=async()=>ended;
+    const unload=vi.fn(async(_threadId:string)=>{setTimeout(()=>{ended=true;},100);return true;});
+    target.sessions.unload=unload;
+    // Not for an order that is refused anyway.
+    await expect(target.move('thread-1','two','two')).rejects.toThrow('native-chat-account-changed');
+    await expect(target.move('thread-1','unknown','one')).rejects.toThrow('native-executor-denied');
+    expect(unload).not.toHaveBeenCalled();
     expect(stopped).toHaveBeenCalledWith('host-one',expect.objectContaining({groupId:4321}));
     await target.move('thread-1','two','one');
+    expect(unload.mock.calls).toEqual([['thread-1']]);
     expect(await target.launch('thread-1')).toMatchObject({executorId:'executor-two',state:'active'});
   });
 

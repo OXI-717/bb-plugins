@@ -363,15 +363,32 @@ describe('the chats of one account',()=>{
     expect(await f.send('one','later')).toBe('queued');
     expect(await poll()).toMatchObject({state:'active',stopIfIdle:true});
   });
-  it('say why a chat cannot be moved now',async()=>{
+  it('say why a chat cannot be moved now, and move it once its answer has ended',async()=>{
     const f=await bb();
-    f.chat('one');
+    f.chat('one').status='active';
     // A launcher that never said that it can stop when asked.
-    const {poll}=await f.pool.admit({hostId:'host-one',projectId:'project-one',threadId:'one'});
+    const {poll,end}=await f.pool.admit({hostId:'host-one',projectId:'project-one',threadId:'one'});
     await poll();
     await f.disable();
     expect(await f.list()).toMatchObject([{id:'one',closed:true,choices:[{accountId:OTHER.accountId,blocked:'launcher'}]}]);
     await expect(f.move('one')).rejects.toThrow('native-chat-launcher-outdated');
+    // The answer goes on, and the refused order leaves nothing behind that would end the process later.
+    expect(f.stops).toEqual([]);
+    expect(await (await poll()).json()).toMatchObject({state:'active'});
+    f.chat('one').status='idle';
+    await f.pool.host.harness.behavior.emitThreadEvent('thread.idle',{thread:f.thread('one'),lastAssistantText:null} as never);
+    expect(f.stops).toEqual([]);
+    // No answer runs: the window and the card offer the move, for one chat and for all.
+    expect((await f.list())[0]!.choices).toEqual([expect.not.objectContaining({blocked:expect.anything()})]);
+    expect((await f.choices('one') as {accounts:object[]}).accounts).toEqual([expect.not.objectContaining({blocked:expect.anything()})]);
+    // BB has stopped the chat, but the process is still there.
+    await expect(f.move('one')).rejects.toThrow('native-chat-launcher-outdated');
+    expect(f.stops).toEqual(['one']);
+    expect((await f.list())[0]).toMatchObject({accountId:EXECUTOR.accountId});
+    f.whenStopped(end);
+    await f.move('one');
+    expect(await f.send('one','next')).toBe('sent');
+    expect(f.chat('one').delivered).toEqual([`next @ ${OTHER.id}`]);
   });
 });
 

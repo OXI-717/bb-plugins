@@ -1024,7 +1024,7 @@ export function createAccountPoolPlugin(
       const hostId='environment' in thread?thread.environment?.hostId:undefined;
       if(thread.providerId!=='acp-agy'||!hostId||!nativeSessions.managed()||await routing.isBypassed(threadId)||
         !await operations.isRoutingEnabled('agy'))return null;
-      return {hostId,projectId:thread.projectId,threadId};
+      return {hostId,projectId:thread.projectId,threadId,idle:thread.status==='idle'||thread.status==='error'};
     };
     const selection={
       async move({threadId,accountId,expectedAccountId,repeatFailedTurn}:NativeMoveThreadInput){

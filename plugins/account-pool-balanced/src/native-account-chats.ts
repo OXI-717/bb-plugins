@@ -11,7 +11,8 @@ type Threads=Awaited<ReturnType<Sdk['threads']['list']>>;
 type Bypassed=(threadId:string)=>boolean|Promise<boolean>;
 const ownChats=(threads:Threads)=>threads.filter(thread=>thread.providerId===HOME_PROVIDER&&thread.environmentHostId!==null&&
   thread.archivedAt===null&&thread.deletedAt===null);
-const scopeOf=(thread:Threads[number]):NativeThreadScope=>({threadId:thread.id,projectId:thread.projectId,hostId:thread.environmentHostId!});
+const scopeOf=(thread:Threads[number]):NativeThreadScope=>({threadId:thread.id,projectId:thread.projectId,hostId:thread.environmentHostId!,
+  idle:thread.status==='idle'||thread.status==='error'});
 
 /** The same chats that the cards list as waiting, only counted: one look at BB for all accounts. */
 export async function countWaitingChats(sdk:Pick<Sdk,'threads'>,closed:(scopes:NativeThreadScope[])=>Promise<Array<{threadId:string;accountId:string}>>,
