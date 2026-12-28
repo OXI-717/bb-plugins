@@ -3294,8 +3294,8 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
       data-compact={compact ? "true" : undefined}
       className={
         compact
-          ? "inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
-          : "flex max-w-60 shrink min-w-0 text-xs text-muted-foreground"
+          ? cn("inline-flex size-7 shrink-0 items-center justify-center rounded hover:bg-muted", native?.closed ? "text-warning-text" : "text-muted-foreground")
+          : cn("flex shrink min-w-0 text-xs", native?.closed ? "max-w-80 text-warning-text" : "max-w-60 text-muted-foreground")
       }
       title={stale ? `${details} ${stale}.` : details}
       aria-label={th.aria(label)}
@@ -3324,15 +3324,22 @@ function UnlockedThreadAccountIndicator({ threadId, isCompactViewport }: { threa
     </button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogFrame title={th.title} footer={<Button onClick={() => setOpen(false)}>{t.common.close}</Button>}>
-        <p className="break-words">{label}</p><p className="text-sm text-muted-foreground">{details}</p>
-        <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
-        {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
-        {native && nativeChoices && <NativeThreadMove key={nativeChoices.currentAccountId} threadId={threadId} choices={nativeChoices} phase={status?.native?.phase ?? "ended"}
+        <p className={cn("break-words", native?.closed && "text-warning-text")}>{label}</p>
+        {native && nativeChoices && <NativeThreadMove threadId={threadId} choices={nativeChoices} phase={status?.native?.phase ?? "ended"}
           move={input=>rpc.call('native.moveThread',input)}
           moved={result=>{
             picker.set({available:false,currentAccountId:null,mode:'auto',pinned:false,accounts:[],native:result});
+            // Until the server is read again, the header must not go on about the account the chat has left.
+            const target=result.accounts.find(item=>item.accountId===result.currentAccountId);
+            if(status?.native&&target&&!target.keepsHistory){
+              const {closed:_closed,refused:_refused,...left}=status.native;
+              statusRead.set({...status,native:{...left,historyLost:{reason:'moved',at:Date.now(),pending:true,to:target.label??t.common.googleAccount}}});
+            }
             void statusRead.refresh();
           }} />}
+        <p className="text-sm text-muted-foreground">{details}</p>
+        <StaleNote since={statusRead.staleSince ?? picker.staleSince} />
+        {quotaAccount && config && <AccountQuotas account={quotaAccount} threshold={config} />}
         {!error && status?.state!=='bypassed' && (choices||selectionError) && <section aria-label={th.choiceAria} className="min-w-0 space-y-2">
           <p className="text-sm">{th.account}{choices ? (choices.mode==='manual'?th.manual:th.automatic) : ''}</p>
           {selectionError && <p role="alert" className="text-sm text-destructive">{selectionError}</p>}

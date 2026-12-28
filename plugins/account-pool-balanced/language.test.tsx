@@ -270,6 +270,9 @@ describe('every migrated component in RU and EN', () => {
         {accountId: 'nat-2', role: 'reserve', admission: {state: 'exhausted', opensAt: NOW + 3_600_000}, blocked: 'launcher'},
       ],
     }} move={async () => ({currentAccountId: 'nat-1', accounts: []})} moved={() => {}} />, 'Аккаунт треда', 'Thread account'],
+    ['NativeThreadMove of a closed account', () => <NativeThreadMove threadId="thr_1" phase="ended" choices={{currentAccountId: 'nat-1', closed: 'off', refusedTurn: true,
+      accounts: [{accountId: 'nat-2', label: 'Native Two', role: 'reserve', admission: {state: 'open', opensAt: null}}]}}
+      move={async () => ({currentAccountId: 'nat-2', accounts: []})} moved={() => {}} />, 'Перенести на Native Two', 'Move to Native Two'],
     ['NativeStuckPlaces', () => <NativeStuckPlaces leases={[{leaseId: 'lease-1', executorId: 'exec-1', kind: 'task', ageMs: 120_000, reason: 'stop-unconfirmed'}]} checking={null} check={() => {}} release={() => {}} />, 'Зависшие места', 'Stuck slots'],
   ];
 

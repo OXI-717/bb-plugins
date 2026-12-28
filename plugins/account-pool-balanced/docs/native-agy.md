@@ -618,6 +618,10 @@ visible in BB. Until the chat has started on the new account the owner can move 
 If the account of a chat has been removed, its next message goes to
 another account. In both cases `historyLost` in the thread header gives the reason and the time.
 
+The window behind the account name in the header of the chat offers this move. While the account serves the chat, it takes two
+steps: choose an account, then confirm. Until the second step the window says **Not moved yet**. If the account is
+[closed](#chats-of-a-closed-account), the window begins with that and one button moves the chat.
+
 BB asks Pooler for the account before every message. But when a launch fails, its ACP bridge keeps that launch and repeats
 it, old account included, until the chat is stopped (read in BB 0.52.0). So Pooler stops the chat once in BB after a move
 in either direction, and after a launch that was refused because the account of the chat is a different one by now.
@@ -677,6 +681,9 @@ records that in its retry journal, so the turn is not repeated later either, nor
 turn that is, or the record cannot be made, the chat is not moved. If the move itself is refused, the turn may be repeated as before. The
 page shows this as one checkbox, **Repeat the failed turn**, in every confirmation of a move, and only if one of the chats has such a
 turn. It is on by default. For several chats the answer holds for all of them.
+
+The header of such a chat says that the account is off, or closed to the chat, and that the chat waits, whatever its quota is
+(`closed`: `off` or `denied` in `thread.account` and in the `native` part of `thread.accountChoices`).
 
 The row of the account shows how many chats wait (`native.waitingChats`, one call for all accounts; the page repeats it every minute).
 The open card lists them, without archived ones, and can move one or all of them. The same list:

@@ -98,6 +98,8 @@ export type NativeAccounts = z.infer<typeof nativeAccountsSchema>;
 
 /** Header view of one thread in managed mode. No account, lease or executor
  * identifier and nothing about another thread; the slot count is a bare number. */
+/** Why the account of a chat does not serve it: `off` is switched off, `denied` is closed to its project or machine. */
+const nativeClosedSchema = z.enum(['off', 'denied']);
 export const nativeThreadAccountSchema = z.object({
   phase: z.enum(['active', 'queued', 'uncertain', 'ended']),
   waitReason: nativeWaitReasonSchema.optional(),
@@ -112,6 +114,8 @@ export const nativeThreadAccountSchema = z.object({
     opensAt: nativeAccountAdmissionSchema.shape.opensAt,
     at: z.number().int().nonnegative(),
   }).strict().optional(),
+  /** The next message waits: this account has the chat and does not serve it. A running answer is finished. */
+  closed: nativeClosedSchema.optional(),
   /** The chat has begun, and its history is on this account: it does not move to another one. */
   pinned: z.boolean().optional(),
   /** The agent does not remember the chat before `at`: the owner moved it to another account,
@@ -145,6 +149,8 @@ const nativeAccountIdSchema = nativeAccountUpdateSchema.shape.accountId;
 export const nativeThreadChoicesSchema = z.object({
   /** Where the next message goes. Null while the chat has no account: it has not begun, or the account was removed. */
   currentAccountId: nativeAccountIdSchema.nullable(),
+  /** The current account does not serve this chat, so it is not among `accounts`. */
+  closed: nativeClosedSchema.optional(),
   accounts: z.array(z.object({
     accountId: nativeAccountIdSchema,
     label: z.string().optional(),

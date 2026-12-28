@@ -3,6 +3,7 @@ import {Button} from './ui/components/ui/button';
 import type { NativeMoveBlock, NativeMoveThreadInput, NativeThreadAccount, NativeThreadChoices } from "./src/native-accounts.js";
 import { admissionText } from "./native-account-view";
 import type { Copy } from "./copy";
+import { cn } from "./ui/lib/utils";
 import { useCopy } from "./use-copy";
 
 type MoveError = "accountChanged" | "withoutAccount" | NativeMoveBlock | "executorDenied" | "generic";
@@ -31,8 +32,9 @@ export function RepeatField({ count, of, checked, disabled, onChange }: { count:
   </div>;
 }
 
-/** Only the owner moves a begun chat: the history stays with the old account, so it takes two steps. */
-export function NativeThreadMove({ threadId, phase, choices: { currentAccountId, accounts, refusedTurn }, move, moved }: {
+/** Only the owner moves a begun chat: the history stays with the old account. While that account serves the chat, a move takes
+ * two steps. When it does not, the chat stands still, so the move is the one thing this window offers. */
+export function NativeThreadMove({ threadId, phase, choices: { currentAccountId, closed, accounts, refusedTurn }, move, moved }: {
   threadId: string;
   phase: NativeThreadAccount["phase"];
   choices: NativeThreadChoices;
@@ -45,46 +47,63 @@ export function NativeThreadMove({ threadId, phase, choices: { currentAccountId,
   const [repeat, setRepeat] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ cause: unknown } | null>(null);
+  /** What the last move of this window came to. */
+  const [done, setDone] = useState<string | null>(null);
   const confirmation = useRef<HTMLDivElement>(null);
   // On a phone the confirmation opens below the visible part of the window.
   useEffect(() => { if (targetId !== null) confirmation.current?.scrollIntoView?.({ block: "nearest" }); }, [targetId]);
+  const doneNote = done && <p role="status" className="rounded-md border p-3 font-medium">{done}</p>;
   const others = accounts.filter(account => account.accountId !== currentAccountId);
-  if (currentAccountId === null || others.length === 0) return null;
-  const target = others.find(account => account.accountId === targetId && !account.blocked);
+  if (currentAccountId === null || others.length === 0 && !closed) return doneNote ? <div className="text-sm">{doneNote}</div> : null;
+  const free = others.filter(account => !account.blocked);
+  const target = free.find(account => account.accountId === targetId)
+    ?? (closed ? free.find(account => account.admission.state === "open") ?? free[0] : undefined);
   const reasons = [...new Set(others.flatMap(account => account.blocked ?? []))];
+  const nameOf = (account: NativeThreadChoices["accounts"][number]) => account.label ?? t.common.googleAccount;
   const confirm = async (accountId: string) => {
-    setPending(true); setError(null);
+    setPending(true); setError(null); setDone(null);
     try {
       const result = await move({ threadId, accountId, expectedAccountId: currentAccountId, historyLoss: "accepted",
         ...(refusedTurn && !repeat ? { repeatFailedTurn: false } : {}) });
       setTargetId(null);
+      setDone([phase === "active" ? tm.doneActive : tm.done, ...(refusedTurn && repeat ? [tm.doneRepeat] : [])].join(" "));
       moved(result);
     } catch (cause) { setError({ cause }); }
     finally { setPending(false); }
   };
-  const whenText = phase === "active" ? tm.when.active : phase === "queued" ? tm.when.queued : tm.when.default;
-  const errorText = error && moveErrorText(error.cause, tm);
+  const whenText = phase === "active" ? tm.when.active : phase === "queued" ? tm.when.queued : closed ? t.nativeWaitingChats.after : tm.when.default;
+  const list = closed ? others : accounts;
   return <section aria-label={tm.sectionAria} className="min-w-0 space-y-2 text-sm">
-    <p>{tm.heading}</p>
-    <div className="max-h-[35dvh] space-y-1 overflow-y-auto" role="group" aria-label={tm.groupAria}>
-      {accounts.map(account => <button type="button" key={account.accountId} disabled={pending || account.blocked !== undefined} aria-pressed={account.accountId === (target?.accountId ?? currentAccountId)}
-        className="min-h-11 w-full break-words rounded-md border p-3 text-left text-sm disabled:opacity-50 aria-pressed:bg-accent aria-pressed:font-medium"
-        onClick={() => { setTargetId(account.accountId); setRepeat(true); setError(null); }}>
-        {account.label ?? t.common.googleAccount} · {admissionText(account.admission, undefined, t)}
-      </button>)}
-    </div>
+    {doneNote}
+    {closed && <p className="font-medium text-warning-text">{tm.closed[closed]}</p>}
+    {closed && others.length === 0 && <p>{tm.nowhere}</p>}
+    {(!closed || others.length > 1) && <>
+      <p>{closed ? tm.target : tm.heading}</p>
+      <div className={cn("space-y-1 overflow-y-auto", closed ? "max-h-[25dvh]" : "max-h-[35dvh]")} role="group" aria-label={tm.groupAria}>
+        {list.map(account => <button type="button" key={account.accountId} disabled={pending || account.blocked !== undefined} aria-pressed={account.accountId === (target?.accountId ?? currentAccountId)}
+          className="min-h-11 w-full break-words rounded-md border p-3 text-left text-sm disabled:opacity-50 aria-pressed:bg-accent aria-pressed:font-medium"
+          onClick={() => { setTargetId(account.accountId); setRepeat(true); setError(null); setDone(null); }}>
+          {nameOf(account)} · {admissionText(account.admission, undefined, t)}{account.accountId === currentAccountId && ` · ${tm.current}`}
+        </button>)}
+      </div>
+    </>}
     {reasons.map(reason => <p key={reason} className="text-muted-foreground">{tm.blocked[reason]}</p>)}
-    {target && <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="space-y-2 rounded-md border border-warning/40 p-3">
+    {target && <div ref={confirmation} role="group" aria-label={tm.confirmAria} className="space-y-2 rounded-md border border-warning/40 p-3 pb-0">
       {target.keepsHistory ? <p>{tm.keepsHistory}</p> : <>
         <p>{tm.losesHistory}</p>
         <p className="text-muted-foreground">{whenText}</p>
       </>}
       <RepeatField count={refusedTurn ? 1 : 0} of={1} checked={repeat} disabled={pending} onChange={setRepeat} />
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={pending} onClick={() => void confirm(target.accountId)}>{pending ? tm.moving : tm.moveButton}</Button>
-        <Button size="sm" variant="outline" disabled={pending} onClick={() => setTargetId(null)}>{t.common.cancel}</Button>
+      {/* However long the text above is, the button and what came of it stay in sight. */}
+      <div className="sticky bottom-0 space-y-2 bg-background pb-3 pt-1">
+        {error && <p role="alert" className="text-destructive-text">{moveErrorText(error.cause, tm)}</p>}
+        {!closed && <p className="font-medium text-warning-text">{tm.notYet}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" className="h-auto min-h-9 max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" disabled={pending} onClick={() => void confirm(target.accountId)}>
+            {pending ? tm.moving : closed ? tm.moveTo(nameOf(target)) : tm.moveButton}</Button>
+          {!closed && <Button size="sm" variant="outline" className="h-auto min-h-9" disabled={pending} onClick={() => { setTargetId(null); setError(null); }}>{t.common.cancel}</Button>}
+        </div>
       </div>
     </div>}
-    {errorText && <p role="alert" className="text-destructive-text">{errorText}</p>}
   </section>;
 }

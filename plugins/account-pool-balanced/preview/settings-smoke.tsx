@@ -23,7 +23,10 @@ if (scenario.startsWith("__canary_")) {
     "thread.account": () => {
       const {native, ...rest} = data["thread.account"];
       if (!native || choices.available !== false || choices.native?.currentAccountId !== "second") return data["thread.account"];
-      return {...rest, native: {...native, pinned: false, historyLost: {reason: "moved" as const, at: Date.now(), pending: true, to: "second@example.com"}}};
+      const lost = {reason: "moved" as const, at: Date.now(), pending: true};
+      const {closed, ...open} = native;
+      if (closed) return {...rest, native: {...open, historyLost: lost, account: {...native.account!, label: "second@example.com"}}};
+      return {...rest, native: {...native, pinned: false, historyLost: {...lost, to: "second@example.com"}}};
     },
     "thread.accountChoices": () => choices,
     "native.moveThread": () => {

@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.181
 
+**The chat window of an Antigravity account says when the account is off, and moves the chat with one button.** The header called such an account ready by its quota, although nothing could start there. Choosing another account in the list only opened a second step below, which was easy to miss.
+
+- The header and the window say **account is off, the chat waits**, in the colour of a warning. The same holds for an account that is closed to the project or machine of the chat.
+- The window of such a chat begins with the reason and one button, **Move to** the account that can take the chat. With several accounts there is a choice above it. The warning that the agent forgets the conversation and **Repeat the failed turn** are visible before the click. If no account can take the chat, the window says so.
+- For a chat on a working account the move still takes two steps. After the choice the window says **Not moved yet** next to the button, and the button stays in sight.
+- After the move the window confirms it and the header changes at once. An error is shown at the button.
 - **The closed row of a Google account says how many chats wait for it.** Before, only the open card did. The page asks once for all accounts.
 
 ## 0.4.180

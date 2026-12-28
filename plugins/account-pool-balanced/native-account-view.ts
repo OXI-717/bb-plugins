@@ -152,18 +152,18 @@ function lostText({ reason, at, pending, to }: NonNullable<NativeThreadAccount["
 }
 
 /** The account of one thread: its name, whether it is available and why the thread waits. */
-export function nativeThreadView({ phase, waitReason, since, account, refused, pinned, historyLost }: NativeThreadAccount, t?: Copy) {
+export function nativeThreadView({ phase, waitReason, since, account, refused, closed, pinned, historyLost }: NativeThreadAccount, t?: Copy) {
   const resolved = activeCopy(t);
   const th = resolved.nativeView.thread;
   const name = account ? account.label ?? resolved.common.googleAccount
     // A thread refused before its first session never had an account.
     : refused && refused.reason !== "account-unavailable" ? "Antigravity" : th.deletedAccount;
   const at = clock(since, Date.now(), resolved.locale);
-  const rule = historyLost ? "" : pinned && !refused ? th.pinnedRule
+  const rule = historyLost || closed ? "" : pinned && !refused ? th.pinnedRule
     : phase === "ended" ? th.endedRule : "";
   const open = account ? th.openSessions(account.used, account.capacity) : "";
   const view = (state: string, details: string) => ({
-    name, state, account,
+    name, state, account, closed,
     details: `${details}${rule}${open}${historyLost ? ` ${lostText(historyLost, phase === "active", resolved)}` : ""}`,
     summary: account && buildNativeSummary({
       accountId: "thread", executors: [], projects: { onlySelected: false, rules: [] }, projectsRevision: "", mixedProjects: false,
@@ -172,6 +172,9 @@ export function nativeThreadView({ phase, waitReason, since, account, refused, p
     }, resolved),
   });
   const available = account?.admission ? admissionText(account.admission, undefined, resolved) : account ? th.available : th.unavailableNow;
+  // First of all: whatever the quota says, nothing starts here.
+  if (closed) return view(phase === "active" ? th.closedState[closed] : th.closedWaits(th.closedState[closed]), th.closedDetails[closed]);
+  if (historyLost?.pending && historyLost.to) return view(th.movingState, phase === "active" ? th.activeDetails(name, at) : "");
   if (refused) {
     const from = refused.opensAt === null ? "" : th.newSessionFrom(clock(refused.opensAt, Date.now(), resolved.locale));
     const last = th.lastRunFailed(clock(refused.at, Date.now(), resolved.locale));

@@ -745,8 +745,23 @@ describe("a Google account in the thread header", () => {
     const ui = show({ account: null, refused: { reason: "exhausted", opensAt: null, at: PREVIEW_NOW } });
     expect(await ui.findByRole("button", { name: "Подписка треда: Antigravity · лимит исчерпан" })).toBeTruthy();
   });
+  it.each([
+    ["off", "ended", "аккаунт выключен, чат ждёт", /Новые сообщения ждут в очереди, пока его не включат или чат не перенесут\./],
+    ["denied", "ended", "аккаунт закрыт для чата, чат ждёт", /закрыт для его проекта или машины/],
+    // A running answer is finished, so the chat does not wait yet.
+    ["off", "active", "аккаунт выключен", /Аккаунт этого чата выключен\./],
+  ] as const)("never calls a closed account ready: %s, %s", async (closed, phase, state, details) => {
+    const ui = show({ closed, phase, pinned: true, refused: { reason: "account-unavailable", opensAt: null, at: PREVIEW_NOW } });
+    const button = await ui.findByRole("button", { name: `Подписка треда: native@example.com · ${state}` });
+    expect(button.className).toContain("text-warning-text");
+    fireEvent.click(button);
+    expect(await ui.findByText(details)).toBeTruthy();
+    expect(within(ui.getByRole("dialog")).getByText(`native@example.com · ${state}`).className).toContain("text-warning-text");
+    expect(ui.queryByText(/готов|Тред закреплён/)).toBeNull();
+  });
   it("says that a started chat stays on its account", async () => {
     const ui = show({ pinned: true });
+    expect((await ui.findByRole("button", { name: "Подписка треда: native@example.com · готов" })).className).not.toContain("text-warning-text");
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     expect(await ui.findByText(/Тред закреплён за аккаунтом: здесь его история\./)).toBeTruthy();
   });
@@ -774,7 +789,11 @@ describe("moving a begun chat to another account", () => {
     const section = within(await ui.findByRole("region", { name: "Выбор аккаунта" }));
     expect(within(section.getByRole("group", { name: "Аккаунты треда" })).getAllByRole("button").map(button => button.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
     const second = section.getByRole("button", { name: "second@example.com · потолок" });
+    expect(section.getByRole("button", { name: "first@example.com · готов · чат сейчас здесь" })).toBeTruthy();
+    expect(section.queryByText("Ещё не перенесено.")).toBeNull();
     fireEvent.click(second);
+    const confirm = within(section.getByRole("group", { name: "Подтверждение переноса" }));
+    expect(confirm.getByText("Ещё не перенесено.").parentElement!.contains(confirm.getByRole("button", { name: "Перенести чат" }))).toBe(true);
     expect(section.getByText(/Агент забудет переписку.*Сообщения в BB останутся: на новом аккаунте агент сначала прочитает ленту и файлы чата\./)).toBeTruthy();
     expect(section.getByText(/со следующего сообщения\. До него чат можно вернуть без потерь\./)).toBeTruthy();
     fireEvent.click(section.getByRole("button", { name: "Отмена" }));
@@ -784,6 +803,7 @@ describe("moving a begun chat to another account", () => {
     fireEvent.click(section.getByRole("button", { name: "Перенести чат" }));
     // The other account is offered now, so the chat can go back.
     expect(await ui.findByRole("button", { name: "first@example.com · готов" })).toBeTruthy();
+    expect(section.getByRole("status").textContent).toBe("Чат перенесён. Следующее сообщение пойдёт на новый аккаунт.");
     expect(moves(ui)).toEqual([{ threadId: "thread-one", accountId: "second", expectedAccountId: "first", historyLoss: "accepted" }]);
   });
 
@@ -848,8 +868,10 @@ describe("moving a begun chat to another account", () => {
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     fireEvent.click(await ui.findByRole("button", { name: /^second@example\.com/ }));
     fireEvent.click(ui.getByRole("button", { name: "Перенести чат" }));
-    expect((await ui.findByRole("alert")).textContent).toMatch(text);
-    expect(ui.getByRole("group", { name: "Подтверждение переноса" })).toBeTruthy();
+    const alert = await ui.findByRole("alert");
+    expect(alert.textContent).toMatch(text);
+    expect(alert.parentElement!.contains(ui.getByRole("button", { name: "Перенести чат" }))).toBe(true);
+    expect(ui.queryByRole("status")).toBeNull();
   });
 
   it.each([
@@ -860,6 +882,87 @@ describe("moving a begun chat to another account", () => {
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     await waitFor(() => expect(ui.rpcCalls.some(call => call.method === "thread.accountChoices")).toBe(true));
     expect(ui.queryByRole("region", { name: "Выбор аккаунта" })).toBeNull();
+  });
+});
+
+describe("a chat whose account is closed", () => {
+  type Choice = NativeThreadChoices["accounts"][number];
+  const open_ = { state: "open", opensAt: null } as const;
+  const second: Choice = { accountId: "second", label: "second@example.com", role: "reserve", admission: open_ };
+  const third: Choice = { accountId: "third", label: "third@example.com", role: "primary", admission: { state: "exhausted", opensAt: null } };
+  const consent = /Агент забудет переписку/;
+  const show = async (accounts: Choice[], { closed = "off", move, reading }: { closed?: "off" | "denied"; move?: Answer; reading?: () => Promise<never> } = {}) => {
+    let current = "first";
+    const native = (): NativeThreadChoices => current === "first" ? { currentAccountId: "first", closed, accounts, refusedTurn: true } : { currentAccountId: current, accounts };
+    const ui = renderSlot(app.threadHeaderActions[0]!, { threadId: "thread-one", projectId: "project", isCompactViewport: false }, { rpc: {
+      "thread.account": () => current !== "first" && reading ? reading() : ({ state: "unobserved", account: null, lastUsedAt: null, native: { phase: "ended", since: PREVIEW_NOW, pinned: true,
+        ...(current === "first" ? { closed } : {}), account: { label: `${current}@example.com`, role: "primary", used: 0, capacity: 8 } } }),
+      "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [], native: native() }),
+      "native.moveThread": move ?? (input => { current = (input as { accountId: string }).accountId; return native(); }),
+      "config.get": () => fixture("providers")["config.get"],
+    } });
+    fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
+    const section = within(await ui.findByRole("region", { name: "Выбор аккаунта" }));
+    return { ui, section, moves: () => ui.rpcCalls.filter(call => call.method === "native.moveThread").map(call => call.input) };
+  };
+
+  it("begins with the reason and moves with one click to the only account there is", async () => {
+    const { ui, section, moves } = await show([second]);
+    expect(section.getByText("Аккаунт выключен. Чтобы чат продолжил, перенесите его.").className).toContain("text-warning-text");
+    // What the click means is said before it.
+    expect(section.getByText(consent)).toBeTruthy();
+    expect(section.getByRole("checkbox", { name: "Повторить сорвавшийся ход" })).toHaveProperty("checked", true);
+    const [button, ...more] = section.getAllByRole("button");
+    expect(more).toEqual([]);
+    expect(button!.textContent).toBe("Перенести на second@example.com");
+    expect(moves()).toEqual([]);
+    fireEvent.click(button!);
+    expect((await section.findByRole("status")).textContent).toBe("Чат перенесён. Следующее сообщение пойдёт на новый аккаунт. Сорвавшийся ход повторится сам.");
+    expect(moves()).toEqual([{ threadId: "thread-one", accountId: "second", expectedAccountId: "first", historyLoss: "accepted" }]);
+    await waitFor(() => expect(document.querySelector('[aria-label="Подписка треда: second@example.com · доступен"]')).not.toBeNull());
+    expect(ui.queryByText(/Аккаунт выключен/)).toBeNull();
+    expect(section.getByRole("status")).toBeTruthy();
+  });
+
+  it("offers an account that can answer first, and moves to the one the owner picks", async () => {
+    const { section, moves } = await show([third, second]);
+    const list = within(section.getByRole("group", { name: "Аккаунты треда" }));
+    expect(list.getAllByRole("button").map(button => button.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
+    fireEvent.click(list.getByRole("button", { name: /^third@/ }));
+    expect(section.queryByRole("button", { name: "Перенести на second@example.com" })).toBeNull();
+    fireEvent.click(section.getByRole("checkbox"));
+    fireEvent.click(section.getByRole("button", { name: "Перенести на third@example.com" }));
+    expect((await section.findByRole("status")).textContent).toBe("Чат перенесён. Следующее сообщение пойдёт на новый аккаунт.");
+    expect(moves()).toEqual([{ threadId: "thread-one", accountId: "third", expectedAccountId: "first", historyLoss: "accepted", repeatFailedTurn: false }]);
+  });
+
+  it("does not go on about the old account while the server has not answered yet", async () => {
+    const { ui, section } = await show([second], { reading: () => new Promise<never>(() => {}) });
+    fireEvent.click(section.getByRole("button", { name: "Перенести на second@example.com" }));
+    await section.findByRole("status");
+    await waitFor(() => expect(document.querySelector('[aria-label="Подписка треда: first@example.com · чат переносится"]')).not.toBeNull());
+    expect(ui.queryByText(/аккаунт выключен/i)).toBeNull();
+  });
+
+  it("shows a failure at the button and lets the owner try again", async () => {
+    const { section } = await show([second], { move: () => { throw Error("boom"); } });
+    const button = section.getByRole("button", { name: "Перенести на second@example.com" });
+    fireEvent.click(button);
+    const alert = await section.findByRole("alert");
+    expect(alert.textContent).toBe("Не удалось перенести чат. Повторите попытку.");
+    expect(alert.parentElement!.contains(button)).toBe(true);
+    expect(button).toHaveProperty("disabled", false);
+    expect(section.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["there is no other account", [], /Перенести сейчас некуда/],
+    ["the old process cannot be stopped", [{ ...second, blocked: "launcher" }], /не умеет останавливаться по просьбе Pooler/],
+  ] as Array<[string, Choice[], RegExp]>)("says why nothing can be done: %s", async (_name, accounts, text) => {
+    const { section } = await show(accounts, { closed: "denied" });
+    expect(section.getByText("Аккаунт закрыт для этого чата. Чтобы чат продолжил, перенесите его.")).toBeTruthy();
+    expect(section.getByText(text)).toBeTruthy();
+    expect(section.queryAllByRole("button")).toEqual([]);
   });
 });
 

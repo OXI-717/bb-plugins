@@ -526,7 +526,8 @@ export class NativeSessions {
     const home=await this.threadHome(scope);
     return this.tail.then(()=>{
       if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
-      return {currentAccountId:home?.accountId??null,accounts:this.accountsFor(scope,home)};
+      const closed=home&&this.closedReason(scope,home);
+      return {currentAccountId:home?.accountId??null,...(closed?{closed}:{}),accounts:this.accountsFor(scope,home)};
     });
   }
   private accountsFor(scope:NativeThreadScope,home:ThreadHome|undefined):NativeThreadChoices['accounts']{
@@ -540,6 +541,9 @@ export class NativeSessions {
   }
   /** The next launch of this chat would be refused, because the account with its history is closed to it. */
   private homeClosed(scope:NativeThreadScope,home:ThreadHome){return !this.allowed(this.homeExecutor(home,scope),scope);}
+  private closedReason(scope:NativeThreadScope,home:ThreadHome):NativeThreadChoices['closed']{
+    return !this.homeClosed(scope,home)?undefined:this.state.executors.some(e=>e.accountId===home.accountId&&e.enabled)?'denied':'off';
+  }
   /** Where this chat goes on, read at once: a message waits for the answer. Null for a chat without an account. */
   async chatHome(scope:NativeThreadScope):Promise<{accountId:string;closed:boolean}|null>{
     if(this.failed)throw new NativeSessionError(503,'native-storage-unavailable');
@@ -1787,6 +1791,7 @@ export class NativeSessions {
       // The lease, the home or the list proves that a session began: its history is with that account.
       const begun=home!==undefined&&this.registered(home.accountId);
       const pinned=lease?lease.state!=='queued'||begun||this.lastAccount(scope)!==undefined:begun||last!==undefined;
+      const closed=home&&begun&&home.accountId===accountId?this.closedReason(scope,home):undefined;
       const target=home?.moved&&lease&&lease.executor.accountId!==home.accountId?
         this.state.executors.find(e=>e.accountId===home.accountId):undefined;
       const to=target&&((this.routing(target) as {label?:string}).label??target.label);
@@ -1798,7 +1803,7 @@ export class NativeSessions {
       const reservedSlots=this.reservedSlots(accountId),budget=summary?this.budgetView(accountId):undefined;
       return {accountId,view:{
         phase:lease?.state??'ended',since:lease?.createdAt??last?.at??home?.at??refusal!.at,
-        ...(refusal?{refused:{reason:refusal.reason,opensAt:refusal.opensAt,at:refusal.at}}:{}),...(pinned?{pinned}:{}),...(lost?{historyLost:lost}:{}),
+        ...(refusal?{refused:{reason:refusal.reason,opensAt:refusal.opensAt,at:refusal.at}}:{}),...(closed?{closed}:{}),...(pinned?{pinned}:{}),...(lost?{historyLost:lost}:{}),
         ...(lease?.state==='queued'?{waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,leases).reason}:{}),
         account:summary?{...(summary.label?{label:summary.label}:{}),
           role:serving?projectRole({projects:serving.projects,role:summary.role??'primary'},projectId):null,

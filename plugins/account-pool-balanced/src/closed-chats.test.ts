@@ -406,6 +406,39 @@ describe('a refused turn that must not be repeated',()=>{
   });
 });
 
+describe('the header of a chat whose account is closed',()=>{
+  const header=async(f:Awaited<ReturnType<typeof bb>>)=>{
+    const {native}=await f.pool.client('thread.account',{threadId:'one'}) as {native:{closed?:string;account:{label:string}}};
+    const choices=await f.choices('one') as {closed?:string;currentAccountId:string;accounts:Array<{accountId:string}>};
+    expect(choices.closed).toBe(native.closed);
+    return [native.account.label,native.closed,choices.currentAccountId,choices.accounts.map(account=>account.accountId)];
+  };
+  it('says so until the account is on again or the chat has been moved, also after a restart',async()=>{
+    const f=await bb();
+    await f.send('one','first');
+    const open=[EXECUTOR.label,undefined,EXECUTOR.accountId,[EXECUTOR.accountId,OTHER.accountId]];
+    expect(await header(f)).toEqual(open);
+    await f.disable();
+    const off=[EXECUTOR.label,'off',EXECUTOR.accountId,[OTHER.accountId]];
+    expect(await header(f)).toEqual(off);
+    await f.restart();
+    expect(await header(f)).toEqual(off);
+    await f.enable();
+    expect(await header(f)).toEqual(open);
+    await f.disable();
+    expect(await f.move('one')).not.toHaveProperty('closed');
+    expect(await header(f)).toEqual([OTHER.label,undefined,OTHER.accountId,[OTHER.accountId]]);
+  });
+  it('tells an account that is on but does not serve the project from one that is off',async()=>{
+    const f=await bb();
+    await f.send('one','first');
+    await f.cli('account','projects',EXECUTOR.accountId,JSON.stringify({onlySelected:true,rules:[{projectId:'project-two',role:'inherit'}]}));
+    expect((await header(f))[1]).toBe('denied');
+    await f.disable();
+    expect((await header(f))[1]).toBe('off');
+  });
+});
+
 describe('the chats of one account',()=>{
   it('are listed with their names, their state and the accounts they can go to, without archived ones',async()=>{
     const f=await bb();

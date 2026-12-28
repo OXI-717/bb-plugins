@@ -214,14 +214,15 @@ export function fixture(name: string) {
       routing: Object.fromEntries(providerSchema.options.map(id => [id, true])),
       ...(name === "subscription-error" ? {remoteSubscription: rejected} : {}),
     }),
-    // The header of a chat on the first account. Its process is still open.
+    // The header of a chat on the first account. Its process is still open. In `thread-back` that account is off and has refused a turn.
     "thread.account": rpc["thread.account"].output.parse({state: "unobserved", account: null, lastUsedAt: null, native: {
-      phase: "active", since: now - hour, pinned: true,
-      account: {label: "first@example.com", role: "primary", used: 1, capacity: 8, ...googleQuota(0.97, 0.7),
-        admission: {state: "exhausted", opensAt: now + hour}},
+      phase: name === "thread-back" ? "ended" : "active", since: now - hour, pinned: true, ...(name === "thread-back" ? {closed: "off"} : {}),
+      account: {label: "first@example.com", role: "primary", used: 1, capacity: 8, ...(name === "thread-back" ? googleQuota(0.2, 0.3) : googleQuota(0.97, 0.7)),
+        admission: name === "thread-back" ? {state: "open", opensAt: null} : {state: "exhausted", opensAt: now + hour}},
     }}),
     "thread.accountChoices": rpc["thread.accountChoices"].output.parse({available: false, currentAccountId: null, mode: "auto",
-      pinned: false, accounts: [], native: threadChoices("first", name === "thread-old-launcher")}),
+      pinned: false, accounts: [], native: name !== "thread-back" ? threadChoices("first", name === "thread-old-launcher")
+        : {...threadChoices("first", false), accounts: threadChoices("first", false).accounts.slice(1), closed: "off", refusedTurn: true}}),
     "native.moveThread": rpc["native.moveThread"].output.parse(threadChoices("second", false)),
     "remoteSubscription.set": rpc["remoteSubscription.set"].output.parse(subscribed),
     "native.accounts": rpc["native.accounts"].output.parse({
