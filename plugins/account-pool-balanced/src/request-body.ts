@@ -1,6 +1,8 @@
+import { isUtf8 } from "node:buffer";
 import { z } from "zod";
 import type { ModelFamily } from "./contracts.js";
 import { codexLabels, type CodexLabels } from "./codex-usage.js";
+import { codexReplay, type CodexReplay } from "./codex-sse-prefix.js";
 import { modelFamily } from "./quota.js";
 
 const requestSchema = z
@@ -28,6 +30,7 @@ export interface ParsedRequestBody {
   parentAffinityId: string | null;
   /** Codex only: the model and mode that the caller asked for. */
   codex?: CodexLabels;
+  codexReplay?: CodexReplay;
   forAccount: (accountUuid: string | null) => Uint8Array;
 }
 
@@ -198,6 +201,7 @@ export function parseCodexRequestBody(
     parentAffinityId:
       parentSessionId === null ? null : `session:${parentSessionId}`,
     codex: codexLabels(request),
+    codexReplay: codexReplay(isUtf8(body) ? request : null),
     forAccount: () => body,
   };
 }

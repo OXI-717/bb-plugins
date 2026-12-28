@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.186
+
+**Large prompts no longer hold up the BB server while their answers are on the way.** The pool kept every request in memory until its answer had ended, so a few long conversations at once made Node go through all of its memory again and again, and all of BB waited for that.
+
+- The memory of a request is given back as soon as no other attempt can need it, while the answer still arrives. If the provider answers before it has read everything, the request is sent to the end first.
+- What a provider receives is unchanged. Requests up to 256 KB take the same way as before.
+- After a refusal the next account gets exactly the same bytes, as before.
+- A Codex request is read once on its way through the pool. Before, it was read up to four times.
+
 ## 0.4.182
 
 **Account Pooler no longer slows the BB server a little more with every request.** Every request and every network check left records on signals that live as long as the plugin, and they stayed until the next update or restart. All of BB waits while Node 22 goes through them at a full garbage collection. In a test on Node 22.22.1 a million such records took 180 MB and made each full collection half a second longer. After a burst of 16,000 network checks BB also stood still for 5.6 seconds once, which it logs as `unattributed`; now it is 0.02.
