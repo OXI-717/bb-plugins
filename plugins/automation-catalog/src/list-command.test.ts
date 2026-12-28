@@ -21,13 +21,14 @@ async function setup(sources: Record<string, number>) {
     });
   }
   const all = await host.harness.behavior.callRpc("catalog_list", undefined) as { tasks: { key: string; sourceId: string; projectId: string | null }[]; sources: unknown[] };
-  const run = (...argv: string[]) => host.harness.behavior.runCli(["list", ...argv, "--json"]);
+  const cli = (...argv: string[]) => host.harness.behavior.runCli(argv);
+  const run = (...argv: string[]) => cli("list", ...argv, "--json");
   async function list(...argv: string[]) {
     const { exitCode, stdout, stderr } = await run(...argv);
     expect(exitCode).toBe(0);
     return { ...JSON.parse(stdout!) as { tasks: typeof all.tasks; sources: unknown[]; total: number; truncated: boolean }, stderr: stderr ?? "" };
   }
-  return { all, run, list };
+  return { all, cli, run, list };
 }
 
 describe("the list command", () => {
@@ -57,6 +58,31 @@ describe("the list command", () => {
     expect(pages.flatMap(page => page.tasks)).toEqual(all.tasks);
     expect(await list("--offset", "105")).toMatchObject({ truncated: false });
     expect(await list("--offset", "205")).toMatchObject({ tasks: [], total: 205, truncated: false });
+  });
+  it("pages inside a filter", async () => {
+    const { all, list } = await setup({ first: 110, second: 120 });
+    const second = all.tasks.filter(task => task.sourceId === "second");
+    expect(await list("--source", "second", "--offset", "15")).toMatchObject({ tasks: second.slice(15, 115), total: 120, truncated: true });
+    expect(await list("--offset", "100", "--source", "second")).toMatchObject({ tasks: second.slice(100), total: 120, truncated: false });
+    expect(await list("--project", "proj_example", "--source", "second", "--offset", "38"))
+      .toMatchObject({ tasks: second.filter(task => task.projectId).slice(38), total: 40, truncated: false });
+  });
+  it("answers with an empty complete page when the offset is past the end", async () => {
+    const { list } = await setup({ first: 3 });
+    for (const offset of ["4", "999999999"])
+      expect(await list("--offset", offset)).toMatchObject({ tasks: [], total: 3, truncated: false, stderr: "" });
+  });
+  it("answers the same without --json and with it in another place", async () => {
+    const { cli } = await setup({ first: 5 });
+    const expected = await cli("list", "--source", "first", "--offset", "2", "--json");
+    expect(expected.exitCode).toBe(0);
+    expect(JSON.parse(expected.stdout!).tasks).toHaveLength(3);
+    for (const argv of [
+      ["list", "--source", "first", "--offset", "2"],
+      ["list", "--json", "--source", "first", "--offset", "2"],
+      ["list", "--source", "first", "--json", "--offset", "2"],
+      ["--json", "list", "--source", "first", "--offset", "2"],
+    ]) expect(await cli(...argv)).toEqual(expected);
   });
   it.each([
     [["--projct", "proj_example"], "Unknown option: --projct"],
