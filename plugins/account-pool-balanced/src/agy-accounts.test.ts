@@ -185,6 +185,28 @@ it('refuses another email on the second machine and the email of another account
   expect(f.pool[first]!.enabled).toEqual(BOTH);
 });
 
+it('refuses another email on a new machine also when the sign-in of the first one has ended', async () => {
+  const f = await setup(), accountId = await f.made(), [one, two] = BOTH.map(hostId => ({accountId, hostId}));
+  await f.signIn(one!, 'anna');
+  f.machines['host-one']!.accounts[accountId]!.state = 'sign-in-needed';
+  await f.agy.check(one!);
+  expect((await f.account(accountId)).machines[0]).toMatchObject({accepted: true, check: {email: null}});
+  await f.signIn(two!, 'boris');
+  expect((await f.account(accountId)).machines[1]).toMatchObject({accepted: false, conflict: 'other-email'});
+  expect(f.pool[accountId]!.enabled).toEqual(['host-one']);
+  await f.signIn(two!, 'anna');
+  expect((await f.account(accountId)).machines[1]).toMatchObject({accepted: true, conflict: null});
+  expect(f.pool[accountId]!.enabled).toEqual(BOTH);
+});
+
+it('takes the email that the machines have, not one that the owner wrote into the card', async () => {
+  const f = await setup(), accountId = await f.made(), [one, two] = BOTH.map(hostId => ({accountId, hostId}));
+  await f.signIn(one!, 'anna');
+  f.pool[accountId]!.email = 'note@example.com';
+  await f.signIn(two!, 'anna');
+  expect(f.pool[accountId]!.enabled).toEqual(BOTH);
+});
+
 it('knows an account connected the old way and lets it only be checked', async () => {
   const f = await setup({machines: {'host-one': {accounts: {'account-old': {state: 'legacy', exit: 'exit-one', email: 'old@example.com'}}}}});
   f.pool['account-old'] = {hostIds: BOTH, label: 'old@example.com', email: 'old@example.com', enabled: BOTH};

@@ -208,6 +208,10 @@ export class AgyAccounts {
     const emails = (id: string) => Object.entries(own(this.stored.checks, id) ?? {})
       .flatMap(([other, check]) => check.email === null || (id === accountId && other === hostId) || (works && this.unchecked(id, other)) ? [] : [check.email]);
     if (emails(accountId).some(other => other !== email)) return 'other-email';
+    // Where the sign-in has ended meanwhile, no check names the email any more, but the account still has it.
+    const saved = accounts.find(item => item.accountId === accountId)?.email?.toLowerCase();
+    const seen = Object.entries(own(this.stored.checks, accountId) ?? {}).some(([other, check]) => check.email === email && !this.unchecked(accountId, other));
+    if (!works && saved && saved !== email && !seen) return 'other-email';
     return accounts.some(item => item.accountId !== accountId && (item.email?.toLowerCase() === email || emails(item.accountId).includes(email))) ? 'email-taken' : null;
   }
   /** Exits that any account but this one has, with their accounts: by the last answer of each machine and by what was connected here. */
