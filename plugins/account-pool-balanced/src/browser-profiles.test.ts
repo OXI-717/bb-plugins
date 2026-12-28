@@ -1,4 +1,4 @@
-import {browserFixture, fixtureLockPort} from './browser-test-fixture.js';
+import {browserFixture} from './browser-test-fixture.js';
 import {createServer as createLeaseServer} from 'node:net';
 import { execFile, spawn as spawnProcess } from "node:child_process";
 import { promisify } from "node:util";
@@ -32,6 +32,7 @@ import {
   resolveAccount,
   syncLocalStateProfiles,
   type GeoAttemptDiagnostic,
+  profileStorePort,
 } from "./browser-profiles.js";
 import type { VpnEvidence } from "./vpn-evidence.js";
 
@@ -423,10 +424,16 @@ describe("fetchExitGeo", () => {
 });
 
 describe("profile naming and allocation", () => {
+  it("takes its lease on a port that no system hands out to outgoing connections", () => {
+    const ports = Array.from({ length: 2000 }, (_, i) => profileStorePort(`/synthetic/${i}/helium`));
+    expect(Math.min(...ports)).toBeGreaterThanOrEqual(20000);
+    expect(Math.max(...ports)).toBeLessThan(32768);
+    expect(new Set(ports).size).toBeGreaterThan(1500);
+  });
   it("chooses another synthetic root when its real lease port is occupied", async () => {
     const busy = await browserFixture();
     const server=createLeaseServer();
-    await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen({host:'127.0.0.1',port:fixtureLockPort(busy.heliumRoot),exclusive:true},resolve);});
+    await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen({host:'127.0.0.1',port:profileStorePort(busy.heliumRoot),exclusive:true},resolve);});
     let calls=0;
     try{
       const replacement=await browserFixture();
