@@ -62,7 +62,13 @@ const findings: Partial<CatalogTask>[] = [
   { name: "OXI · coverage · example-server", description: "No identity here" },
   { name: "OXI · resolved · example-server", state: "paused", description: 'Previous inventory finding recovered. ["example-server","cron","user","daily"]' },
 ].map((value): Partial<CatalogTask> => ({ scheduler: "inventory-audit", state: "blocked", ...value } as Partial<CatalogTask>));
-export const tasks: CatalogTask[] = [...states, ...schedules.map(schedule => ({ schedule })), ...findings]
+const gone: Partial<CatalogTask>[] = [
+  { name: "Finished one-off", scheduler: "bb", scheduleKind: "once", state: "paused", missing: true, lastRun: run("succeeded") },
+  { name: "One-off that never ran", scheduler: "bb", scheduleKind: "once", missing: true, nextRunAt: now - 5_000_000 },
+  { name: "Lost daily report", scheduler: "bb", scheduleKind: "recurring", missing: true, lastRun: run("succeeded") },
+];
+// New entries go last: the checks open cards by their position.
+export const tasks: CatalogTask[] = [...states, ...schedules.map(schedule => ({ schedule })), ...findings, ...gone]
   .map((value, index) => ({ ...base, ...value, id: `task-${index}`, key: `ext_${index}` }));
 export const list: CatalogList = { sources, tasks };
 

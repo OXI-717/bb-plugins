@@ -136,13 +136,12 @@ describe("the English page", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Could not read BB: The BB source is not connected to the catalog");
     noRussian(container);
   });
-  it("keeps marked and resolved entries in the section of reviewed ones", async () => {
-    showSection("reviewed");
+  it.each([["reviewed", ["Reviewed", "Resolved"]], ["closed", ["Resolved"]]])("keeps marked and closed entries apart: %s", async (state, labels) => {
+    showSection(state);
     render(<CatalogPage />);
     const rows = (await screen.findAllByRole("row")).slice(1).map(row => row.textContent!);
-    expect(rows).toHaveLength(3);
-    expect(rows.filter(text => text.includes("Reviewed"))).toHaveLength(1);
-    expect(rows.filter(text => text.includes("Resolved"))).toHaveLength(2);
+    expect(rows).toHaveLength(labels.length);
+    for (const label of labels) expect(rows.filter(text => text.includes(label))).toHaveLength(1);
   });
 });
 
