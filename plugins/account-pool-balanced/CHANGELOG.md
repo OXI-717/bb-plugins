@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.196
+
+**A large Devin request no longer holds up the other chats.** Its key is inside the body, so Pooler unpacks the body, puts the key of the account into it and packs it again. Anything above 256 KB unpacked is now done in a thread of its own, one body after another and within the limits of memory for large requests. The thread ends with the request, after 10 seconds at the latest. Devin gets the same bytes as before. All frames of one body together may unpack to 128 MB.
+
 ## 0.4.195
 
 **Model rules also hold for a request whose body Pooler cannot read.** Where the provider takes nothing but JSON (messages, token counting, responses, chat completions), a body that is no JSON object with a readable model gets 400 `POOL_BODY_JSON`, as a packed one already gets 415. This holds for all providers with model rules. Pictures, files and other calls pass on in any form.
