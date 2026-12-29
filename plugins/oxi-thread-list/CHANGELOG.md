@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.15
 
 The thread menu no longer has **Check executor admission**, and its report dialog is gone. **Restart session** is unchanged. A row action setting that still names the removed action is safe: the row skips it, and the row action editor shows its key until you replace or hide it.
 
