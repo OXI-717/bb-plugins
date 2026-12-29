@@ -119,13 +119,14 @@ export async function refusedTurn(bb: BbPluginApi, threadId: string, quota: bool
   const after = ends.filter(row => row.seq > request.seq);
   // A person, or BB itself, has stopped it.
   if (after.some(row => row.type === 'system/thread/interrupted')) return null;
-  const paused = pausedAt !== undefined && request.createdAt <= pausedAt;
+  // The failure that a refusal has caused comes after it. An older one is another matter, and its turn may have done work.
+  const byPause = (row: { createdAt: number }) => pausedAt !== undefined && request.createdAt <= pausedAt && pausedAt <= row.createdAt;
   const refused = after.find(row => {
     if (row.type !== 'provider/error' && row.type !== 'system/error') return false;
-    if (paused) return true;
+    if (byPause(row)) return true;
     const text = `${row.data.message} ${typeof row.data.detail === 'string' ? row.data.detail : ''}`;
     return REFUSED.test(text) || (quota && REFUSED_FOR_QUOTA.test(text));
   });
   return refused ? { requestId: request.data.requestId, originalRequestId: request.data.retryOfRequestId ?? request.data.requestId,
-    sender: (request.data as { originPluginId?: string | null }).originPluginId, at: refused.createdAt, ...(paused ? { paused } : {}) } : null;
+    sender: (request.data as { originPluginId?: string | null }).originPluginId, at: refused.createdAt, ...(byPause(refused) ? { paused: true as const } : {}) } : null;
 }

@@ -2480,7 +2480,8 @@ export class NativeSessions {
         const pause=input.kind==='task'&&caller.threadId!==undefined&&!this.passes(caller.threadId)?this.pauses.active(executor.hostId):null;
         if(pause){
           // Its message went out past the queue of BB. The note tells Pooler to put the turn back there.
-          await this.pauses.refuse(caller.threadId!);
+          // While a session of the chat runs, this start belongs to no message.
+          if(!this.state.leases.some(l=>l.state==='active'&&l.caller.threadId===caller.threadId))await this.pauses.refuse(caller.threadId!);
           // Installed launchers know this code as a pause.
           throw new NativeSessionError(503,'POOL_MAINTENANCE',{sessionId:input.sessionId,opensAt:pause.until});
         }

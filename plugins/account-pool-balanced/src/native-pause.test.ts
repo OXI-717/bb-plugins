@@ -215,6 +215,19 @@ describe('«Send now» during a pause',()=>{
     await f.start();await settle();
     expect(f.retry).toHaveBeenCalledTimes(1);
   });
+  it('repeats no turn that had failed before a start was refused, and none for a start beside a running session',async()=>{
+    const f=await only(),scope=(threadId:string)=>({hostId:'host-one',projectId:'project-one',threadId});
+    const refused=async(threadId:string)=>{expect((await f.pool.admit(scope(threadId))).leaseId).toBeUndefined();f.pool.advance(1_000);await f.start();await settle();};
+    f.blind('failed','hello');f.long.add('busy');await f.send('busy','work');
+    f.pool.advance(1_000);await pause(f);
+    await refused('failed');
+    await refused('busy');
+    // Its own failure is not taken for the pause either.
+    f.chat('busy').status='error';f.chat('busy').rows.push({type:'system/error',seq:1_000,createdAt:f.pool.now(),data:{message:'The model has stopped answering'}});
+    await f.start();await settle();
+    expect(f.retry).not.toHaveBeenCalled();
+    expect([f.waiting('failed'),f.waiting('busy')]).toEqual([[],[]]);
+  });
 });
 
 describe('a session that is running or starting when the pause begins',()=>{
