@@ -1971,6 +1971,9 @@ function AccountPoolSettings() {
             {provider.id === "codex" && status !== null && !external && <CodexResetMonitorStatus />}
             {managed && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">{t.providers.loadFailed(nativeError)}</p> : null}
             {managed && <StaleNote since={nativeRead.staleSince} className="pt-2.5" />}
+            {managed && nativeAccounts?.pauses?.filter(({until}) => until > now).map(({hostId, until, running, starting}) =>
+              <p key={hostId} role="status" className="py-2.5 text-sm [overflow-wrap:anywhere]">
+                {t.providers.paused(status?.hosts.find(host => host.hostId === hostId)?.hostName ?? hostId, new Intl.DateTimeFormat(t.locale, { hour: "2-digit", minute: "2-digit", timeZone: POOL_TIME_ZONE }).format(until), running + starting)}</p>)}
             {provider.id === "agy" && leaseNotice && <p role="status" className="py-2.5 text-sm">{leaseNotice.text()}</p>}
             {provider.id === "agy" && stuckPlaces(stuck.filter(lease => !providerAccounts.some(account => ownsLease(account, lease))))}
             {remote && <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} />}

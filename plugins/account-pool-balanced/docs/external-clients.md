@@ -25,7 +25,7 @@ while the client keeps its credential.
 
 ### Other plugins of this BB
 
-Since 0.4.190 a plugin of the same BB can ask Pooler for a way to Claude and ChatGPT. The `bb harness` agent
+Since 0.4.192 a plugin of the same BB can ask Pooler for a way to Claude and ChatGPT. The `bb harness` agent
 of BB 0.52.0 does so by itself and needs no setting. It looks for a plugin with the method
 `account-pool.v1.route` and calls it with `{"api": "anthropic-messages"}` or
 `{"api": "openai-codex-responses"}`. The answer is one of two:

@@ -552,6 +552,14 @@ describe("Account Pool settings", () => {
     await within(await slot.findByRole('dialog')).findByText('Настройки изменились в другой сессии. Обновите данные и повторите.');
   });
 
+  it("names a paused machine, the end of the pause and what is still open there", async () => {
+    const until = Date.now() + 10 * 60_000, pause = { startedAt: Date.now(), until, starting: 1 };
+    const slot = render([], {"native.accounts": () => ({managed: true, accounts: [], pauses: [
+      { ...pause, hostId: "host-known", running: 2 }, { ...pause, hostId: "host-over", until: Date.now() - 1, running: 0 }]})});
+    const line = await slot.findByText(/^host-known: пауза до \d\d:\d\d\. Новые сеансы ждут и начнутся сами, ещё открыто: 3\.$/);
+    expect(line.getAttribute("role")).toBe("status");
+    expect(slot.queryByText(/host-over/)).toBeNull();
+  });
   it("shows one official Google subscription across executors without an OAuth sign-in", async () => {
     const slot = render([], {"native.accounts": () => ({managed: true, accounts: [{accountId: "subscription-one", executors: [
       {id: "official-desktop", enabled: true, autopilotAllowed: false},

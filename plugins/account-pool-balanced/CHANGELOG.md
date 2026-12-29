@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.190
+## 0.4.192
 
 **The `bb harness` agent of BB 0.52.0 works with Claude and ChatGPT through the pool.** It looks for a plugin that offers `account-pool.v1.route`, and until now only the bundled Account Pooler did. Nothing has to be set up; keep the bundled `account-pool` plugin off.
 
@@ -17,6 +17,18 @@
 - The model of a request is read whatever form its `metadata` has.
 
 **A request may have up to 250,000 JSON values.** Reading more would hold up the other chats. A long conversation has some thousands. The answer to more is 413 `POOL_REQUEST_TOO_COMPLEX`, for packed and other requests of all providers that send JSON.
+
+## 0.4.191
+
+**The Antigravity accounts of one machine can be paused for a short time, for example while its launcher is updated.** Until now the accounts had to be switched off for that, and a new chat that began meanwhile failed.
+
+- `bb pool native pause <host-id> [--minutes <1-30>] --json` begins a pause, `resume` ends it early, `pauses` lists those that go on. A pause ends by itself, also when BB was restarted in the middle of it. Asked for again, it can become longer, but never lasts more than 30 minutes from its start.
+- New chats and messages to old ones wait in the queue of BB. The queue says until when. Answers that run are finished, and what waits starts by itself.
+- After the pause only as many chats start as there are free slots, the oldest first. The others wait in the queue instead of failing after the launcher's time limit.
+- **Send now** during a pause does not get around it. The turn goes back into the queue with the pause as its reason and is repeated by itself.
+- The accounts stay as they are. One that the owner has switched off stays off and gives its own reason. A pause never moves a chat to another account, and other machines are not concerned.
+- The Antigravity section of the page names a paused machine, the end of the pause and how many sessions are still open. The journal records who began and ended it.
+- A client without a chat in BB waits in the queue of Pooler with the new reason `paused` and `pausedUntil`.
 
 ## 0.4.189
 
