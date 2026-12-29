@@ -9588,6 +9588,17 @@ describe("cached provider readiness", () => {
     await expect(f.host.harness.behavior.resolveProviderEnvHealth(providerId,scope)).resolves.toMatchObject({status:"unavailable",statusMessage:"Provider access is unavailable."});
     await expect(f.host.harness.behavior.resolveProviderEnvHealth(providerId,{hostId:"host-one"})).resolves.toBeNull();
   });
+  it.each(["claude-code","codex","acp-grok","acp-oxi-devin-pool","acp-oxi-cursor","acp-opencode-go","acp-opencode-kimi","acp-opencode-kimi-highspeed","acp-opencode-zai","acp-opencode-neuraldeep"])("notes the chat when the settings of %s fail",async providerId=>{
+    // Devin is offered only with the real transport.
+    const devin=providerId==="acp-oxi-devin-pool",upstream=devin?await startUpstream(async(_request,response)=>{response.end("{}");}):null;
+    if(upstream)cleanups.push(upstream.close);
+    const f=await createFixture({upstreamUrl:upstream?.url??"https://upstream.example",...(devin?{provider:"devin" as const}:{options:{fetch:async()=>Response.json({})}})});
+    const {kv}=f.host.bb.storage,get=kv.get.bind(kv);
+    const broken=vi.spyOn(kv,"get").mockImplementation(async key=>{if(key.startsWith("routing.")||key.startsWith("bypass:"))throw Error("synthetic");return get(key);});
+    await expect(f.host.harness.behavior.resolveProviderEnv(providerId,{hostId:"host-one",projectId:"project-one",threadId:"thread-late"})).resolves.toEqual([]);
+    broken.mockRestore();
+    expect(await kv.get("pool-missed-settings-v1")).toMatchObject([{threadId:"thread-late"}]);
+  });
   it("keeps the native Devin gateway managed without an account and preserves explicit bypass", async () => {
     let calls=0;
     const upstream=await startUpstream(async (_request,response)=>{calls++;response.end("{}");});
