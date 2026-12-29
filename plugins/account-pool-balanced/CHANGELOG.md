@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.194
+
+**A chat whose settings came too late goes on by itself.** BB waits five seconds for the settings of a turn. When they fail or take longer, it starts the agent without the pool, and the turn fails, for example with `Not logged in`. Pooler now remembers such a chat and repeats that turn once, by the rules that already hold for an update of the plugin: the agent that started without the settings is stopped first. Chats outside the pool, turns that a person has stopped and turns that were repeated before are left alone. This holds for all providers.
+
+**The settings come faster on a busy server.**
+
+- New chats on one machine no longer wait for each other's key to be written. A new key works at once, and the answer waits at most one second for its file. If the file cannot be written, the chat works all the same, and the key is written at its next use.
+- The routing switch and the bypass of a chat are read at the same time. Both are still read for every turn.
+- The record that a chat uses the pool is written without holding up the answer.
+- Settings that took two seconds or more leave one line in the plugin log with the time of every step.
+
 ## 0.4.193
 
 **An Antigravity session whose stop nobody has confirmed holds only its own place.** Until now one such session, for example on a laptop that went to sleep, closed the whole account on every machine.

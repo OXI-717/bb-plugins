@@ -2,7 +2,7 @@ import type { BbPluginApi, PluginTurnFailedEvent } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { releasedService } from './released-service.js';
 import { CLOSED_REASON, CLOSED_RECHECK_MS, HOME_PROVIDER, isRepeatReason, MOVE_FAILED_REASON, MOVED_REASON, moveReason, moveRecheckAt, MOVING_REASON, PAUSED_REASON, pauseReason, refusedTurn, REPEAT_REASON, REPEAT_WITHIN_MS, ROOM_REASON, ROOM_RECHECK_MS, UNSURE_REASON, type ChatHomes, type ChatPlace, type ChatScope, type ChatState, type RefusedTurn, type Reopened } from './closed-chats.js';
-import { LOST_REASON, lostTurn, PoolPauses, type LostTurn } from './lost-turns.js';
+import { isLostReason, LATE_REASON, LOST_REASON, lostTurn, MissedSettings, PoolPauses, type LostTurn } from './lost-turns.js';
 import { heldUntil, isHeldForQuota, isLiveRetry, isOvertaken, isProviderRetryReason, isQuotaReason, QUOTA_ATTEMPTS, QUOTA_RECHECK_MS, QUOTA_WAIT_LIMIT_MS, quotaClaimSchema, quotaReason,
   quotaWakeAt, REPEATS_ITSELF, refusedForQuota, repeatsItself, sentByMachine, type QuotaWake } from './quota-wake.js';
 
@@ -19,7 +19,7 @@ const LOST_CLAIM_MS=REPEAT_WITHIN_MS;
 const LOOK_AGAIN_MS=30_000,LOOKS=10;
 /** The network check of the new account has not agreed to the move. */
 const MOVE_AGAIN_MS=15_000;
-const owns=(claim:Claim,reason:string)=>claim.quota?isQuotaReason(reason):claim.lost!==undefined?reason===LOST_REASON||isRepeatReason(reason):reason===`Temporary connection failure. Retry ${claim.attempt}/3.`;
+const owns=(claim:Claim,reason:string)=>claim.quota?isQuotaReason(reason):claim.lost!==undefined?isLostReason(reason)||isRepeatReason(reason):reason===`Temporary connection failure. Retry ${claim.attempt}/3.`;
 type DispatchContext=Parameters<Parameters<BbPluginApi['experimental_hooks']['on']>[1]>[0];
 const REPEATING='Пул готовит повтор упавшего хода / The pool is about to repeat the failed turn';
 const CONNECTION_RETRY=/^Temporary connection failure\. Retry [123]\/3\.$/;
@@ -67,7 +67,9 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   /** Knows which chats were refused for quota and when the pool may serve them again. */
   quota: QuotaWake | null = null,
   /** Knows the accounts of the chats that stay with one account. */
-  homes: ChatHomes | null = null) {
+  homes: ChatHomes | null = null,
+  /** Knows the chats whose settings came too late for their turn. */
+  missed: MissedSettings = new MissedSettings(bb.storage.kv, now)) {
   const loaded=claimsSchema.safeParse((await bb.storage.kv.get(KEY))??[]);
   let claims=loaded.success?loaded.data:null;
   let disposed=false;
@@ -169,12 +171,13 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   const due=new Set<string>();
   /** True when the turn had started without the pool: nothing else repeats it. The caller holds the flight. */
   async function resumeLost(thread:ChatState,requestId?:string):Promise<boolean>{
-    const recent=pauses.recent();
-    if(disposed||!claims||!recent.length||thread.status!=='error'||thread.archivedAt!=null)return false;
-    const turn=await lostTurn(bb,thread.id,recent,now());
+    const recent=pauses.recent(),late=missed.of(thread.id);
+    if(disposed||!claims||!(recent.length||late.length)||thread.status!=='error'||thread.archivedAt!=null)return false;
+    const updated=await lostTurn(bb,thread.id,recent,now()),turn=updated??await lostTurn(bb,thread.id,late,now());
     if(!turn||(requestId&&turn.requestId!==requestId)||REPEATS_ITSELF.has((turn.sender===undefined?thread.originPluginId:turn.sender)??''))return false;
     if(!await eligible(thread.id,thread.providerId,true))return false;
-    return repeatTurn(thread,turn,LOST_REASON,['ход начался без пула, пока плагин обновлялся','its turn started without the pool while the plugin was being updated']);
+    return !updated?repeatTurn(thread,turn,LATE_REASON,['ход начался без пула, его настройки не успели','its turn started without the pool, the settings came too late']):
+      repeatTurn(thread,turn,LOST_REASON,['ход начался без пула, пока плагин обновлялся','its turn started without the pool while the plugin was being updated']);
   }
   /** The refused turn at the end of this chat. Automations and workflows repeat theirs themselves. */
   async function refusedOf(thread:ChatState,signal?:AbortSignal):Promise<RefusedTurn|null>{
@@ -186,7 +189,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   const leftAlone=(threadId:string,turn:RefusedTurn)=>turn.at+REPEAT_WITHIN_MS<=now()||
     claims?.some(claim=>claim.declined&&claim.threadId===threadId&&claim.requestId===turn.requestId)===true;
   /** What would repeat a refused turn: this plugin, for whatever reason, or BB's provider-retry that takes the refusal for an outage. */
-  const repeatsRefused=(reason:string)=>isRepeatReason(reason)||reason===LOST_REASON||CONNECTION_RETRY.test(reason)||isProviderRetryReason(reason);
+  const repeatsRefused=(reason:string)=>isRepeatReason(reason)||isLostReason(reason)||CONNECTION_RETRY.test(reason)||isProviderRetryReason(reason);
   /** Moves of chats that go on, and chats whose move could not be made a moment ago. */
   const moving=new Map<string,Promise<boolean>>(),postponed=new Map<string,number>();
   const postponedTo=(threadId:string)=>{const until=postponed.get(threadId);if(until!==undefined&&until<=now())postponed.delete(threadId);return postponed.get(threadId);};
@@ -419,7 +422,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     // (e.g. the user converted an owned retry): never fence it by its id.
     // BB's provider-retry takes some refusals for quota for a lost connection. Its row waits for the quota too.
     const quotaRow=isQuotaReason(payload.reason),foreign=isProviderRetryReason(payload.reason);
-    if(!quotaRow&&!foreign&&payload.reason!==LOST_REASON&&!isRepeatReason(payload.reason)&&!CONNECTION_RETRY.test(payload.reason))return {action:'proceed'};
+    if(!quotaRow&&!foreign&&!isLostReason(payload.reason)&&!isRepeatReason(payload.reason)&&!CONNECTION_RETRY.test(payload.reason))return {action:'proceed'};
 
     if(homes&&context.requestedExecution.providerId===HOME_PROVIDER&&repeatsRefused(payload.reason)){
       const refused=await inTime(refusedTurn(bb,context.thread.id,homes.moves(),undefined,homes.refusedByPause(context.thread.id)).then(turn=>({turn})));
@@ -490,10 +493,10 @@ export async function registerNetworkRetry(bb:BbPluginApi,
         if(signal.aborted)stop();else signal.addEventListener('abort',stop,{once:true});
       });
       try{
-        await pauses.open();
-        if(pauses.recent().length){
+        await pauses.open();await missed.open();
+        if(pauses.recent().length||missed.any()){
           const since=pauses.since();
-          const failed=(await bb.sdk.threads.list({archived:false,signal})).filter(thread=>thread.status==='error'&&thread.updatedAt>=since);
+          const failed=(await bb.sdk.threads.list({archived:false,signal})).filter(thread=>thread.status==='error'&&(thread.updatedAt>=since||missed.of(thread.id).length));
           let index=0;
           await Promise.all(Array.from({length:Math.min(4,failed.length)},async()=>{
             while(!disposed&&!signal.aborted&&index<failed.length){

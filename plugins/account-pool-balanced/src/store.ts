@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { PoolKvStorage } from "./core-storage.js";
+import { untimed, type Timed } from "./env-delivery.js";
 import { codexResetSignalsMigration } from "./codex-reset-signals.js";
 import { egressDecisionsMigration } from "./egress-decisions.js";
 import {
@@ -66,6 +67,8 @@ const THREAD_START_MS = 60_000;
 const LEGACY_READ_BATCH = 64;
 const HUB_TOKEN_GRACE_MS = 10 * 60 * 1_000;
 const HUB_TOKEN_LAST_USED_PERSIST_MS = 60 * 1_000;
+/** The settings of a turn wait this long for the file of a new thread key. BB waits five seconds for all of them. */
+const KEY_FILE_WAIT_MS = 1_000;
 
 const tokenValueSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 const priorHubTokenSchema = z
@@ -656,6 +659,10 @@ export class HubTokenStore {
   private readonly fileLocks = new Map<string, Promise<void>>();
   /** Files whose last use is being written behind the answers. */
   private readonly lastUseWrites = new Map<string, Promise<void>>();
+  /** Thread files whose write has not begun: it will hold every key that exists by then. */
+  private readonly threadWrites = new Map<string, Promise<void>>();
+  /** Those and the writes that have begun. */
+  private readonly openWrites = new Set<Promise<void>>();
   private readonly legacyThreadKeys = new Set<string>();
   /** When a thread key was last given to BB for a start: its place in the order of all, and the time. */
   private readonly threadKeysGiven = new Map<string, { order: number; at: number }>();
@@ -1010,20 +1017,29 @@ export class HubTokenStore {
     });
   }
 
-  async forThread(hostId: string, projectId: string | null, threadId: string): Promise<string> {
+  /** A new key holds at once. Its file is waited for only briefly, and not by other chats: BB starts the agent
+   * without any settings when the disk is slow. A key that is not in its file yet is written again at its first use. */
+  async forThread(hostId: string, projectId: string | null, threadId: string, timed: Timed = untimed): Promise<string> {
     const thread=z.string().min(1).max(200).parse(threadId);
     const key=`${THREAD_KEY_PREFIX}${createHash('sha256').update(JSON.stringify([hostId,projectId,thread])).digest('hex')}`;
     await this.initialize();
-    return this.serialized(hostId,async()=>{
+    const {value,written}=await timed('key',this.serialized(hostId,async()=>{
       await this.forHostRecord(hostId);
       return this.serialized(key,async()=>{
         this.threadKeysGiven.set(key,{order:++this.threadKeyOrder,at:this.now()});
         const existing=this.read(key);
-        if(existing!==null)return existing.value;
+        if(existing!==null)return {value:existing.value,written:null};
         const token=storedHubTokenSchema.parse({...this.create(key),machineHostId:hostId,...(projectId===null?{}:{projectId}),threadId:thread});
-        await this.write(key,token);return token.value;
+        this.cacheToken(token);
+        return {value:token.value,written:this.storeThreads(threadShard(key))};
       });
-    },this.groupLocks);
+    },this.groupLocks));
+    if(written){
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      const enough=new Promise<void>(resolve=>{timer=setTimeout(resolve,KEY_FILE_WAIT_MS);});
+      await timed('key-file',Promise.race([written,enough]).finally(()=>clearTimeout(timer)));
+    }
+    return value;
   }
 
   private threadKeys(threadId?: string): StoredHubToken[] {
@@ -1202,20 +1218,38 @@ export class HubTokenStore {
     const write = this.serialized(file, async () => {
       if (!this.tokens.has(hostId)) return;
       // One file holds many thread keys: this write counts for all of them.
-      const held = hostId.startsWith(THREAD_KEY_PREFIX)
-        ? [...this.tokens.values()].filter(token => token.hostId.startsWith(THREAD_KEY_PREFIX) && threadShard(token.hostId) === file)
-        : [this.tokens.get(hostId)!];
-      await (hostId.startsWith(THREAD_KEY_PREFIX)
-        ? this.replaceFile(this.threadsPath(file), held)
-        : this.replaceFile(this.tokenPath(hostId), storedHubTokenSchema.parse(held[0])));
-      for (const token of held) this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
+      if (hostId.startsWith(THREAD_KEY_PREFIX)) return this.saveHeldThreads(file);
+      const token = storedHubTokenSchema.parse(this.tokens.get(hostId));
+      await this.replaceFile(this.tokenPath(hostId), token);
+      this.persistedLastUsedAt.set(hostId, token.lastUsedAt);
     }, this.fileLocks).catch(() => undefined).finally(() => { this.lastUseWrites.delete(file); });
     this.lastUseWrites.set(file, write);
   }
 
-  /** Resolves once no last use is being written. BB copies the directory right after disposal. */
+  /** Writes the thread keys of one file as they are held when its turn comes, so a removed key does not return.
+   * Whoever asks before that shares the write. It never fails: what is missing in the file is written again at its next use. */
+  private storeThreads(shard: string): Promise<void> {
+    const waiting = this.threadWrites.get(shard);
+    if (waiting) return waiting;
+    const write = this.serialized(shard, async () => {
+      this.threadWrites.delete(shard);
+      await this.saveHeldThreads(shard);
+    }, this.fileLocks).catch(() => undefined).finally(() => { this.openWrites.delete(write); });
+    this.threadWrites.set(shard, write);
+    this.openWrites.add(write);
+    return write;
+  }
+
+  /** The caller holds the lock of the file. */
+  private async saveHeldThreads(shard: string): Promise<void> {
+    const held = [...this.tokens.values()].filter(token => token.hostId.startsWith(THREAD_KEY_PREFIX) && threadShard(token.hostId) === shard);
+    await this.replaceFile(this.threadsPath(shard), held);
+    for (const token of held) this.persistedLastUsedAt.set(token.hostId, token.lastUsedAt);
+  }
+
+  /** Resolves once no key and no last use is being written. BB copies the directory right after disposal. */
   async settled(): Promise<void> {
-    while (this.lastUseWrites.size) await Promise.all(this.lastUseWrites.values());
+    while (this.lastUseWrites.size || this.openWrites.size) await Promise.all([...this.lastUseWrites.values(), ...this.openWrites]);
   }
 
   async list(): Promise<HubTokenSummary[]> {
@@ -1409,6 +1443,7 @@ function matchesStoredToken(
 }
 
 export class RoutingStore {
+  private readonly unsavedRoutes = new Map<string, Omit<RoutedThread, "threadId">>();
   constructor(
     private readonly kv: PoolKvStorage,
     private readonly now: () => number = Date.now,
@@ -1440,16 +1475,27 @@ export class RoutingStore {
     else await this.kv.delete(this.bypassKey(threadId));
   }
 
-  async recordRouted(threadId: string, hostId: string): Promise<void> {
-    await this.kv.set(this.routedKey(threadId), {
-      hostId,
-      routedAt: this.now(),
-    });
+  /** Nobody waits for this record. One that could not be written counts all the same and is written with the next. */
+  noteRouted(threadId: string, hostId: string): void {
+    this.unsavedRoutes.set(threadId, { hostId, routedAt: this.now() });
+    void this.saveRoutes();
+  }
+
+  async saveRoutes(): Promise<void> {
+    await Promise.all([...this.unsavedRoutes].map(async ([threadId, route]) => {
+      try {
+        await this.kv.set(this.routedKey(threadId), route);
+        if (this.unsavedRoutes.get(threadId) === route) this.unsavedRoutes.delete(threadId);
+      } catch { /* It stays in the list. */ }
+    }));
   }
 
   async listRoutedSince(cutoff: number): Promise<RoutedThread[]> {
-    const routed: RoutedThread[] = [];
+    await this.saveRoutes();
+    const unsaved = new Map(this.unsavedRoutes);
+    const routed: RoutedThread[] = [...unsaved].map(([threadId, route]) => ({ threadId, ...route }));
     for (const key of await this.kv.list("routed:")) {
+      if (unsaved.has(key.slice("routed:".length))) continue;
       const value = routedThreadSchema.parse(await this.kv.get(key));
       if (value.routedAt < cutoff) {
         await this.kv.delete(key);

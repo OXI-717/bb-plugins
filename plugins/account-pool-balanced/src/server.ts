@@ -49,6 +49,8 @@ import { describeTransportError } from "./transport-diagnostics.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { NativePollLog } from "./native-poll-log.js";
 import { createUpstreamHosts, keptOrigins, UPSTREAM_ORIGINS_ENV, type KeptOrigins } from "./upstream-hosts.js";
+import { envContributor, type Timed } from "./env-delivery.js";
+import { MissedSettings } from "./lost-turns.js";
 import { registerNetworkRetry } from "./network-retry.js";
 import { registerNativeThreadRelease } from "./native-thread-release.js";
 import { registerThreadKeyRetention } from "./thread-key-retention.js";
@@ -587,10 +589,18 @@ export function createAccountPoolPlugin(
     // bb resolves provider env with a null thread and project when it lists models.
     const isThreadBypassed = async (context: ProviderEnvScope) =>
       context.threadId !== null && (await routing.isBypassed(context.threadId));
-    const scopedHubToken = (context: ProviderEnvScope) =>
+    const scopedHubToken = (context: ProviderEnvScope, timed: Timed) =>
       context.threadId === null
-        ? hubTokens.forProject(context.hostId, context.projectId)
-        : hubTokens.forThread(context.hostId, context.projectId, context.threadId);
+        ? timed("key", hubTokens.forProject(context.hostId, context.projectId))
+        : hubTokens.forThread(context.hostId, context.projectId, context.threadId, timed);
+    bb.onDispose(() => routing.saveRoutes());
+    const missedSettings = new MissedSettings(bb.storage.kv, now);
+    const contributeEnv = envContributor(bb, missedSettings, now);
+    // On a busy server BB lets every read of its storage wait for a quiet moment, so both wait for the same one.
+    const isPooled = async (provider: PoolProvider, context: ProviderEnvScope, timed: Timed) => {
+      const [enabled, bypassed] = await timed("routing", Promise.all([operations.isRoutingEnabled(provider), isThreadBypassed(context)]));
+      return enabled && !bypassed;
+    };
     const quotas = new QuotaStore(db, now);
     const journal=new RequestJournal(path.join(bb.server.experimental_dataDir,'plugins',bb.pluginId,'request-metadata','recent.json'),now);
     await journal.initialize();
@@ -767,10 +777,10 @@ export function createAccountPoolPlugin(
       returned: ({ id, providerId }) => { if (providerId.startsWith("acp-")) threadRelease.note(id); },
     });
     if (transport !== null) {
-      bb.providers.experimental_contributeEnv("acp-oxi-devin-pool", async context => {
-        if (!(await operations.isRoutingEnabled("devin")) || await isThreadBypassed(context)) return [];
+      contributeEnv("acp-oxi-devin-pool", async (context, timed) => {
+        if (!await isPooled("devin", context, timed)) return [];
         return [
-          { name: "OXI_DEVIN_POOL_TOKEN", value: await scopedHubToken(context), reason: "Project-bound Account Pooler token" },
+          { name: "OXI_DEVIN_POOL_TOKEN", value: await scopedHubToken(context, timed), reason: "Project-bound Account Pooler token" },
           { name: "OXI_DEVIN_POOL_URL", value: { serverPath: hubBasePath(bb.pluginId) }, reason: "Account Pooler route" },
         ];
       });
@@ -872,7 +882,7 @@ export function createAccountPoolPlugin(
         return provider ? hub.quotaRefusal(threadId, provider) : null;
       },
       availableAt: (need, until, from) => hub.quotaAvailableAt(need, until, from),
-    }, homes);
+    }, homes, missedSettings);
     // BB gives it to a new agent session only; a running one keeps what it began with.
     bb.agents.contributeInstructions(({threadId}) => {
       const by = nativeSessions.startsWithoutMemory(threadId);
@@ -1249,16 +1259,11 @@ export function createAccountPoolPlugin(
       return {status: "unavailable" as const, label: "Unavailable", statusMessage: "Provider access is unavailable."};
     };
     if (transport !== null) bb.providers.experimental_contributeEnvHealth("acp-oxi-devin-pool", context => proxiedHealth("devin", context));
-    bb.providers.experimental_contributeEnv("claude-code", async (context) => {
-      if (
-        !(await operations.isRoutingEnabled("claude")) ||
-        (await isThreadBypassed(context))
-      ) {
-        return [];
-      }
-      const token = await scopedHubToken(context);
+    contributeEnv("claude-code", async (context, timed) => {
+      if (!await isPooled("claude", context, timed)) return [];
+      const token = await scopedHubToken(context, timed);
       if (context.threadId !== null) {
-        await routing.recordRouted(context.threadId, context.hostId);
+        routing.noteRouted(context.threadId, context.hostId);
       }
       return [
         {
@@ -1299,16 +1304,11 @@ export function createAccountPoolPlugin(
     bb.providers.experimental_contributeEnvHealth("claude-code", context =>
       proxiedHealth("claude", context),
     );
-    bb.providers.experimental_contributeEnv("codex", async (context) => {
+    contributeEnv("codex", async (context, timed) => {
       const external = externalCodex();
-      if (external) return external.env(context);
-      if (
-        !(await operations.isRoutingEnabled("codex")) ||
-        (await isThreadBypassed(context))
-      ) {
-        return [];
-      }
-      const token = await scopedHubToken(context);
+      if (external) return timed("external", Promise.resolve(external.env(context)));
+      if (!await isPooled("codex", context, timed)) return [];
+      const token = await scopedHubToken(context, timed);
       return [
         {
           name: "CODEX_OPENAI_BASE_URL",
@@ -1338,18 +1338,18 @@ export function createAccountPoolPlugin(
         return caller?.accountScope||(caller&&isPluginPrincipal(caller.hostId))||isLimitedClient(tokens.clientPolicy(token))?null:caller;
       },
       event=>nativePollLog.poll(event)),{auth:'none'});
-    bb.providers.experimental_contributeEnv('acp-agy',async context=>{
+    contributeEnv('acp-agy',async (context, timed) => {
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;
-        const launch=!(await operations.isRoutingEnabled('agy'))||await isThreadBypassed(context)?null:
-          catalog?await nativeSessions.catalogLaunchFor(context.hostId,context.projectId):await nativeSessions.launchFor(context);
+        const launch=!await isPooled('agy',context,timed)?null:
+          await timed('executor',catalog?nativeSessions.catalogLaunchFor(context.hostId,context.projectId):nativeSessions.launchFor(context));
         // Missing admission never restores local fallback or old gateway auth.
         return [{name:'OXI_AGY_NATIVE_REQUIRED',value:'1',reason:'Official native AGY managed by Pooler'},
           {name:'OXI_AGY_NATIVE_EXECUTOR',value:launch?.executorId??'',reason:'Explicit host and project executor'},
           {name:'OXI_AGY_NATIVE_ACCOUNT',value:launch?.accountId??'',reason:'Account of that executor: its profile and its exit'},
           {name:'OXI_AGY_NATIVE_URL',value:{serverPath:`${hubBasePath(bb.pluginId)}/native/agy`},reason:'Session admission only; no Google tokens'},
           {name:'OXI_AGY_NATIVE_CATALOG_ONLY',value:catalog?'1':'0',reason:'Catalog admission never grants task access'},
-          {name:'OXI_AGY_NATIVE_TOKEN',value:catalog?'':await scopedHubToken(context),reason:'Task credential or explicit private catalog pointer; never sent to AGY'}];
+          {name:'OXI_AGY_NATIVE_TOKEN',value:catalog?'':await scopedHubToken(context,timed),reason:'Task credential or explicit private catalog pointer; never sent to AGY'}];
       }
       // Without managed accounts the official client keeps to its own sign-in.
       return [];
@@ -1376,13 +1376,9 @@ export function createAccountPoolPlugin(
     const grokHomes = grokHomeCache((hostId, signal) =>
       browserHost.call("grokHome", {}, { hostId, timeoutMs: GROK_HOME_TIMEOUT_MS, signal })
         .then(value => browserHostContract.grokHome.output.parse(value).path));
-    bb.providers.experimental_contributeEnv("acp-grok", async (context) => {
-      if (
-        !(await operations.isRoutingEnabled("grok")) ||
-        (await isThreadBypassed(context))
-      ) return [];
-      const token = await scopedHubToken(context);
-      const grokHome = await grokHomes.get(context.hostId);
+    contributeEnv("acp-grok", async (context, timed) => {
+      if (!await isPooled("grok", context, timed)) return [];
+      const [token, grokHome] = await Promise.all([scopedHubToken(context, timed), timed("home", grokHomes.get(context.hostId))]);
       return [
         {
           name: "GROK_HOME",
@@ -1490,14 +1486,9 @@ export function createAccountPoolPlugin(
       );
     }
     for (const cursorProviderId of ["acp-oxi-cursor"]) {
-      bb.providers.experimental_contributeEnv(cursorProviderId, async (context) => {
-      if (
-        !(await operations.isRoutingEnabled("cursor")) ||
-        (await isThreadBypassed(context))
-      ) {
-        return [];
-      }
-      const token = await scopedHubToken(context);
+      contributeEnv(cursorProviderId, async (context, timed) => {
+      if (!await isPooled("cursor", context, timed)) return [];
+      const token = await scopedHubToken(context, timed);
       return [
         {
           name: "CURSOR_API_ENDPOINT",
@@ -1549,16 +1540,11 @@ export function createAccountPoolPlugin(
           { auth: "none" },
         );
       }
-      bb.providers.experimental_contributeEnv(
+      contributeEnv(
         entry.providerId,
-        async (context) => {
-          if (
-            !(await operations.isRoutingEnabled(entry.provider)) ||
-            (await isThreadBypassed(context))
-          ) {
-            return [];
-          }
-          const token = await scopedHubToken(context);
+        async (context, timed) => {
+          if (!await isPooled(entry.provider, context, timed)) return [];
+          const token = await scopedHubToken(context, timed);
           return [
             {
               name: entry.baseUrlEnv,
@@ -1583,14 +1569,9 @@ export function createAccountPoolPlugin(
       "acp-opencode-kimi",
       "acp-opencode-kimi-highspeed",
     ]) {
-      bb.providers.experimental_contributeEnv(providerId, async (context) => {
-        if (
-          !(await operations.isRoutingEnabled("kimi")) ||
-          (await isThreadBypassed(context))
-        ) {
-          return [];
-        }
-        const token = await scopedHubToken(context);
+      contributeEnv(providerId, async (context, timed) => {
+        if (!await isPooled("kimi", context, timed)) return [];
+        const token = await scopedHubToken(context, timed);
         return [
           {
             name: "OXI_KIMI_BASE_URL",
