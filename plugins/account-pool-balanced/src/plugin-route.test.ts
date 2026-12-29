@@ -220,12 +220,15 @@ describe("requests of a plugin", () => {
     expect(f.seen).toHaveLength(1);
   });
 
-  it.each(["claude", "codex"] as const)("keeps a %s conversation on one account and moves it when the account fails", async provider => {
-    const failing = new Set<string>();
+  it.each(["claude", "codex"] as const)("keeps a %s conversation on one account and moves it when the limit of the account is spent", async provider => {
+    const spent = new Set<string>(), busy = new Set<string>(), resetAt = String(Math.floor(Date.now() / 1_000) + 3_600);
+    const limit = provider === "claude"
+      ? { "anthropic-ratelimit-unified-5h-status": "rejected", "anthropic-ratelimit-unified-5h-utilization": "1", "anthropic-ratelimit-unified-5h-reset": resetAt }
+      : { "x-codex-primary-used-percent": "100", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": resetAt };
     const accountOf = ({ headers }: Seen) => String(provider === "claude" ? headers["x-api-key"] : headers["chatgpt-account-id"]);
     const f = await pool({ provider, accounts: 2, config: { routingStrategy: "balanced" }, answer: (seen, response) => {
-      if (!failing.has(accountOf(seen))) return stream(seen, response);
-      response.writeHead(429, { "content-type": "application/json", "retry-after": "3600" });
+      if (!spent.has(accountOf(seen)) && !busy.has(accountOf(seen))) return stream(seen, response);
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "3600", ...(spent.has(accountOf(seen)) ? limit : {}) });
       response.end(JSON.stringify({ error: { type: "usage_limit_reached", message: "limit" } }));
     } });
     const route = await f.routed();
@@ -240,11 +243,13 @@ describe("requests of a plugin", () => {
     await f.callRpc("account.setPriority", { accountId: f.accounts[0]!.id, priority: 50 });
     expect(await say("two")).not.toBe(home);
     expect(await say("one")).toBe(home);
-    failing.add(home);
+    spent.add(home);
     const next = await say("one");
     expect(next).not.toBe(home);
-    failing.clear();
     expect(await say("one")).toBe(next);
+    // As in chats, a conversation that began does not leave its account over a 429 that spends no limit.
+    busy.add(next);
+    expect((await (provider === "claude" ? f.claude(route, "one") : f.codex(route, "one"))).status).toBe(429);
   });
 
   it("opens no other provider and no page about quotas", async () => {
