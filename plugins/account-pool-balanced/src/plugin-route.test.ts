@@ -373,7 +373,7 @@ describe("the project that the owner gives a plugin", () => {
     await command(f, "bb-harness", "--project", "project-one");
     await command(f, "bb-harness", "--project", "project-two");
     await command(f, "bb-harness", "--off");
-    const { entries } = adminJournalPageSchema.parse(await f.callRpc("journal.list", {}));
+    const { entries } = adminJournalPageSchema.parse(JSON.parse((await f.runCli(["journal", "--json"])).stdout));
     const rows = entries.filter(entry => entry.action === "client.project").map(({ targetId, outcome, reasonCode, before, after }) => ({ targetId, outcome, reasonCode, before, after }));
     const change = (before: string | null, after: string | null) => ({ targetId: "plugin-bb-harness", outcome: "ok", reasonCode: null, before: { projectId: before }, after: { projectId: after } });
     expect(rows.slice(0, 3)).toEqual([change("project-two", null), change("project-one", "project-two"), change(null, "project-one")]);

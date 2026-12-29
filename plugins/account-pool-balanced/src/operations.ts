@@ -501,11 +501,10 @@ export class PoolOperations {
       routeTracking,
       uncertainNativeLeases,
       historyCapacity:"totalRows" in history?{rows:history.totalRows,maxRows:history.maxRows,maxBytes:history.maxBytes}:undefined,
-      hosts: status.hosts.map((token) => ({
-        ...token,
-        hostName: hostNames.get(token.hostId) ?? null,
-        project: pluginProjects?.get(token.hostId),
-      })),
+      hosts: status.hosts.map((token) => {
+        const project = pluginProjects?.get(token.hostId);
+        return { ...token, hostName: hostNames.get(token.hostId) ?? null, ...(project ? { project } : {}) };
+      }),
       accounts: status.accounts.map((account) => ({
         ...account,
         lastUsedHostName:
