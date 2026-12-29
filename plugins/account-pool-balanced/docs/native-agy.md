@@ -798,6 +798,38 @@ An automated client with a key of its own does not use the queue of BB. It gets 
 
 If the account is removed instead, its chats start elsewhere without their history, and the held messages go out too.
 
+### A pause of one machine
+
+While the launcher or the official client of a machine is replaced, nothing new should start there. Switching the accounts
+off is not meant for that: it is the owner's own setting, and a new chat then has no account at all. A pause leaves the accounts as they are.
+
+```sh
+bb pool native pause <host-id> [--minutes <1-30>] --json
+bb pool native resume <host-id> --json
+bb pool native pauses --json
+```
+
+`pause` answers when the pause is stored: `startedAt`, `until`, and how many sessions are `running` or `starting`. The machine is
+at rest when both are zero. Without `--minutes` it lasts 30 minutes. It ends by the clock, so a restart of BB neither ends nor prolongs it. Another
+`pause` can move the end back, but never beyond 30 minutes from the start, and never makes it shorter.
+
+- A message to any Antigravity chat of the machine, new or old, waits in the queue of BB (`message.dispatch`) with the time in its reason.
+- What runs finishes its answer. Idle sessions are then asked to stop, like those of a [closed account](#running-sessions-and-refusals). A chat
+  that BB had let through just before the pause may still start.
+- Model lists and readings of the quota go on.
+- An account that the owner has switched off keeps its own reason. Pooler does not move a chat because of a pause.
+- Readiness of the project says `paused` if only paused accounts could take a new chat.
+
+After the end the held messages go out by free slots, the oldest first; those that come meanwhile stand behind them. A launcher
+waits for a slot only for a limited time, so a crowd in front of it would fail.
+
+**Send now** goes past the queue. Its launch gets `503 POOL_MAINTENANCE` with `X-BB-Native-Opens-At`, and Pooler notes the chat. It then puts the
+failed turn back into the queue, where the turn waits like any other. This also happens when BB restarts in between.
+Turns sent by automations and workflows are left to these, as [above](#chats-of-a-closed-account).
+
+A client with a key of its own has no queue in BB. Its `acquire` is answered with `queued` and `wait: {reason: "paused", pausedUntil}`; it gets
+its slot after the pause if it still polls.
+
 ### Running sessions and refusals
 
 Limits apply only to new processes. A running session is never stopped for quota, so
@@ -863,6 +895,9 @@ The settings shared with other providers are in `native-agy-settings-v1`, the ti
 earlier ignore them and read everything else as before. After a rollback, accounts therefore run without
 weekly rules, personal limits, schedules and the pool's reserve cap; own caps, roles, priorities and projects stay in force.
 The settings return with the next upgrade.
+
+The pauses of machines, and the chats whose turn a pause refused, are in `native-agy-pauses-v1` for a day. An earlier release ignores
+them, so a rollback ends every pause. If the record cannot be read, no machine is paused and the log gets one warning.
 
 ## Read-only lease status
 

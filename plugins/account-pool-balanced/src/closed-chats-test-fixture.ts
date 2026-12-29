@@ -9,21 +9,23 @@ const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{vi.useRealTimers();for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
 
 type Row={type:string;seq:number;createdAt:number;data:Record<string,unknown>};
-type Message={id:string;text:string;by?:string;retryOf?:string;reason?:string};
+type Message={id:string;/** When it was sent; it keeps that while it waits. */at?:number;text:string;by?:string;retryOf?:string;reason?:string};
 type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;archivedAt:number|null;updatedAt:number;rows:Row[];
   queue:Array<Message&{waiting:string}>;delivered:string[];
   /** What the composer sends the next message with, and what BB has recorded for the last turn. */
-  model:string|null;lastModel:string|null};
+  model:string|null;lastModel:string|null;host:string};
 
 /** BB 0.52 as far as a message goes: the hook, its queue, the launch of the agent, the failed turn and its repeat. */
 export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const pool=await startNativeOwnerPool(executors);
   let host=pool.host,seq=0,silent=false,unread=false,stopFails=0,onStop:(()=>Promise<unknown>)|undefined;
   cleanups.push(()=>host===pool.host?pool.dispose():host.harness.lifecycle.dispose());
+  /** Turns that go on until `finish`, and what the pool answered to every start. */
+  const long=new Set<string>(),ends=new Map<string,()=>Promise<unknown>>(),starts:string[]=[];
   const chats=new Map<string,Chat>(),stops:string[]=[],hints:Array<[string,string|null]>=[];
   const chat=(id:string)=>{
     let found=chats.get(id);
-    if(!found)chats.set(id,found={status:'idle',title:`Chat ${id}`,projectId:'project-one',archivedAt:null,updatedAt:pool.now(),rows:[],queue:[],delivered:[],model:null,lastModel:null});
+    if(!found)chats.set(id,found={status:'idle',title:`Chat ${id}`,projectId:'project-one',archivedAt:null,updatedAt:pool.now(),rows:[],queue:[],delivered:[],model:null,lastModel:null,host:'host-one'});
     return found;
   };
   const row=(id:string,type:string,data:Record<string,unknown>)=>{const c=chat(id);c.updatedAt=pool.now();c.rows.push({type,seq:++seq,createdAt:pool.now(),data});};
@@ -32,10 +34,11 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const answers=<T>(value:T)=>{if(silent)throw Error('BB does not answer');return value;};
   const dispatch=async(id:string,message:Message,queued=false):Promise<'sent'|'queued'|'failed'|'rejected'>=>{
     const c=chat(id);
-    const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:pool.now(),payload:message.reason===undefined?{kind:'inline'}:
+    message.at??=pool.now();
+    const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:message.at,payload:message.reason===undefined?{kind:'inline'}:
       {kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}});
     const answer=await host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
-      project:{id:c.projectId},host:{id:'host-one'},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',queuedMessages:queued?[entry]:[]} as never));
+      project:{id:c.projectId},host:{id:c.host},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',queuedMessages:queued?[entry]:[]} as never));
     const at=c.queue.findIndex(waiting=>waiting.id===message.id);
     if(answer.action==='wait'){
       if(at>=0)c.queue[at]!.waiting=answer.reason;else c.queue.push({...message,waiting:answer.reason});
@@ -52,16 +55,18 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     c.status='active';c.lastModel=c.model;
     // BB resolves the instructions before it starts the agent.
     const hint=host.harness.registrations.instructionProvider!({threadId:id,projectId:c.projectId});
-    const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:'host-one',projectId:c.projectId,threadId:id});
+    const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:c.host,projectId:c.projectId,threadId:id});
     const value=(name:string)=>env.find(entry=>entry.name===name)!.value as string;
     const send=async(body:object)=>{
       const response=await host.harness.behavior.fetchHttp('POST','/native/agy',{headers:{'x-bb-account-pool-token':value('OXI_AGY_NATIVE_TOKEN')},body:JSON.stringify(body)});
-      return {code:response.status,...await response.json() as {leaseId?:string;accountId?:string}};
+      return {code:response.status,...await response.json() as {leaseId?:string;accountId?:string;state?:string}};
     };
     const reply=await send({action:'acquire',executorId:value('OXI_AGY_NATIVE_EXECUTOR'),sessionId:randomUUID()});
     if(reply.code!==200){
-      const code=/native-[a-z-]+/.exec(JSON.stringify(reply))![0];
-      row(id,'system/error',{code:'thread_command_failed',message:'Command turn.submit failed',detail:`agy: pool refused the session, httpStatus=${reply.code} code=${code}`});
+      const code=/native-[a-z-]+|POOL_MAINTENANCE/.exec(JSON.stringify(reply))![0];
+      row(id,'system/error',{code:'thread_command_failed',message:'Command turn.submit failed',
+        // The launcher has no name of its own for a pause.
+        detail:code==='POOL_MAINTENANCE'?'AGY session-refused reason=other':`agy: pool refused the session, httpStatus=${reply.code} code=${code}`});
       c.status='error';
       const {behavior}=host.harness;
       await behavior.emitThreadEvent('thread.failed',{thread:thread(id),error:null} as never);
@@ -72,9 +77,14 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     expect(value('OXI_AGY_NATIVE_ACCOUNT')).toBe(reply.accountId);
     hints.push([message.text,hint]);
     c.delivered.push(`${message.text} @ ${value('OXI_AGY_NATIVE_EXECUTOR')}`);
-    await send({action:'release',leaseId:reply.leaseId,stopped:true});
-    c.status='idle';
-    await host.harness.behavior.emitThreadEvent('thread.idle',{thread:thread(id),lastAssistantText:null} as never);
+    starts.push(`${id} ${reply.state}`);
+    const end=async()=>{
+      ends.delete(id);
+      await send({action:'release',leaseId:reply.leaseId,stopped:true});
+      c.status='idle';
+      await host.harness.behavior.emitThreadEvent('thread.idle',{thread:thread(id),lastAssistantText:null} as never);
+    };
+    if(long.has(id))ends.set(id,end);else await end();
     return 'sent';
   };
   /** BB asks the hook again for every held message, in their order. */
@@ -87,9 +97,9 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   });
   const connect=()=>{
     const {sdk}=host.harness;
-    sdk.stub('threads.get',(async({threadId}:{threadId:string})=>answers({...thread(threadId),environment:{hostId:'host-one'}})) as never);
+    sdk.stub('threads.get',(async({threadId}:{threadId:string})=>answers({...thread(threadId),environment:{hostId:chat(threadId).host}})) as never);
     sdk.stub('threads.defaultExecutionOptions',(async({threadId}:{threadId:string})=>{const {lastModel}=answers(chat(threadId));return lastModel===null?null:{model:lastModel};}) as never);
-    sdk.stub('threads.list',(async({archived}:{archived?:boolean}={})=>answers([...chats.keys()].map(id=>({...thread(id),environmentHostId:'host-one'}))
+    sdk.stub('threads.list',(async({archived}:{archived?:boolean}={})=>answers([...chats.keys()].map(id=>({...thread(id),environmentHostId:chat(id).host}))
       .filter(entry=>archived!==false||entry.archivedAt===null))) as never);
     sdk.stub('threads.events.list',(async({threadId,types,limit}:{threadId:string;types:string[];limit:string})=>unread?Promise.reject(Error('BB does not answer')):answers(chat(threadId).rows
       .filter(entry=>types.includes(entry.type)).reverse().slice(0,Number(limit)).map(entry=>({threadId,...entry})))) as never);
@@ -104,7 +114,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   };
   connect();
   const cli=(...args:string[])=>host.harness.behavior.runCli(args);
-  return {pool,chats,chat,thread,stops,hints,retry,recheck,cli,logEntries:()=>host.harness.inspection.logEntries,
+  return {long,starts,launch,finish:async(id:string)=>ends.get(id)!(),pool,chats,chat,thread,stops,hints,retry,recheck,cli,logEntries:()=>host.harness.inspection.logEntries,
     send:(id:string,text:string,by?:string)=>dispatch(id,{id:randomUUID(),text,...(by?{by}:{})}),
     /** "Send now" of BB goes past the hook, and so did every message before this release. */
     past:(id:string,text:string,by?:string)=>launch(id,{id:randomUUID(),text,...(by?{by}:{})}),

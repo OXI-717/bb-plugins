@@ -27,7 +27,7 @@ export const nativeAccountUpdateSchema = z.object({
 }).strict();
 export type NativeAccountUpdate = z.infer<typeof nativeAccountUpdateSchema>;
 
-const nativeWaitReasonSchema = z.enum(['account-capacity', 'uncertain', 'diagnostic', 'queued-ahead', 'guard-unavailable']);
+const nativeWaitReasonSchema = z.enum(['account-capacity', 'uncertain', 'diagnostic', 'queued-ahead', 'guard-unavailable', 'paused']);
 export type NativeWaitReason = z.infer<typeof nativeWaitReasonSchema>;
 
 /** Operator-facing bounded lease view: fixed fields only, never credentials or caller authority. */
@@ -65,8 +65,21 @@ export const nativeAccountSummarySchema = accountSummarySchema.extend({
 });
 export type NativeAccountSummary = z.infer<typeof nativeAccountSummarySchema>;
 
+/** Longest at once and in all; see `NATIVE_PAUSE_MAX_MS`. */
+export const nativePauseMinutesSchema = z.number().int().min(1).max(30);
+/** A pause of the accounts of one machine that goes on now. */
+export const nativePauseViewSchema = z.object({
+  hostId: z.string(), startedAt: z.number().int().nonnegative(),
+  /** It ends by itself then. */
+  until: z.number().int().nonnegative(),
+  /** Sessions that are still open, and those that were let through before it and are only starting. */
+  running: z.number().int().nonnegative(), starting: z.number().int().nonnegative(),
+}).strict();
+export type NativePauseView = z.infer<typeof nativePauseViewSchema>;
 export const nativeAccountsSchema = z.object({
   managed: z.boolean(),
+  /** Machines that start nothing new for the moment; absent without any. */
+  pauses: z.array(nativePauseViewSchema).optional(),
   selectionRevision:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   accounts: z.array(z.object({
     accountId: z.string(),

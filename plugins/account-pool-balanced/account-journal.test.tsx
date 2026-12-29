@@ -104,7 +104,7 @@ describe("one entry", () => {
     bypassed: true, selectedAccountId: ID, projectId: "proj", purpose: "autopilot", quotaException: true, accountScope: { schema: "bb-account-pool/client-account-scope/1", accountIds: [ID], egress: ref },
     clientLimits: { maxConcurrentRequests: 2, maxRequestsPer5h: null, maxRequestsPer24h: null, minAccountRemaining5hPercent: 10, minAccountRemainingWeeklyPercent: null },
     remoteUrl: url, executorId: "exec", maxConcurrentSessions: 2, managed: true, workGateway: url, leaseId: ID, releaseMode: "emergency", callerIds: ["host_one"], catalogCallerIds: [],
-    reservedSlots: 2, priorityThreadIds: ["thr_1"],
+    pauseMinutes: 15, reservedSlots: 2, priorityThreadIds: ["thr_1"],
   };
 
   it.each(["ru", "en"] as const)("gives every field a name and a readable value (%s)", lang => {
