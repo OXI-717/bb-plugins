@@ -820,7 +820,7 @@ at rest when both are zero. Without `--minutes` it lasts 30 minutes. It ends by 
 - An account that the owner has switched off keeps its own reason. Pooler does not move a chat because of a pause.
 - Readiness of the project says `paused` if only paused accounts could take a new chat.
 
-After the end the held messages go out by free slots, the oldest first; those that come meanwhile stand behind them. A launcher
+After the end the held messages go out by free slots, the oldest first; those that come meanwhile, also before BB asks for the held ones again, stand behind them. A launcher
 waits for a slot only for a limited time, so a crowd in front of it would fail.
 
 **Send now** goes past the queue. Its launch gets `503 POOL_MAINTENANCE` with `X-BB-Native-Opens-At`, and Pooler notes the chat. It then puts the

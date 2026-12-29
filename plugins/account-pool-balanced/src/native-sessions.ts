@@ -415,7 +415,7 @@ export class NativeSessions {
   private pauses:NativePauses;
   /** Chats that BB has just let through, and when. A pause that begins now does not refuse them. */
   private passed=new Map<string,{at:number;hostId:string}>();
-  /** Chats that a pause has held and that wait for a free slot now, and those that came after them. `sentAt`: when their message was sent. */
+  /** Chats that a pause holds or that wait for a free slot after it, and those that came after them. `sentAt`: when their message was sent. */
   private heldForRoom=new Map<string,{executor:Executor;sentAt:number;seen:number}>();
   /** The machine of these accounts takes sessions again. Set by the server. */
   onPauseEnded:(accountIds:string[])=>void=()=>{};
@@ -538,6 +538,10 @@ export class NativeSessions {
   }
   /** When a pause refused the last start of this chat. Only a message that went out past the queue of BB meets that. */
   refusedByPause(threadId:string){return this.pauses.refusedAt(threadId);}
+  /** BB asks about a held message every few seconds, but during a pause only at its end. */
+  private stillHeld({executor:{hostId},seen}:{executor:Executor;seen:number}){
+    return Math.max(seen,this.pauses.ended(hostId)?.until??0)+HELD_SEEN_MS>this.now();
+  }
   /** Must a message wait for the end of a pause, or for a free slot after one? Null: the pause does not concern it.
    * What a pause has held starts one after another, or the launchers would wait for a slot longer than they can. */
   async pauseHold(scope:NativeThreadScope,sentAt:number):Promise<{until:number}|{room:true}|null>{
@@ -550,13 +554,16 @@ export class NativeSessions {
       this.passed.set(threadId,{at:now,hostId:scope.hostId});
       return null;
     };
-    if(!this.state.executors.some(e=>this.pauses.active(e.hostId)||this.pauses.ended(e.hostId)))return goes();
+    if(!this.state.executors.some(e=>this.pauses.active(e.hostId)||this.pauses.ended(e.hostId))){this.heldForRoom.clear();return goes();}
     const [home,caller]=await Promise.all([this.threadHome(scope),this.asking(scope)]);
     const permitted=this.state.executors.filter(e=>this.allowed(e,scope)),own=home&&this.homeExecutor(home,scope);
     // An account that the owner has switched off answers for itself, unless the chat would move on to a paused one.
     const possible=!own?permitted:this.allowed(own,scope)?[own]:this.autoMoves()?permitted:[];
     if(possible.length&&possible.every(e=>this.paused(e))){
       this.passed.delete(threadId);this.heldForRoom.delete(threadId);
+      // Whoever comes between the end and the moment BB asks for this message again has to stand behind it.
+      const executor=own??this.choose(possible,caller);
+      if(executor)this.heldForRoom.set(threadId,{executor,sentAt,seen:now});
       return {until:Math.min(...possible.map(e=>this.pauses.active(e.hostId)!.until))};
     }
     if(own&&!this.allowed(own,scope)){this.heldForRoom.delete(threadId);return null;}
@@ -567,7 +574,7 @@ export class NativeSessions {
     if(this.threadLeases(scope).some(l=>l.executor.id===executor.id)||this.launchRefusal(executor,caller,own!==undefined))return goes();
     const {accountId}=executor,held=sentAt<(this.pauses.ended(executor.hostId)?.until??-Infinity);
     const earlier=[...this.heldForRoom].some(([other,entry])=>other!==threadId&&entry.executor.accountId===accountId&&
-      entry.seen+HELD_SEEN_MS>now&&entry.sentAt<sentAt);
+      this.stillHeld(entry)&&entry.sentAt<sentAt);
     if(!held&&!earlier&&!this.heldForRoom.has(threadId))return goes();
     if(this.hasRoom(executor,caller)&&(!earlier||this.isPriority({kind:'task',executor,caller}))){
       if(this.plans.size<MAX_LEASES)this.plans.set(planKey(caller),{threadId,executorId:executor.id,accountId,until:now+PLAN_MS});
@@ -2586,7 +2593,7 @@ export class NativeSessions {
     // An unconfirmed stop or a probe holds the whole account: another free slot would not help.
     if(same.some(l=>l.kind!=='catalog'&&(this.effectiveState(l,now)==='uncertain'||(l.kind==='diagnostic'&&l.state==='active'))))return 0;
     const lane=same.filter(l=>l.kind!=='catalog');
-    const held=[...this.heldForRoom.values()].filter(({executor,seen})=>executor.accountId===accountId&&seen+HELD_SEEN_MS>now).filter(({executor})=>{
+    const held=[...this.heldForRoom.values()].filter(entry=>entry.executor.accountId===accountId&&!this.paused(entry.executor)&&this.stillHeld(entry)).filter(({executor})=>{
       const {active,capacity}=this.occupancy({kind:'task',executor,caller:{hostId:executor.hostId,projectId:null}},lane);
       return active>=capacity;
     }).length;

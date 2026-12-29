@@ -244,6 +244,22 @@ describe('a session that is running or starting when the pause begins',()=>{
     f.chat('thread-one').status='idle';
     expect(await poll()).toMatchObject({stopIfIdle:true});
   });
+  it('gives its place to a chat that waits for one, not to those that a pause holds on another machine',async()=>{
+    const f=await bb({executors:[EXECUTOR,{...SECOND_EXECUTOR,accountId:EXECUTOR.accountId}]});
+    await slots(f,2);
+    const ids=['thread-one','thread-two'],warm=await Promise.all(ids.map(threadId=>f.pool.admit({hostId:'host-one',projectId:'project-one',threadId})));
+    for(const id of ids){f.chat(id).status='idle';f.chat(id).rows.push({type:'client/turn/requested',seq:0,createdAt:f.pool.now(),data:{requestId:'r'}});}
+    const asked=async()=>(await Promise.all(warm.map(async session=>(await (await session.poll({'x-bb-native-stop-if-idle':'1'})).json() as {stopIfIdle?:true}).stopIfIdle))).filter(Boolean).length;
+    expect(await asked()).toBe(0);
+    await pause(f,20,'host-two');
+    f.chat('there').host='host-two';
+    expect(await f.send('there','hello')).toBe('queued');
+    f.long.add('here');
+    expect(await f.send('here','hello')).toBe('sent');
+    await settle();
+    expect(await asked()).toBe(1);
+    expect(await asked()).toBe(1);
+  });
 });
 
 describe('after a pause',()=>{
@@ -266,6 +282,28 @@ describe('after a pause',()=>{
     for(const id of ['b','c','d','e','later']){await f.finish(id);f.pool.advance(5_000);await f.recheck();}
     expect(f.starts.join()).toBe([...ids,'later'].map(id=>`${id} active`).join());
     expect([...f.chats.values()].every(chat=>chat.status==='idle'&&!chat.queue.length)).toBe(true);
+  });
+  it('lets nobody pass those it has held before BB asks for them again',async()=>{
+    const f=await only();
+    await pause(f);
+    f.long.add('a');await f.send('a','hello');f.pool.advance(1_000);await f.send('b','hello');
+    f.pool.advance(20*MINUTE);
+    // The slot is free, and BB has not come round to the held messages yet.
+    for(const id of ['c','d'])expect(await f.send(id,'hello')).toBe('queued');
+    expect(f.waiting('c')[0]![1]).toBe(ROOM_REASON);
+    expect(f.starts).toEqual([]);
+    await f.recheck();
+    expect(f.starts).toEqual(['a active']);
+    await f.finish('a');f.pool.advance(5_000);await f.recheck();
+    expect(f.starts).toEqual(['a active','b active','c active','d active']);
+  });
+  it('does not wait for a held message that its owner has deleted',async()=>{
+    const f=await only();
+    await pause(f);await f.send('a','hello');f.chat('a').queue.splice(0);
+    f.pool.advance(MINUTE);await resume(f);
+    expect(await f.send('b','hello')).toBe('queued');
+    f.pool.advance(16_000);await f.recheck();
+    expect(f.starts).toEqual(['b active']);
   });
   it('sends new chats straight on again when nothing waits any more',async()=>{
     const f=await only();
