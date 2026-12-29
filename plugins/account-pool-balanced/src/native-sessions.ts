@@ -1412,7 +1412,7 @@ export class NativeSessions {
     if(!ahead)return used<capacity;
     const planned=[...this.plans.values()].filter(plan=>plan.accountId===accountId&&plan.until>now&&plan.threadId!==caller.threadId&&
       !lane.some(l=>l.caller.threadId===plan.threadId)).length;
-    return used+lane.filter(l=>l.state==='queued').length+planned<capacity;
+    return used+lane.filter(l=>l.state==='queued'&&!exclusiveHold(l,lane)).length+planned<capacity;
   }
   /** One answer for an ordinary session, for the owner and the interface. */
   private accountAdmission(executor:Executor,chat?:{projectId:string|null;begun:boolean},group?:NativeModelGroup|null):NativeAccountAdmission{
@@ -2572,7 +2572,8 @@ export class NativeSessions {
     // the other places. Its own place stays taken, and discovery waits for its own stop.
     const exclusive=exclusiveHold(lease,same)!==undefined;
     // Waiters created at capacity 1 may already share a thread with a task that holds a place.
-    const ready=lane.filter(l=>l.state==='queued'&&!this.guardWaiting.has(l.id)&&!this.pausedLease(l)&&!this.quotaRefusal(l)&&(
+    // One that must run alone keeps nobody behind it while an unconfirmed stop is in its way.
+    const ready=lane.filter(l=>l.state==='queued'&&!exclusiveHold(l,same)&&!this.guardWaiting.has(l.id)&&!this.pausedLease(l)&&!this.quotaRefusal(l)&&(
       l.kind!=='task'||l.caller.threadId===undefined||
       !lane.some(task=>task.state!=='queued'&&task.kind==='task'&&sameChat(task,l))
     ));

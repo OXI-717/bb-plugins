@@ -203,6 +203,28 @@ describe('a session whose stop nobody has confirmed',()=>{
     expect(launch).toHaveBeenCalledOnce();
   });
 
+  it('leaves the free places to ordinary chats while an unlock waits for its end',async()=>{
+    const target=await pool(3),{sessions}=target;
+    (sessions as unknown as {validateExecution:unknown}).validateExecution=()=>{};
+    await sessions.configure({...b,execution:{runtimeId:'runtime-one',gatewayId:'gateway-one',runtimeSha256:'a'.repeat(64),profile:{id:'fixture-exit',version:1}},
+      unlock:{profile:'fixture-profile',operation:'prepared-native-keyring-unlock'}});
+    await target.lose(await target.start(a,chat(a,'thread-lost'),unit('1')));
+    const locked=chat(b,'thread-locked'),{body}=await target.acquire(b,locked);
+    expect(body).toMatchObject({state:'queued',wait:{reason:'uncertain'}});
+    await target.start(a,chat(a,'thread-two'));
+    // It has no claim on the last place either when an account is chosen for a new chat.
+    const room=()=>(sessions as unknown as {hasRoom:(executor:unknown,caller:NativeCaller)=>boolean}).hasRoom(a,chat(a,'thread-three'));
+    expect(room()).toBe(true);
+    const three=await target.start(a,chat(a,'thread-three'));
+    expect((await target.poll(locked,body.leaseId)).body).toMatchObject({state:'queued',wait:{reason:'uncertain',active:2,capacity:3}});
+    // Once the stop is confirmed, it is the first in the queue again.
+    expect(await sessions.reconcileNativeProcesses(stopped)).toBe(1);
+    expect(room()).toBe(false);
+    expect((await target.acquire(a,chat(a,'thread-four'))).body).toMatchObject({state:'queued',wait:{reason:'queued-ahead'}});
+    expect((await target.poll(locked,body.leaseId)).body.state).toBe('active');
+    expect(await target.state(three)).toBe('active');
+  });
+
   it('holds the whole account for an unfinished unlock',async()=>{
     const target=await pool(3);
     const lost=await target.start(a,chat(a,'thread-lost'));
