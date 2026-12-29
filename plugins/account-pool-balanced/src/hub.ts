@@ -1954,7 +1954,15 @@ export class AccountPoolHub {
             signal.throwIfAborted();
           }
           try {
-            const sent = parsed.forAccount(selected.account, secret);
+            const rewriting = this.largeRequests.unpacking(hostId, signal);
+            let sent: Uint8Array;
+            try {
+              const made = parsed.forAccount(selected.account, secret, { turn: rewriting.turn, signal });
+              sent = made instanceof Uint8Array ? made : await made;
+            } catch (error) {
+              selected.placed();
+              throw error;
+            } finally { rewriting.release(); }
             const opening = this.fetchUpstream(
               request,
               sent,
