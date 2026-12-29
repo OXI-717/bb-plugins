@@ -6,7 +6,7 @@ If a host cannot be read, running protected threads stop only after 90 seconds o
 
 Optional global suspension for built-in Codex and Claude plugins requires explicit opt-in and automatically restores only confirmed Guard-owned disables after VPN recovers across all selected hosts. `Send-now` bypasses admission queuing; active connections and bridge processes are not guaranteed to terminate immediately. See [operations and limits](docs/operations.md) and the [shared UI standard](../../docs/plugin-ui-standard.md). Built from the public BB Plugin SDK; state reading follows Account Pooler policy (MIT).
 
-VPN Guard controls BB dispatch and pool admission; it does not replace an OS-level network kill switch. It works on its own or with Account Pool, and needs no external automation controller. Every protected machine needs a trusted writer of its VPN state, described in [operations](docs/operations.md).
+VPN Guard controls BB dispatch and pool admission; it does not replace an OS-level network kill switch. It works on its own or with Account Pool, and needs no external automation controller. Every protected machine needs a trusted writer of its VPN state. On macOS, Guard also recognizes INCY, Happ and a Tailscale exit node by itself. Both are described in [operations](docs/operations.md).
 
 ## Install
 

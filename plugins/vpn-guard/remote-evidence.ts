@@ -41,7 +41,7 @@ export function judgeEvidence(result:HostState):HostState {
   const fresh=(at:number|null,ttl:number)=>evidenceTimestampIsFresh(at,now,ttl);
   let reason:string|null=null;
   if(evidence?.assurance==='system_ipv4') {
-    if(result.state!=='connected'||evidence.state!=='connected'||evidence.reason!=='ok'||!['incy','tailscale'].includes(evidence.source??'')||evidence.probeAt!==null)reason='invalid_evidence';
+    if(result.state!=='connected'||evidence.state!=='connected'||evidence.reason!=='ok'||!['incy','tailscale','happ'].includes(evidence.source??'')||evidence.probeAt!==null)reason='invalid_evidence';
     else if(!fresh(evidence.updatedAt,10_000))reason='file_stale_or_schema';
   }
   if(evidence&&evidence.assurance==='verified_ipv4') {

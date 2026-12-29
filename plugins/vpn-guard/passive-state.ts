@@ -3,8 +3,9 @@ import {z} from 'zod';
 import {isIP} from 'node:net';
 import {platform} from 'node:os';
 import {lstat} from 'node:fs/promises';
+import {happSnapshot} from './happ-state.js';
 import type {VpnEvidence as FileVpnEvidence} from './vpn-evidence.js';
-export type VpnEvidence=Omit<FileVpnEvidence,'assurance'> & {assurance:FileVpnEvidence['assurance']|'system_ipv4';source?:'incy'|'tailscale'};
+export type VpnEvidence=Omit<FileVpnEvidence,'assurance'> & {assurance:FileVpnEvidence['assurance']|'system_ipv4';source?:'incy'|'tailscale'|'happ'};
 
 // Only OS observations: no shell, network probes, VPN controls or state files.
 export type Reader=(file:string,args:string[],signal?:AbortSignal)=>Promise<string>;
@@ -28,6 +29,9 @@ async function snapshot(read:Reader) {
   const core=processes.split('\n').find(line=>/^\s*[1-9][0-9]*\s+/.test(line)&&(/\s\/Applications\/[^\n]+\/resources\/bin\/xray\s*$/.test(line)||/\s\/Applications\/(?:incy|INCY)\.app\/Contents\/MacOS\/(?:incy|INCY)\s*$/.test(line)));
   if(tunnel==='utun244'&&core)return {source:'incy' as const,epoch:core.trim(),tunnel};
   if(iface(trafficRoute)!==tunnel)return null;
+  // Happ is asked only while its tunnel runs. When it cannot prove itself, Tailscale still may.
+  const happ=await happSnapshot(read,tunnel,processes).catch(()=>null);
+  if(happ)return happ;
   const raw=await read(TAILSCALE,['status','--json']).catch(()=>'');
   const schema=z.object({BackendState:z.string(),ExitNodeStatus:z.object({ID:z.string(),Online:z.boolean()}).nullable().optional(),Self:z.object({TailscaleIPs:z.array(z.string())})});
   let status:z.infer<typeof schema>;
@@ -54,7 +58,8 @@ export async function readPassiveState(read:Reader=readCommand,os=platform(),now
 }
 
 // Existing INCY proof remains authoritative, including a failed probe or stale writer.
-// Tailscale is a different active route; it does not consume INCY's proof file.
+// Tailscale is a different active route; it does not consume INCY's proof file. Happ, like
+// passive INCY, counts only on a machine without that file.
 export async function selectVpnEvidence(file:string,stored:VpnEvidence,read=readPassiveState):Promise<VpnEvidence> {
   // The host has already validated this file proof. Only the fallback needs OS commands.
   if(stored.state==='connected'&&stored.assurance==='verified_ipv4')return stored;
