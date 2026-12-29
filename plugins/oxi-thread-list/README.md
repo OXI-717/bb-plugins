@@ -24,12 +24,12 @@ three choices: inherit the global setting, group by machine, or show no machine
 groups. Other projects keep their own choices. These settings are shared between
 clients of the same BB server, like the original list preferences.
 
-The texts this plugin adds, such as thread roles, machine groups, **Restart session** and
-**Check executor admission**, are available in Russian and English. They follow the
-browser language: Russian for a Russian browser, English for any other. **Language** in a
-sidebar header menu changes it. The choice is kept in this browser, applies at once and is
-shared with the other OXI plugins that have both languages. The names that come with BB's
-own list stay English, and messages sent to an agent do not depend on the language.
+The texts this plugin adds, such as thread roles, machine groups and **Restart
+session**, are available in Russian and English. They follow the browser language:
+Russian for a Russian browser, English for any other. **Language** in a sidebar header
+menu changes it. The choice is kept in this browser, applies at once and is shared with
+the other OXI plugins that have both languages. The names that come with BB's own list
+stay English, and messages sent to an agent do not depend on the language.
 
 Only root branches are assigned to a machine group. A child on another host stays
 under its parent, with its own existing machine icon. Roots with no host appear
@@ -59,13 +59,6 @@ session. A parent can inherit the warning from a descendant. Resume acts only
 on the selected session: it retries a failed turn or sends a continuation after
 a manual stop. The same action appears in the thread header. BB can fold header
 actions into its menu on narrow screens.
-
-For a native Antigravity (`acp-agy`) thread, open its actions menu and choose
-**Check executor admission**. Session Tree checks the selected thread,
-project and environment host with Account Pooler. For an uncertain admission,
-Pooler checks the specific lease and can release it after verifying the stop.
-An absent admission leaves process status unknown. The action reports the
-result even when the sidebar is closed.
 
 When a session hangs in Thinking or Working, choose **Restart session** in
 its actions menu: the sidebar row menu, its right-click menu, the compact
@@ -319,18 +312,17 @@ together, preserve the license, rerun all tests against the pinned published SDK
 and inspect desktop and phone screenshots. Do not replace files from an installed
 BB bundle or copy workspace dependencies into the published manifest.
 
-### Checking the admission dialog themes
+### Checking the restart dialog themes
 
 After building the plugin, run `npm run preview:build` in the plugin directory.
 The preview selects its light or dark palette from `?theme=light` or
 `?theme=dark`. To test with the installed BB stylesheet, pass
 `-- --theme <bb-stylesheet.css>` to the preview build.
-`uv run --with playwright python preview/check-admission.py <output-directory>`
-checks the dialog in Chromium, saves both screenshots, and tests for pixels
-showing through the panel. Use `--chromium <executable>` for an existing browser.
-`preview/check-restart.py <output-directory>` does the same for the restart
-confirmation in light, dark and phone widths, and checks that recovery starts
-unchecked. `preview/check-language.py <output-directory>` opens the list, the role
+`uv run --with playwright python preview/check-restart.py <output-directory>`
+checks the restart confirmation in Chromium in light, dark and phone widths,
+saves screenshots, and checks that recovery starts unchecked. Use
+`--chromium <executable>` for an existing browser.
+`preview/check-language.py <output-directory>` opens the list, the role
 menu and the restart confirmation in Russian and English, and checks that a change of
 the language reaches another open tab.
 

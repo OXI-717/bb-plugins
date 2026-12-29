@@ -35,7 +35,7 @@ const { experimental_useAppPanel, useBbNavigate, useSdk } = await import(
 const List = app.threadLists[0]!.component;
 const RoleMenu = app.threadHeaderActions.find(({ id }) => id === "conductor")!.component;
 const overlays = app.appOverlays.map(({ id, component }) => ({ id, Overlay: component }));
-const own = ["continue-header", "check-executor-admission", "restart-session"].map(
+const own = ["continue-header", "restart-session"].map(
   (id) => app.threadActions.find((action) => action.id === id)!,
 );
 const cyrillic = /[а-яё]/i;
@@ -95,16 +95,10 @@ function renderEverything() {
     sdk: {
       threads: {
         events: { list: sdkResult([]) },
-        get: sdkResult({
-          ...failed, environmentId: failed.environment!.id, deletedAt: null, visibility: "visible",
-          environment: { id: failed.environment!.id, projectId: "proj_alpha", hostId: laptop.id },
-        }),
       },
       plugins: {
-        callRpc: async ({ method, outputSchema }) => outputSchema.parse(
-          method === "native.threadRecovery"
-            ? { state: "absent" }
-            : { config: { enabled: true, hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } } } },
+        callRpc: async ({ outputSchema }) => outputSchema.parse(
+          { config: { enabled: true, hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } } } },
         ),
       },
     },
@@ -192,16 +186,11 @@ it("shows no Russian on the English page, in its menus, dialogs and messages", a
   fireEvent.click(action("restart-session"));
   await screen.findByText("Restart the session?");
   expect(russianTexts()).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-  fireEvent.click(action("check-executor-admission"));
-  await screen.findByText(copy.en.admission.results.absent);
-  expect(russianTexts()).toEqual([]);
-  // The open report follows the language too.
+  // The open dialog follows the language too.
   act(() => chosenInAnotherPlugin("ru"));
-  expect(screen.getByText(copy.ru.admission.results.absent)).toBeTruthy();
+  expect(screen.getByText(copy.ru.restart.question)).toBeTruthy();
   act(() => chosenInAnotherPlugin("en"));
-  fireEvent.click(screen.getByText("Close"));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
   for (const recovery of ["sent", "failed", "unconfirmed"] as const) reportRestartOutcome({ ok: true, recovery });
   reportRestartOutcome({ ok: false, reason: "stop-failed" });

@@ -276,7 +276,6 @@ it("names our own actions in Russian although their titles are English", async (
   ).toEqual([
     "Move to section",
     "Продолжить",
-    "Проверить допуск исполнителя",
     "Перезапустить сессию",
     "Hide",
   ]);

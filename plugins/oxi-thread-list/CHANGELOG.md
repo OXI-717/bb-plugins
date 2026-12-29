@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+The thread menu no longer has **Check executor admission**, and its report dialog is gone. **Restart session** is unchanged. A row action setting that still names the removed action is safe: the row skips it, and the row action editor shows its key until you replace or hide it.
+
 ## 0.1.14
 
 Thread roles, machine groups and marks, **Continue**, **Restart session** and **Check executor admission** are available in Russian and English, with their dialogs and messages. They follow the browser language: Russian for a Russian browser and English for any other. **Language** in a sidebar header menu changes it. The choice applies at once and is shared with the other OXI plugins and open tabs (#605).
