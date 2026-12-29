@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {taskContract,assignmentSchema} from './task-contract.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import { CodedError, errorCode, isBudgetRefusal, opReason, takeUpstreamCalls } from './errors.js';
+import { CodedError, errorCode, errorDetail, isBudgetRefusal, opReason, takeUpstreamCalls } from './errors.js';
 import {budgetState, createBudget, totalAvailable, type State} from './budget.js';
 import {cacheSettings, limitSettings, projectLimits, totalLimits} from './limits.js';
 import {changedVaults, upstreamCost} from './upstream.js';
@@ -450,6 +450,10 @@ export default function plugin(bb: BbPluginApi) {
         if (error instanceof OperationFailure) return error.code;
         return errorCode(error) ?? 'unclassified';
     };
+    const failureCause = (error: unknown) => {
+        const detail = errorDetail(error);
+        return {reason: failureReason(error), ...(detail ? {detail} : {})};
+    };
     const sessionHostsSchema = z.record(z.string().min(1).regex(cardText), z.string().regex(/^\/[^\0]*$/).regex(cardText)).refine(x => Object.keys(x).length > 0 && Object.keys(x).length <= 6, 'list one to six machines');
     async function automate(projectIds: string[], profile: string, executionHostId: string, sessionHosts: Record<string, string>, ctx: OperationContext, resumeOnly = false, options: {reissue?: boolean; expiresIn?: string} = {}) {
         const {reissue = false, expiresIn} = options;
@@ -530,7 +534,7 @@ export default function plugin(bb: BbPluginApi) {
             const plans = new Map(await Promise.all(projects.map(async p => [p.projectId, (await bb.storage.kv.get<{plan: string}>(planKey(p.projectId)))?.plan] as const)));
             const resumable = reissue ? [] : projects.filter(p => p.accounts.every(a => !!saved[p.projectId]?.[a.profile]) && plans.get(p.projectId) === plan);
             const fresh = projects.filter(p => !resumable.includes(p));
-            const resumedRows: {projectId: string; state: 'configured' | 'needs-review'; vaultId?: string; resumed?: boolean; stage?: AutomationStage; reason?: string}[] = [];
+            const resumedRows: {projectId: string; state: 'configured' | 'needs-review'; vaultId?: string; resumed?: boolean; stage?: AutomationStage; reason?: string; detail?: string}[] = [];
             if (resumable.length) {
                 const resumed = await journal.run('automate', profile, ctx, async progress => {
                     await progress('running');
@@ -543,7 +547,7 @@ export default function plugin(bb: BbPluginApi) {
                             if (!vault || scopes.some(x => x.vaults.length !== 1 || x.vaults[0].id !== vault.id) || vault.name !== project.name + ' — Automation') throw new CodedError('scope-differs', 'Service account scope differs from the automation vault');
                             await activate(project, tokens, {vaultId: vault.id, vaultName: vault.name}, next => {stage = next;});
                             resumedRows.push({projectId: project.projectId, state: 'configured', vaultId: vault.id, resumed: true});
-                        } catch (error) {resumedRows.push({projectId: project.projectId, state: 'needs-review', resumed: true, stage, reason: failureReason(error)});}
+                        } catch (error) {resumedRows.push({projectId: project.projectId, state: 'needs-review', resumed: true, stage, ...failureCause(error)});}
                     }
                     return JSON.stringify({projects: resumedRows});
                 }, 'Продолжение автоматического доступа: ' + resumable.map(p => p.name).join(', '));
@@ -565,7 +569,7 @@ export default function plugin(bb: BbPluginApi) {
                 await requireCredentialHost(route, ctx);
                 await requireHost(executionHostId, 'execution', ctx);
                 await progress('running', true);
-                const rows: {projectId: string; state: 'configured' | 'needs-review'; vaultId?: string; recoveredTokens?: number; stage?: AutomationStage; reason?: string}[] = [];
+                const rows: {projectId: string; state: 'configured' | 'needs-review'; vaultId?: string; recoveredTokens?: number; stage?: AutomationStage; reason?: string; detail?: string}[] = [];
                 for (const project of fresh) {
                     if (ctx.signal?.aborted) throw new Error('Automatic access setup interrupted');
                     let stage: AutomationStage = 'issue';
@@ -576,7 +580,7 @@ export default function plugin(bb: BbPluginApi) {
                         if (project.accounts.some(a => !tokens.get(a.profile)) || tokens.size !== project.accounts.length) throw new CodedError('accounts-differ', 'Issued accounts differ from the request');
                         await activate(project, tokens, {vaultId: issued.vaultId, vaultName: issued.vaultName}, next => {stage = next;});
                         rows.push({projectId: project.projectId, state: 'configured', vaultId: issued.vaultId, recoveredTokens: issued.accounts.filter(a => a.recovered).length});
-                    } catch (error) {rows.push({projectId: project.projectId, state: 'needs-review', stage, reason: failureReason(error)});}
+                    } catch (error) {rows.push({projectId: project.projectId, state: 'needs-review', stage, ...failureCause(error)});}
                 }
                 return JSON.stringify({projects: [...resumedRows, ...rows]});
             }, 'Автоматический доступ агентов: ' + title(cardCopy.ru));

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.33
+
+- Setting up agent access works again with recent versions of 1Password CLI (seen with 2.40 and 2.41). They word the refusal of a write by a read-only account differently and exit with 12, so the check of the reader ended with `probe-inconclusive`. Only the exact text of the refusal counts, and only when the test item did not appear; any other failure still blocks activation.
+- Projects left in `needs-review` for this reason can be finished with `bb oxi-op automate --resume-only`: it uses the saved tokens and issues no new accounts.
+- A project that needs review now also has `detail`, a fixed code of the step that failed, for example `item-create-exit-12` or `vault-create-exit-1`. It never contains the output of the CLI.
+
 ## 0.1.32
 
 - Command output conceals a key also in base64 (standard and URL-safe, with or without padding, inside a longer encoded text), hexadecimal, percent-encoded and JSON-escaped form, and at the cut end of a long output. Values shorter than 6 bytes are concealed only as they are, so that ordinary output stays readable.

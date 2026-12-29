@@ -21,8 +21,10 @@ export class CodedError extends Error {
         readonly code: string,
         message: string,
         readonly reason?: OpFailure,
+        /** Which step failed and how, as a fixed code: never provider text. */
+        readonly detail?: string,
     ) {
-        super('[' + code + '] ' + (reason ? '[op:' + reason + '] ' : '') + message);
+        super('[' + code + '] ' + (reason ? '[op:' + reason + '] ' : '') + (detail ? '[detail:' + detail + '] ' : '') + message);
     }
 }
 const codeTag = /\[([a-z0-9-]{1,40})\]/;
@@ -32,6 +34,10 @@ export function opReason(error: unknown) {
     const code = error instanceof Error ? codeTag.exec(error.message) : null;
     const tag = code ? /^ \[op:([a-z-]+)\]/.exec(code.input.slice(code.index + code[0].length))?.[1] : undefined;
     return opFailureKinds.find((kind) => kind === tag);
+}
+export function errorDetail(error: unknown) {
+    const code = error instanceof Error ? codeTag.exec(error.message) : null;
+    return code ? /^(?: \[op:[a-z-]+\])? \[detail:([a-z0-9-]{1,40})\]/.exec(code.input.slice(code.index + code[0].length))?.[1] : undefined;
 }
 
 export class OpError extends CodedError {
@@ -43,6 +49,9 @@ export class OpError extends CodedError {
         super(code, (status === undefined ? '' : 'process exit ' + status + ' ') + 'output suppressed', kind);
     }
 }
+/** `item-create-exit-12`: the op command, the kind of failure and the exit status, without its output. */
+export const stepDetail = (step: string, error: unknown) =>
+    step + '-' + (error instanceof OpError ? error.kind + (error.status === undefined ? '' : '-' + Math.abs(error.status)) : 'failed');
 // Name why a key could not be read without repeating anything the provider or the item said.
 export const keyReadFailure = (error: unknown, message: string, fallback: string) =>
     error instanceof CodedError ? new CodedError(error.code, message, error.reason) : new CodedError(fallback, message);

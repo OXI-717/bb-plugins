@@ -788,6 +788,25 @@ test('write proof fails closed on arbitrary create failures and malformed respon
   await assert.rejects(probeServiceScope(run,{},'v'),e=>e.code==='probe-inconclusive');
  }
 });
+test('an inconclusive probe and a failed vault setup name the step without provider text',async()=>{
+ const {errorDetail}=await import('./dist/test/errors.js');
+ const probe=(failing,error)=>probeServiceScope(async(_b,args)=>{
+  if(args[0]==='vault')return '[{"id":"v"}]';
+  if(args[1]===failing)throw error;
+  if(args[1]==='list')return '[]';
+  if(args[1]==='template')return '{"category":"LOGIN","fields":[{"id":"username"},{"id":"password"}]}';
+  if(args[1]==='create')return '{"id":"item"}';
+  return JSON.stringify({id:'item'});
+ },{},'v');
+ const named=detail=>e=>e.code==='probe-inconclusive'&&errorDetail(new Error('Host call failed: '+e.message))===detail&&!e.message.includes('synthetic-canary');
+ await assert.rejects(probe('create',new OpError('exit',12)),named('item-create-exit-12'));
+ await assert.rejects(probe('create',new OpError('timeout')),named('item-create-timeout'));
+ await assert.rejects(probe('template',new OpError('exit',9)),named('item-template-exit-9'));
+ await assert.rejects(probe('create',new Error('synthetic-canary')),named('item-create-failed'));
+ await assert.rejects(provisionProjectVault(async(_b,args)=>{if(args[1]==='create')throw new OpError('exit',1);return '[]';},{},'target','Example'),
+  e=>e.code==='op-exit'&&e.reason==='exit'&&errorDetail(e)==='vault-create-exit-1');
+ assert.equal(errorDetail(new Error('[key-field] Key "[detail:forged]" is missing')),undefined);
+});
 test('op failures have safe distinct types',async()=>{
  for(const [command,args,kind] of [
   ['synthetic-missing-program',[],'spawn'],
@@ -862,6 +881,16 @@ test('op diagnostics are bounded, typed and never echoed',async t=>{
  const message='You do not have permission to perform this action';
  for(const [text,kind] of [[message,'write-denied'],['synthetic-canary '+message,'exit'],[message+'\nsynthetic-canary','exit']])
   await assert.rejects(runProcess(file,['item','create'],{DIAGNOSTIC:text}),e=>e.kind===kind&&!e.message.includes('synthetic-canary'));
+ // Recent op versions name the refusal by its own number and exit with 12 instead of 1.
+ await writeFile(file,'#!'+process.execPath+'\nconsole.error(process.env.DIAGNOSTIC);process.exit(Number(process.env.STATUS))',{mode:0o700});
+ const stamp='[ERROR] 2026/01/02 03:04:05 ',numbered='(101) '+message;
+ for(const [text,status,args,kind] of [
+  [stamp+numbered+' ',12,['item','create'],'write-denied'],[stamp+'Permission: '+numbered,12,['item','create'],'write-denied'],
+  [stamp+numbered,1,['item','create'],'write-denied'],
+  [stamp+numbered,2,['item','create'],'exit'],[stamp+numbered,12,['item','list'],'exit'],
+  [stamp+numbered+': synthetic-canary',12,['item','create'],'exit'],[stamp+numbered+'\nsynthetic-canary',12,['item','create'],'exit'],
+  [stamp+'(102) '+message,12,['item','create'],'exit'],[stamp+'synthetic-canary',12,['item','create'],'exit'],['',12,['item','create'],'exit'],
+ ])await assert.rejects(runProcess(file,args,{DIAGNOSTIC:text,STATUS:String(status)}),e=>e.kind===kind&&!e.message.includes('synthetic-canary'),text+' / '+status);
  const {createServer}=await import('node:net');
  const socket=join(dir,'s');
  let reply;

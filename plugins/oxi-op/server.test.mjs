@@ -6,6 +6,11 @@ import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import {loadPluginApp} from '@get-bb/plugin-sdk/testing/app';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {experimental_createHostEntryHarness} from '@get-bb/plugin-sdk/testing/host';
+import hostEntry from './dist/test/host.js';
 import plugin from './dist/test/server.js';
 import {createJournal, completionText, cancelledOutcome} from './dist/test/journal.js';
 import {routeSchema} from './dist/test/contract.js';
@@ -1242,6 +1247,48 @@ test('tokens saved by an earlier approval are resumed on the server without a ne
  assert(calls.every(c=>c.hostId==='linux-server'&&c.method!=='issueServiceAccounts'));
  assert.deepEqual(calls.filter(c=>c.method==='describeScope').map(c=>c.input.serviceAccountToken).sort(),['synthetic-p-one-intake','synthetic-p-one-routine']);
  assert.equal(JSON.parse((await h.behavior.runCli(['status','--profile','routine'],{...context,projectId:'p-one'})).stdout).vaultId,'vault-p-one');
+});
+test('resume-only finishes from saved tokens once the refusal of the reader is recognised',async t=>{
+ // The real host code runs against a synthetic op; the test answers only the issuing call.
+ const dir=await mkdtemp(join(tmpdir(),'example-resume-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const op=join(dir,'op'),refusal=join(dir,'refusal');
+ await writeFile(op,'#!'+process.execPath+String.raw`
+const fs=require('node:fs'),path=require('node:path'),args=process.argv.slice(2),token=process.env.OP_SERVICE_ACCOUNT_TOKEN;
+const file=path.join(__dirname,'items'),items=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):[];
+const save=x=>fs.writeFileSync(file,JSON.stringify(x)),say=x=>process.stdout.write(JSON.stringify(x));
+fs.appendFileSync(path.join(__dirname,'log'),args.slice(0,2).join(' ')+'\n');
+if(args[0]==='vault')say([{id:'vault-p-one',name:'Example p-one — Automation'}]);
+else if(args[1]==='list')say(items.map(({id,title})=>({id,title})));
+else if(args[1]==='template')say({category:'LOGIN',fields:[{id:'username'},{id:'password'}]});
+else if(args[1]==='get')say(items.find(x=>x.id===args[2]));
+else if(args[1]==='delete')save(items.filter(x=>x.id!==args[2]));
+else if(args[1]==='create'&&token.endsWith('intake')){
+ const item={...JSON.parse(fs.readFileSync(args[args.indexOf('--template')+1],'utf8')),id:'example-item',vault:{id:'vault-p-one'}};
+ save([...items,item]);say({id:item.id});
+}else{process.stderr.write(fs.readFileSync(path.join(__dirname,'refusal'),'utf8'));process.exit(12);}
+`,{mode:0o700});
+ const entry=experimental_createHostEntryHarness(hostEntry);t.after(()=>entry.experimental_dispose());
+ const answer=issuing();let issued=0;
+ const h=fleet(t,{offline:['mac-air'],routes:projectRoutes,callHost:x=>{
+  if(x.method!=='issueServiceAccounts')return entry.experimental_call(x.method,x.input);
+  issued++;return answer(x);
+ }});
+ const args=['automate','--projects','p-one','--profile','default','--host','linux-server','--session-hosts',JSON.stringify({'linux-server':op})];
+ const one={...context,projectId:'p-one'};
+ await writeFile(refusal,'[ERROR] 2026/01/02 03:04:05 synthetic-canary\n');
+ const first=h.behavior.runCli(args,context);await setImmediate();
+ h.behavior.submitInteraction(h.inspection.pendingInteractions[0].id,{approved:true});
+ assert.deepEqual(JSON.parse((await first).stdout).projects,[{projectId:'p-one',state:'needs-review',stage:'probe-reader',reason:'probe-inconclusive',detail:'item-create-exit-12'}]);
+ assert.equal((await h.behavior.runCli(['status','--profile','routine'],one)).exitCode,1);
+ const history=(await h.behavior.runCli(['history'],context)).stdout;
+ assert(history.includes('item-create-exit-12')&&!history.includes('synthetic'));
+ await writeFile(refusal,'[ERROR] 2026/01/02 03:04:05 (101) You do not have permission to perform this action\n');
+ const resumed=JSON.parse((await h.behavior.runCli([...args,'--resume-only'],context)).stdout);
+ assert.deepEqual(resumed.projects,[{projectId:'p-one',state:'configured',vaultId:'vault-p-one',resumed:true}]);
+ assert.equal(issued,1);assert.equal(h.inspection.pendingInteractions.length,0);
+ assert(!(await readFile(join(dir,'log'),'utf8')).includes('service-account'));
+ assert.equal(await readFile(join(dir,'items'),'utf8'),'[]');
+ assert.equal((await h.behavior.runCli(['status','--profile','routine'],one)).exitCode,0);
 });
 test('resume-only never opens an approval when no tokens were saved',async t=>{
  const h=fleet(t,{routes:projectRoutes,callHost:issuing()});
