@@ -1,5 +1,6 @@
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {afterEach,expect,it,vi} from 'vitest';
+import {DIRECT_READ_OUTCOMES} from '../../shared/direct-read-outcomes.js';
 import plugin from './server.js';
 import {verifiedHostResult} from './vpn-test-fixture.js';
 
@@ -205,4 +206,13 @@ it('reads the direct machine itself for every other caller of V6',async()=>{
     g.get.mockResolvedValue({...connected,status:'disconnected'});
     expect(await g.policyAsk(direct,context)).toMatchObject({allowed:false,temporary:true,reason:'host_unavailable'});
   }
+});
+
+it.each(DIRECT_READ_OUTCOMES)('answers V5 by the table both plugins share: $name',async({read,answer})=>{
+  const g=await guard();vi.useFakeTimers();
+  g.get.mockImplementation(({hostId})=>read(hostId));
+  const asked=g.ask('networkDecisionV5');
+  await vi.advanceTimersByTimeAsync(3_500);
+  expect(await asked).toEqual({schema:'bb-vpn-guard/network-decision/5',hostId:direct,...answer});
+  expect(g.get).toHaveBeenCalledTimes(1);
 });

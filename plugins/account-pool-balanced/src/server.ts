@@ -658,7 +658,7 @@ export function createAccountPoolPlugin(
       options.fetch === undefined ? createUpstreamTransport() : null;
     const upstreamFetch = options.fetch ?? transport?.fetch;
     const guardAccess:GuardServerAccess={
-      serverHost:signal=>serverHost.connected(signal),
+      serverHost:(signal,note)=>serverHost.connected(signal,note),
       decision:guardDecision(
         (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV6',input:{hostId,provider},outputSchema:guardDecisionV6Schema,signal}),
         (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV5',input:{hostId,provider},outputSchema:guardDecisionV5Schema,signal}),

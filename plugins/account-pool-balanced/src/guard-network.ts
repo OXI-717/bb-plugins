@@ -44,7 +44,7 @@ export interface GuardDiagnostic {
 }
 export type GuardRead=(provider:PoolProvider,signal:AbortSignal,trace:GuardReadTrace)=>Promise<unknown>;
 /** The server machine is gone, disconnected or another one. Evidence, unlike a call that failed. */
-export class GuardHostLostError extends Error {constructor(message:string,readonly removed=false){super(message);}}
+export class GuardHostLostError extends Error {}
 /** Ties one caller to the check that answered it. Random identifier, no client data. */
 export interface GuardLink {checkId:string;joined:boolean;ageMs:number;progress:()=>{attempt:1|2;stage:GuardStage}}
 /** A caller joins only a check younger than this. An older one may be about to expire. */

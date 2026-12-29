@@ -8,11 +8,11 @@ import {createAccountPoolPlugin} from './server.js';
 
 // The whole Pooler with an open response and a synthetic Guard of either version.
 const machine='host_poolserver';
-type Answer='direct'|'connected'|'late'|'failed'|'offline'|'manual'|'restore'|'vpn-lost'|'absent';
+type Answer='direct'|'connected'|'late'|'failed'|'offline'|'manual'|'restore'|'vpn-lost'|'absent'|'denied';
 const unanswered={late:'timeout',failed:'check_failed',offline:'host_unavailable'} as const;
-const refused={manual:'manual_block',restore:'restore_required','vpn-lost':'vpn_unavailable',absent:'vpn_unavailable'} as const;
+const refused={manual:'manual_block',restore:'restore_required','vpn-lost':'vpn_unavailable',absent:'vpn_unavailable',denied:'vpn_unavailable'} as const;
 /** With V6 the pool itself finds these out about a direct machine. */
-const foundByPool=(answer:Answer)=>answer==='failed'||answer==='offline'||answer==='absent';
+const foundByPool=(answer:Answer)=>answer==='failed'||answer==='offline'||answer==='absent'||answer==='denied';
 function reply(method:string,answer:Answer){
   const v6=method==='networkDecisionV6',v5=v6||method==='networkDecisionV5';
   const base={schema:`bb-vpn-guard/network-decision/${v6?6:v5?5:2}`,hostId:machine,...(v6?{elapsedMs:0}:{})};
@@ -38,6 +38,7 @@ async function pool(guardVersion:GuardVersion='current'){
     hosts:{list:async()=>[makeHostResponse({id:machine})],get:async({hostId}:{hostId:string})=>{
       if(guardVersion==='current'&&found==='failed')throw new TypeError('fetch failed');
       if(guardVersion==='current'&&found==='absent')throw Object.assign(Error('gone'),{status:404,code:'host_not_found'});
+      if(guardVersion==='current'&&found==='denied')throw Object.assign(Error('denied'),{status:403,code:'forbidden'});
       return makeHostResponse({id:hostId,...(guardVersion==='current'&&found==='offline'?{status:'disconnected' as const}:{})});
     }},
     system:{providerStates:async()=>({providers:[]}),config:async()=>({primaryHostId:machine})},
@@ -144,7 +145,7 @@ it.each(versions)('sends a new request after a successful repeat and refuses it 
   }
 });
 
-it.each(versions.flatMap(version=>(['manual','restore','absent','vpn-lost'] as const).map(answer=>[answer,version] as const)))('ends open responses and refuses new ones at once on a refusal: %s (Guard: %s)',async(answer,version)=>{
+it.each(versions.flatMap(version=>(['manual','restore','absent','denied','vpn-lost'] as const).map(answer=>[answer,version] as const)))('ends open responses and refuses new ones at once on a refusal: %s (Guard: %s)',async(answer,version)=>{
   const f=await pool(version);
   f.guard(answer==='vpn-lost'?'connected':'direct');
   const response=await f.open();

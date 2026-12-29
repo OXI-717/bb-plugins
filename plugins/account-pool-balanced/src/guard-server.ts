@@ -2,12 +2,13 @@ import {setImmediate as endOfTurn,setTimeout as wait} from 'node:timers/promises
 import {z} from 'zod';
 import {providerSchema,type PoolProvider} from './contracts.js';
 import {GuardRequiredError} from './network-errors.js';
-import {sharedFlight} from './shared-flight.js';
+import {sharedFlight,SharedReadTimeoutError} from './shared-flight.js';
 import {NATIVE_GUARD_V4_RETRY_MS,unknownGuardMethod} from './native-guard.js';
+import type {HostProblem} from './server-host.js';
 import {bindGuardNetworkDecision,createGuardNetworkCheck,guardStageSchema,GuardHostLostError,type GuardRead,type GuardDiagnostic} from './guard-network.js';
 
 export interface GuardServerAccess {
-  serverHost:(signal:AbortSignal)=>Promise<string|null>;
+  serverHost:(signal:AbortSignal,note:(hostId:string,problem:HostProblem)=>void)=>Promise<string|null>;
   decision:(hostId:string,provider:z.infer<typeof providerSchema>,signal:AbortSignal)=>Promise<unknown>;
 }
 type GuardDecision=GuardServerAccess['decision'];
@@ -39,6 +40,15 @@ const absent=z.object({status:z.union([z.literal(404),z.literal(410)])});
  * list of VPN-only providers, and the pool applies that list itself after the answer.
  */
 const guardName=(provider:PoolProvider):PoolProvider=>provider==='kimi'||provider==='zai'?'opencode-go':provider;
+/** Guard's own limit for the read of a direct machine. The limit of the whole check still ends it earlier. */
+export const DIRECT_READ_TIMEOUT_MS=3500;
+/** What Guard itself would have answered about a machine it did not confirm. */
+const unconfirmed={
+  refused:{allowed:false,temporary:false,reason:'vpn_unavailable'},
+  late:{allowed:false,temporary:true,reason:'timeout'},
+  failed:{allowed:false,temporary:true,reason:'check_failed'},
+  offline:{allowed:false,temporary:true,reason:'host_unavailable'},
+} as const;
 export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuardStage):GuardRead {
   // A routing hint only. The authoritative read still happens after each
   // decision, even on a direct host, and no permission is cached here.
@@ -49,27 +59,39 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
   // Close the batch BEFORE issuing system.config. In particular a decision
   // arriving during an older lookup needs a new, post-decision observation.
   let batch=0;
-  const bindings=sharedFlight<'primary',string|null>(async(_key,signal)=>{
+  const bindings=sharedFlight<'primary',{hostId:string|null;found?:{hostId:string;problem:HostProblem};error?:unknown}>(async(_key,signal)=>{
     await endOfTurn(undefined,{signal});
     batch++;
     signal.throwIfAborted();
-    return access.serverHost(signal);
+    let found:{hostId:string;problem:HostProblem}|undefined;
+    try{
+      const hostId=await access.serverHost(signal,(asked,problem)=>{found={hostId:asked,problem};});
+      return {hostId,found};
+    }catch(error){return {hostId:null,found,error};}
   });
-  async function lookup(signal:AbortSignal) {
+  /** `about`: learn why this machine was not confirmed instead of getting an error. */
+  async function lookup(signal:AbortSignal,about?:string):Promise<{hostId:string|null;problem?:HostProblem}> {
     const sequence=++nextLookup;
-    const {value:hostId}=await bindings.run('primary',{generation:batch,signal}).catch(error=>{
-      throw absent.safeParse(error).success?new GuardHostLostError('Pool server machine removed',true):error;
-    });
+    const read=await bindings.run('primary',{generation:batch,signal,...(about===undefined?{}:{timeoutMs:DIRECT_READ_TIMEOUT_MS})})
+      .then(({value})=>value,error=>{
+        if(about===undefined||!(error instanceof SharedReadTimeoutError))throw error;
+        return {hostId:null,found:{hostId:about,problem:'late' as const},error};
+      });
+    const {hostId}=read,problem=about!==undefined&&read.found?.hostId===about?read.found.problem:undefined;
+    if('error' in read){
+      if(problem)return {hostId:null,problem};
+      throw absent.safeParse(read.error).success?new GuardHostLostError('Pool server machine removed'):read.error;
+    }
     signal.throwIfAborted();
     if(sequence>lastObserved){
-      seen=hostId;
-      // A machine that is not connected stays the one to ask Guard about: its refusal comes first.
-      if(hostId)hint=hostId;
+      hint=seen=hostId;
       lastObserved=sequence;
-    }else if(seen!==hostId){
+      // Guard stays the first to ask about a machine that did not confirm: its own refusal goes first.
+      if(problem)hint=about!;
+    }else if(!problem&&seen!==hostId){
       throw new GuardHostLostError('Pool server machine changed');
     }
-    return hostId;
+    return problem?{hostId,problem}:{hostId};
   }
   return async(provider,signal,trace)=>{
     let hostId=hint;
@@ -77,7 +99,7 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
       trace.stage('server-host');
       if(beforeStage)await beforeStage('server-host',signal,trace.attempt);
       signal.throwIfAborted();
-      hostId=await lookup(signal);
+      ({hostId}=await lookup(signal));
       // A blocked event loop may resume here past the deadline. Do not ask Guard in vain.
       trace.checkDeadline?.();
     }
@@ -106,15 +128,12 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
     if(beforeStage)await beforeStage('server-host-recheck',signal,trace.attempt);
     signal.throwIfAborted();
     const unread=bound.schema==='bb-vpn-guard/network-decision/6'&&bound.reason==='direct';
-    const current=await lookup(signal).catch(error=>{
-      // Guard has not read this machine, so what it would have answered is said here.
-      if(!unread||signal.aborted)throw error;
-      if(!(error instanceof GuardHostLostError))return {allowed:false,temporary:true,reason:'check_failed'} as const;
-      if(error.removed)return {allowed:false,temporary:false,reason:'vpn_unavailable'} as const;
-      throw error;
-    });
-    if(unread&&current===null)return {...bound,allowed:false,temporary:true,reason:'host_unavailable'};
-    if(current!==null&&typeof current==='object')return {...bound,...current};
+    const {hostId:current,problem}=await lookup(signal,unread?hostId:undefined);
+    if(problem){
+      // Like Guard: a refusal counts however late it is, everything else must be in time.
+      if(problem!=='refused')trace.checkDeadline?.();
+      return {...bound,...unconfirmed[problem]};
+    }
     trace.stage('validate-host');
     if(current!==hostId)throw new GuardHostLostError('Pool server machine changed');
     return bound;

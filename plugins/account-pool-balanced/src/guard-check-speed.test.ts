@@ -1,7 +1,8 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {createGuardNetworkCheck,type GuardDiagnostic} from './guard-network.js';
-import {guardDecision,serverGuardRead} from './guard-server.js';
+import {serverGuardRead} from './guard-server.js';
 import {serverHostReader} from './server-host.js';
+import {DIRECT_READ_OUTCOMES} from '../../../shared/direct-read-outcomes.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,7 +32,7 @@ async function until(done:()=>boolean,step=10,limit=9000){
 }
 
 /** `readMs`: how long BB takes to look the machine up, besides the way there and back. */
-async function setup(newest:Version,readMs=0){
+async function setup(version:Version,readMs=0){
   const world={change:undefined as Change|undefined};
   const events:GuardDiagnostic[]=[];
   const reads={machine:0,guard:0};
@@ -63,10 +64,9 @@ async function setup(newest:Version,readMs=0){
     if(failed)throw Object.assign(Error('not running'),{status:503,code:'plugin_not_running'});
     return answer??{...base,allowed:true,temporary:false,reason:'direct'};
   };
-  const unknown=async()=>{await hop();await hop();throw Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});};
   const reader=serverHostReader({config:async()=>fs.readFileSync(path.join(dataDir,'host-id'),'utf8'),host:()=>machine(),dataDir:()=>dataDir,lifetime:new AbortController().signal});
-  const check=createGuardNetworkCheck(serverGuardRead({serverHost:signal=>reader.connected(signal),
-    decision:guardDecision(()=>newest==='V6'?guard('V6'):unknown(),()=>guard('V5'),async()=>{throw Error('not asked');})}),undefined,event=>events.push(event));
+  const check=createGuardNetworkCheck(serverGuardRead({serverHost:(signal,note)=>reader.connected(signal,note),
+    decision:()=>guard(version)}),undefined,event=>events.push(event));
   /** One check. The change happens `at` milliseconds after its start. */
   const run=async(change?:Change,at=0,provider:'codex'|'claude'='codex')=>{
     const started=performance.now();
@@ -82,7 +82,7 @@ async function setup(newest:Version,readMs=0){
     return result;
   };
   const restore=()=>{world.change=undefined;fs.writeFileSync(path.join(dataDir,'host-id'),HOST);};
-  // The first check also learns the machine, and that an older Guard has no V6.
+  // The first check also learns the machine.
   await run();restore();events.length=0;reads.machine=reads.guard=0;
   return {run,restore,events,reads};
 }
@@ -108,8 +108,8 @@ it.each(CHANGES.flatMap(change=>[0,1000].map(readMs=>[change,readMs] as const)))
       // Nothing of that permission is left: the next check sees the change, whenever it happened.
       refusedAll&&=(await f.run()).outcome.startsWith('VPN_GUARD_');
       f.restore();
-      // The pool forgets the renamed machine only with a check that finds the right one.
-      if(change==='machine-renamed')await f.run();
+      // After a refusal V5 looks the machine up first, which makes the next check longer. Start each point alike.
+      expect((await f.run()).outcome).toMatch(/direct|VPN_GUARD_UNAVAILABLE/);expect(await f.run()).toEqual({outcome:'direct',ms:length});
     }
     expect(refusedAll).toBe(true);
     return longest;
@@ -125,4 +125,23 @@ it.each([
   ['machine-removed','VPN_GUARD_BLOCKED'],['machine-offline','VPN_GUARD_UNAVAILABLE'],['machine-renamed','VPN_GUARD_UNAVAILABLE'],
 ] as const)('refuses %s with the same code whoever reads the machine: %s',async(change,code)=>{
   for(const version of ['V5','V6'] as const)expect((await (await setup(version)).run(change,1)).outcome).toBe(code);
+});
+
+it.each(DIRECT_READ_OUTCOMES)('answers V6 by the table both plugins share: $name',async({read,answer})=>{
+  let asked=(hostId:string):Promise<unknown>=>Promise.resolve({id:hostId,status:'connected',lifecycle:{phase:'active'}});
+  const reader=serverHostReader({config:async()=>HOST,host:hostId=>asked(hostId),dataDir:()=>dataDir,lifetime:new AbortController().signal});
+  const decision=vi.fn(async()=>({schema:'bb-vpn-guard/network-decision/6',hostId:HOST,elapsedMs:0,allowed:true,temporary:false,reason:'direct'}));
+  const ask=serverGuardRead({serverHost:(signal,note)=>reader.connected(signal,note),decision});
+  const answers:unknown[]=[];
+  const check=createGuardNetworkCheck(async(...args)=>{const value=await ask(...args);answers.push(value);return value;});
+  await check('codex');answers.length=0;decision.mockClear();
+  asked=read;
+  let outcome='';
+  void check('codex').then(()=>{outcome='direct';},error=>{outcome=error.code;});
+  await until(()=>outcome!=='');
+  expect(answers[0]).toEqual({schema:'bb-vpn-guard/network-decision/6',hostId:HOST,elapsedMs:0,...answer});
+  expect(outcome).toBe(answer.allowed?'direct':answer.temporary?'VPN_GUARD_UNAVAILABLE':'VPN_GUARD_BLOCKED');
+  // Only a check without an answer is repeated, and Guard is the first to be asked again.
+  const repeated=answer.reason==='timeout'||answer.reason==='check_failed';
+  expect(decision).toHaveBeenCalledTimes(repeated?2:1);
 });
