@@ -9,7 +9,6 @@ import { RolesSync } from "./app/roles/RolesSync.js";
 import { PreferencesSync } from "./app/preferences/PreferencesSync.js";
 import { ProjectList } from "./app/list/ProjectList.js";
 import { useSidebarThreadReveal } from "./app/list/useSidebarThreadReveal.js";
-import { admissionCheck, AdmissionReport } from "./app/rows/admissionCheck.js";
 import { continueHeaderAction } from "./app/rows/continueThreadAction.js";
 import { moveThreadAction } from "./app/rows/moveThreadAction.js";
 import { restartSessionAction, RestartSessionDialog } from "./app/rows/restartSessionAction.js";
@@ -58,9 +57,7 @@ export default definePluginApp((app) => {
   });
   app.slots.experimental_threadAction(moveThreadAction);
   app.slots.experimental_threadAction(continueHeaderAction);
-  app.slots.experimental_threadAction(admissionCheck);
   app.slots.experimental_threadAction(restartSessionAction);
-  app.slots.experimental_appOverlay({ id: "executor-admission", component: AdmissionReport });
   app.slots.experimental_appOverlay({ id: "restart-session", component: RestartSessionDialog });
   (app.slots as HeaderActionSlot).experimental_threadHeaderAction?.(
     roleHeaderAction,
