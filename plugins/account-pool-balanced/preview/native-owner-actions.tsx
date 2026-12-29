@@ -18,6 +18,10 @@ const leases: NativeLeaseDetail[] = [
     executorId: 'example-server', executorHostId: 'example-host', kind: 'task', phase: 'uncertain',
     caller: {hostId: 'external_example-launcher', projectId: 'example-project', purpose: 'autopilot'},
     ageMs: 95_000, reason: 'unit-active', live: 'unit-active', revision: revision('b')},
+  ...(scenario.startsWith('places') ? [{leaseId: '33333333-3333-4333-8333-333333333333', accountId: 'example-subscription', accountLabel: 'person@example.com',
+    executorId: 'example-notebook', executorHostId: 'example-laptop', kind: 'task' as const, phase: 'uncertain' as const,
+    caller: {hostId: 'example-laptop', projectId: 'example-project', threadId: 'other-thread'},
+    ageMs: 6 * 3_600_000, reason: 'host-unavailable' as const, revision: revision('9')}] : []),
 ];
 const callers: NativeExecutorCallers = {accountId: 'example-subscription', executorId: 'example-server', hostId: 'example-host',
   callerIds: ['example-laptop', 'example-host', 'external_example-launcher'], catalogCallerIds: ['example-host'],
@@ -40,8 +44,9 @@ const rpc = {
     accountId: 'example-subscription', label: 'person@example.com', role: 'primary', priority: 1,
     projects: {onlySelected: true, rules: [{projectId: 'example-project', role: 'primary'}]},
     projectsRevision: revision('e'), mixedProjects: false,
-    executors: [{id: 'example-server', hostId: 'example-host', enabled: true, autopilotAllowed: true}],
-    active: callers.leases.active, queued: callers.leases.queued, uncertain: scenario.startsWith('callers') ? 0 : leases.length, maxConcurrentSessions: 2,
+    executors: [{id: 'example-server', hostId: 'example-host', enabled: true, autopilotAllowed: true},
+      ...(scenario.startsWith('places') ? [{id: 'example-notebook', hostId: 'example-laptop', enabled: true, autopilotAllowed: true}] : [])],
+    active: callers.leases.active, queued: callers.leases.queued, uncertain: scenario.startsWith('callers') ? 0 : leases.length, maxConcurrentSessions: scenario === 'places' ? 8 : scenario === 'places-full' ? 3 : 2,
   }]}),
   'native.updateAccount': () => null,
   'native.checkStopped': ({leaseId}: {leaseId: string}) => ({state: 'kept', reason: leases.find(lease => lease.leaseId === leaseId)?.reason}),
@@ -93,6 +98,10 @@ if (scenario === 'refused') await click('Освободить этот допу�
 if (scenario === 'live')
   (await (async () => { await find('Освободить без подтверждения остановки: example-server');
     return [...document.querySelectorAll<HTMLElement>('button')].filter(button => button.getAttribute('aria-label') === 'Освободить без подтверждения остановки: example-server')[1]!; })()).click();
+if (scenario.startsWith('places')) {
+  await click('Открыть person@example.com');
+  document.querySelector('[aria-label="Зависшие места"]')?.scrollIntoView({block: 'center'});
+}
 if (scenario.startsWith('callers')) {
   await click('Открыть person@example.com');
   await click('Кто может запускать');

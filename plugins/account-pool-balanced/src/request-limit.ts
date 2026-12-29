@@ -8,8 +8,8 @@ export const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 /** Up to this size a request takes no place among the large ones. */
 export const ORDINARY_REQUEST_BYTES = 16 * 1024 * 1024;
 
-/** A body is in memory twice while it is put together, and again while `fetch` sends its own copy. */
-const COPIES = 2;
+/** A body is in memory twice while it is put together, and again while `fetch` sends its own copy. An unpacked one is there with what is read from it. */
+export const COPIES = 2;
 
 /** What large requests may hold in memory at one time, copies included: all of them, and those of one client. */
 export const LARGE_REQUESTS_TOTAL_BYTES = 4 * COPIES * MAX_REQUEST_BYTES;
@@ -18,10 +18,30 @@ export const LARGE_REQUESTS_CLIENT_BYTES = 2 * COPIES * MAX_REQUEST_BYTES;
 export class RequestTooLarge extends Error {}
 export class LargeRequestsBusy extends Error {}
 
+/**
+ * How many values a request may have. JSON is parsed in the event loop, and its cost follows the number
+ * of values, not the bytes: millions of tiny ones hold up all of BB for seconds. A long conversation of
+ * an agent has some thousands, about 2,000 per MiB.
+ */
+export const MAX_REQUEST_VALUES = 250_000;
+/** A packed body is read in the event loop up to this size and this number of values, and in a thread beyond either. */
+export const READ_HERE_BYTES = 1024 * 1024;
+export const READ_HERE_VALUES = 20_000;
+/** How deep a request may nest. `JSON.stringify`, which puts the account into a request, runs out of stack at some thousands. */
+export const MAX_REQUEST_DEPTH = 1_000;
+/**
+ * The longest name of a field, in bytes. V8 hashes a longer string by its length alone, so names of one
+ * length are compared with each other in full: 2,000 of them took it 6 seconds.
+ */
+export const MAX_FIELD_NAME_BYTES = 16_383;
+
+export class RequestTooComplex extends Error {}
+
 /** Memory for large requests. A place is taken before the bytes are read. */
 export class LargeRequests {
   private total = 0;
   private readonly clients = new Map<string, number>();
+  private line: Promise<void> = Promise.resolve();
 
   /** The place of one request. It grows by `take` and is given back once, whole. */
   open(client: string): { take(bytes: number): void; release(): void } {
@@ -39,6 +59,31 @@ export class LargeRequests {
         add(bytes);
       },
       release: () => { if (held > 0) add(-held); },
+    };
+  }
+
+  /**
+   * The place of a body that is unpacked to be read. It takes a moment, so they go one after another,
+   * small ones too: a few packed bytes can stand for very many. One that waits for its `turn` holds
+   * nothing but the body as it came, and many at once do not use up the memory of their client.
+   */
+  unpacking(client: string, signal: AbortSignal): { turn(): Promise<void>; grow(bytes: number): void; release(): void } {
+    const place = this.open(client);
+    let done: (() => void) | undefined;
+    return {
+      turn: () => {
+        const before = this.line;
+        // One that leaves the line early does not let the next one pass those before it.
+        this.line = new Promise(resolve => { done = () => { void before.then(resolve); }; });
+        return new Promise<void>((resolve, reject) => {
+          const leave = () => reject(signal.reason);
+          if (signal.aborted) return leave();
+          signal.addEventListener("abort", leave, { once: true });
+          void before.then(() => { signal.removeEventListener("abort", leave); resolve(); });
+        });
+      },
+      grow: place.take,
+      release: () => { place.release(); done?.(); },
     };
   }
 }

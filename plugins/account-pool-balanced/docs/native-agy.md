@@ -283,8 +283,16 @@ A waiter already queued for an active thread waits until that thread frees its s
 Other threads retain their order among eligible waiters.
 Diagnostics remain exclusive across both queues. An unconfirmed catalog stop
 continues to block discovery for that account and stays visible to operators.
-An unconfirmed task or diagnostic stop blocks all new admission for that
-account. A queued prompt is never forwarded; cancellation never replays it.
+An unconfirmed task holds its own slot and its own BB thread, no more: the other
+slots of the account go on, on its machine and on the others. If such sessions hold
+every slot, the reason of the waiting ones is `uncertain`; next to a running session it
+is `account-capacity`, because that one can make room. An unconfirmed diagnostic, or a
+task with an unfinished unlock, still blocks all new admission for that account, and
+neither a diagnostic nor an unlock begins next to any unconfirmed session. The exit and
+the projects of the account cannot be changed and the account cannot be removed either
+until the stop is confirmed. The account window names the machine and how many slots it
+holds. If no new chat can start for one of these reasons, the owner's view of the account has
+`heldByStop: true`, also with free slots, and the window shows an error. A queued prompt is never forwarded; cancellation never replays it.
 Headless holds its lease until the owned process group has stopped. Failed or
 changed admission still stops the wrapper without switching accounts.
 
@@ -293,8 +301,7 @@ accounts and reset their slot counts to 1. This removes the persisted override.
 
 Expiry quarantines an active lease. So does a plugin restart, but there the next
 `poll` of the same owner within the lease term makes the lease active again, after
-the usual checks. Until then it holds its slot and blocks new admission for the
-account like any unconfirmed stop. A repeated `acquire` returns such a lease as
+the usual checks. Until then it holds its slot like any unconfirmed stop. A repeated `acquire` returns such a lease as
 queued without renewing it, and `release` with `completed=true` is accepted as for
 an active lease. Diagnostic leases and leases with an unfinished unlock stay
 quarantined. A check that the stop of a version cuts off gets
@@ -317,7 +324,12 @@ A retry of an existing lease cannot add, replace or remove the stored binding. T
 internal to the persisted lease.
 
 Every 15 seconds Pooler can reconcile an uncertain bound task whose deadline
-has elapsed. It uses the existing catalog RPC on the assigned host and checks
+has elapsed. A task that a restart has cut off is checked right after the start and
+then every two seconds, without waiting for its deadline. Only a confirmed stop frees
+its slot then, and only while the owner has not spoken: a live process, a silent machine
+or a missing binding changes nothing, and the owner can take its slot back until the
+deadline. A machine that has not connected yet is asked again with the next check and
+does not delay the others. Pooler uses the existing catalog RPC on the assigned host and checks
 the same lease and binding again before committing the release. On macOS, a
 changed boot UUID or ESRCH for the entire group confirms that the recorded
 group is gone. A live group, EPERM, unavailable host or RPC failure preserves
@@ -436,8 +448,9 @@ A thread is recognised by the pool token that the BB server issued for it. No
 header or request field can claim the priority. Autopilot runs, catalog reads,
 diagnostics and external clients without a BB thread are always ordinary.
 
-The reserve does not lift the other rules. An unconfirmed task or diagnostic stop
-and a running diagnostic hold the whole account for listed threads too. A thread
+The reserve does not lift the other rules. An unconfirmed diagnostic
+and a running one hold the whole account for listed threads too, and an unconfirmed task
+counts in the share where it began. A thread
 still gets one session per account, and Guard still decides about its host. The
 catalog slot is outside the reserve.
 
@@ -798,6 +811,38 @@ An automated client with a key of its own does not use the queue of BB. It gets 
 
 If the account is removed instead, its chats start elsewhere without their history, and the held messages go out too.
 
+### A pause of one machine
+
+While the launcher or the official client of a machine is replaced, nothing new should start there. Switching the accounts
+off is not meant for that: it is the owner's own setting, and a new chat then has no account at all. A pause leaves the accounts as they are.
+
+```sh
+bb pool native pause <host-id> [--minutes <1-30>] --json
+bb pool native resume <host-id> --json
+bb pool native pauses --json
+```
+
+`pause` answers when the pause is stored: `startedAt`, `until`, and how many sessions are `running` or `starting`. The machine is
+at rest when both are zero. Without `--minutes` it lasts 30 minutes. It ends by the clock, so a restart of BB neither ends nor prolongs it. Another
+`pause` can move the end back, but never beyond 30 minutes from the start, and never makes it shorter.
+
+- A message to any Antigravity chat of the machine, new or old, waits in the queue of BB (`message.dispatch`) with the time in its reason.
+- What runs finishes its answer. Idle sessions are then asked to stop, like those of a [closed account](#running-sessions-and-refusals). A chat
+  that BB had let through just before the pause may still start.
+- Model lists and readings of the quota go on.
+- An account that the owner has switched off keeps its own reason. Pooler does not move a chat because of a pause.
+- Readiness of the project says `paused` if only paused accounts could take a new chat.
+
+After the end the held messages go out by free slots, the oldest first; those that come meanwhile, also before BB asks for the held ones again, stand behind them. A launcher
+waits for a slot only for a limited time, so a crowd in front of it would fail.
+
+**Send now** goes past the queue. Its launch gets `503 POOL_MAINTENANCE` with `X-BB-Native-Opens-At`, and Pooler notes the chat. It then puts the
+failed turn back into the queue, where the turn waits like any other. This also happens when BB restarts in between.
+Turns sent by automations and workflows are left to these, as [above](#chats-of-a-closed-account).
+
+A client with a key of its own has no queue in BB. Its `acquire` is answered with `queued` and `wait: {reason: "paused", pausedUntil}`; it gets
+its slot after the pause if it still polls.
+
 ### Running sessions and refusals
 
 Limits apply only to new processes. A running session is never stopped for quota, so
@@ -863,6 +908,9 @@ The settings shared with other providers are in `native-agy-settings-v1`, the ti
 earlier ignore them and read everything else as before. After a rollback, accounts therefore run without
 weekly rules, personal limits, schedules and the pool's reserve cap; own caps, roles, priorities and projects stay in force.
 The settings return with the next upgrade.
+
+The pauses of machines, and the chats whose turn a pause refused, are in `native-agy-pauses-v1` for a day. An earlier release ignores
+them, so a rollback ends every pause. If the record cannot be read, no machine is paused and the log gets one warning.
 
 ## Read-only lease status
 

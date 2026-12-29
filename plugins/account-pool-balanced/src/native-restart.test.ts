@@ -188,7 +188,7 @@ describe('a session that runs while Pooler restarts',()=>{
     const waiting=await target.start(third);
     expect((await target.poll(third,waiting.leaseId)).body).toMatchObject({state:'queued',wait:{reason:'uncertain',uncertain:2}});
     expect((await target.poll(chat,a.leaseId)).body.state).toBe('active');
-    expect((await target.poll(third,waiting.leaseId)).body).toMatchObject({state:'queued',wait:{reason:'uncertain',uncertain:1}});
+    expect((await target.poll(third,waiting.leaseId)).body).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:1,uncertain:1}});
     expect((await target.poll(second,b.leaseId)).body.state).toBe('active');
     expect((await target.poll(third,waiting.leaseId)).body).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:2,capacity:2}});
     await target.post(chat,{action:'release',leaseId:a.leaseId,stopped:true});
@@ -199,10 +199,9 @@ describe('a session that runs while Pooler restarts',()=>{
     const target=await pool();
     const {leaseId}=await target.start(task,'task',process);
     await target.restart();
-    const verify=vi.fn(async()=>({verdict:'stopped' as const}));
-    target.sessions.verifyExternalTask=verify;
+    // As long as its machine does not confirm the stop, nothing becomes free before or after the term.
+    target.sessions.verifyExternalTask=async()=>({verdict:'kept',reason:'receipt-missing'});
     expect(await target.sessions.reconcileNativeProcesses(async()=>true)).toBe(0);
-    expect(verify).not.toHaveBeenCalled();
     target.pass(NATIVE_LEASE_MS);
     const waiting=await target.start(chat);
     expect(target.stored(leaseId)).toBe('uncertain');
@@ -211,7 +210,7 @@ describe('a session that runs while Pooler restarts',()=>{
     // Neither does another restart revive it.
     await target.restart('crash');
     expect(await target.poll(task,leaseId)).toEqual(refused);
-    target.sessions.verifyExternalTask=verify;
+    target.sessions.verifyExternalTask=async()=>({verdict:'stopped'});
     expect(await target.sessions.reconcileNativeProcesses(async()=>true)).toBe(1);
   });
 

@@ -552,6 +552,14 @@ describe("Account Pool settings", () => {
     await within(await slot.findByRole('dialog')).findByText('Настройки изменились в другой сессии. Обновите данные и повторите.');
   });
 
+  it("names a paused machine, the end of the pause and what is still open there", async () => {
+    const until = Date.now() + 10 * 60_000, pause = { startedAt: Date.now(), until, starting: 1 };
+    const slot = render([], {"native.accounts": () => ({managed: true, accounts: [], pauses: [
+      { ...pause, hostId: "host-known", running: 2 }, { ...pause, hostId: "host-over", until: Date.now() - 1, running: 0 }]})});
+    const line = await slot.findByText(/^host-known: пауза до \d\d:\d\d\. Новые сеансы ждут и начнутся сами, ещё открыто: 3\.$/);
+    expect(line.getAttribute("role")).toBe("status");
+    expect(slot.queryByText(/host-over/)).toBeNull();
+  });
   it("shows one official Google subscription across executors without an OAuth sign-in", async () => {
     const slot = render([], {"native.accounts": () => ({managed: true, accounts: [{accountId: "subscription-one", executors: [
       {id: "official-desktop", enabled: true, autopilotAllowed: false},
@@ -2786,6 +2794,14 @@ it("opens machine tokens independently and keeps the existing rotation action", 
   fireEvent.click(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(slot.queryByRole("button", { name: "Обновить bee" })).toBeNull();
+});
+
+it("shows the project of a plugin next to its key", async () => {
+  const plugin = (id: string, name: string | null) => ({ hostId: `plugin-${id}`, hostName: null, mintedAt: 1, lastUsedAt: null, project: { id: "project-one", name } });
+  const slot = render(undefined, { "status.get": () => ({ ...status(), hosts: [...status().hosts, plugin("bb-harness", "Backend"), plugin("other", null)] }) });
+  fireEvent.click(await slot.findByRole("button", { name: "Токены машин" }));
+  expect(await slot.findByText("bee, plugin-bb-harness (проект «Backend»), plugin-other (проект удалён)")).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Обновить plugin-bb-harness" })).toBeTruthy();
 });
 
 it("shows the model rules editor only for providers whose HTTP adapter sees the model", async () => {

@@ -337,11 +337,12 @@ describe('admission with a reserve',()=>{
     });
   });
 
-  it('does not lift the hold of an unconfirmed stop, which protects the account as a whole',async()=>{
-    const target=await fixture({capacity:3,reserved:1,priority:['thread-priority-1']});
+  it('is there beside an unconfirmed stop, which keeps its place in the ordinary share',async()=>{
+    const target=await fixture({capacity:2,reserved:1,priority:['thread-priority-1']});
     await target.start('thread-ordinary-1');
     target.at(target.now()+NATIVE_LEASE_MS);
-    expect(await target.start('thread-priority-1')).toMatchObject({state:'queued',wait:{reason:'uncertain',uncertain:1}});
+    expect(await target.start('thread-ordinary-2')).toMatchObject({state:'queued',wait:{reason:'uncertain',active:0,capacity:1,uncertain:1}});
+    expect(await target.start('thread-priority-1')).toMatchObject({state:'active'});
   });
 
   it('still refuses a second session of one thread, priority or not',async()=>{

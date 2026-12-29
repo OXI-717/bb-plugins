@@ -35,10 +35,10 @@ const OWN_FIELD: Partial<Record<AdminJournalAction, Field>> = {
   "account.email": "email", "routing.set": "routingEnabled", "config.weekly-rule": "weeklyRule",
   "egress.register-proxy": "proxyHost", "egress.proxy": "proxyHost", "egress.bind": "egressRef", "egress.display-name": "displayName",
   "egress.timezone": "timezone", "bypass.set": "bypassed", "thread.switch-account": "selectedAccountId",
-  "client.quota-policy": "quotaException", "client.scope-policy": "accountScope", "client.limits-policy": "clientLimits",
+  "client.quota-policy": "quotaException", "client.scope-policy": "accountScope", "client.limits-policy": "clientLimits", "client.project": "projectId",
   "remote.codex-set": "remoteUrl", "remote.subscription-set": "remoteUrl", "native.set-projects": "projects",
   "native.work-gateway": "workGateway", "native.set-egress": "egressRef", "native.move-thread": "selectedAccountId",
-  "native.executor-enabled": "enabled", "native.executor-autopilot": "autopilotAllowed", "google-ultra.project": "projectId",
+  "native.executor-enabled": "enabled", "native.executor-autopilot": "autopilotAllowed", "native.pause": "pauseMinutes", "google-ultra.project": "projectId",
 };
 
 type Formatters = { [F in Field]?: (value: NonNullable<AdminJournalState[F]>) => string };

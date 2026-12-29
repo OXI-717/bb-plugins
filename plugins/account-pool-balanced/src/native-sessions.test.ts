@@ -407,12 +407,12 @@ describe('official native session admission',()=>{
     await expect(sessions.request(caller,acquire())).rejects.toThrow('native-thread-already-bound');
     clock(1001+NATIVE_LEASE_MS);
     const other={...caller,threadId:'thread-two'};
-    const second=await sessions.request(other,acquire());
-    expect(second.state).toBe('queued');
-    await sessions.updateAccount({accountId:executor.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,maxConcurrentSessions:3});
-    expect((await sessions.request(other,poll(second.leaseId!))).state).toBe('queued');
+    await expect(sessions.request(caller,acquire())).rejects.toThrow('native-thread-already-bound');
+    expect((await sessions.request(other,acquire())).state).toBe('active');
+    const third={...caller,threadId:'thread-three'},waiting=await sessions.request(third,acquire());
+    expect(waiting.state).toBe('queued');
     await sessions.request(caller,release(first.leaseId!));
-    expect((await sessions.request(other,poll(second.leaseId!))).state).toBe('active');
+    expect((await sessions.request(third,poll(waiting.leaseId!))).state).toBe('active');
   });
   it('catalog caller authority never grants tasks or changes an existing lease kind',async()=>{
     const {sessions}=await fixture();
@@ -765,12 +765,14 @@ it('reports bounded queue reasons with counts on queued leases only',async()=>{
   // Capacity is free again, but an eligible waiter is already queued ahead.
   const four=await sessions.request(thread('thread-four'),acquire());
   expect(four).toMatchObject({state:'queued',wait:{reason:'queued-ahead',active:1,capacity:2,uncertain:0,diagnostic:0}});
-  // An unconfirmed stop blocks even with free capacity; counts stay lane/account scoped.
+  // An unconfirmed stop keeps its own place; counts stay lane/account scoped.
   clock(1000+2*NATIVE_LEASE_MS);
   const five=await sessions.request(thread('thread-five'),acquire());
-  expect(five).toMatchObject({state:'queued',wait:{reason:'uncertain',active:0,capacity:2,uncertain:1,diagnostic:0}});
-  const polled=await sessions.request(thread('thread-five'),poll(five.leaseId!));
-  expect(polled).toMatchObject({state:'queued',wait:{reason:'uncertain',active:0,capacity:2,uncertain:1,diagnostic:0}});
+  expect(five.state).toBe('active');
+  const six=await sessions.request(thread('thread-six'),acquire());
+  expect(six).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:1,capacity:2,uncertain:1,diagnostic:0}});
+  const polled=await sessions.request(thread('thread-six'),poll(six.leaseId!));
+  expect(polled).toMatchObject({state:'queued',wait:{reason:'account-capacity',active:1,capacity:2,uncertain:1,diagnostic:0}});
 });
 
 it('reports the diagnostic hold as a bounded queue reason',async()=>{
@@ -873,6 +875,9 @@ describe('task process reconciliation',()=>{
     }
     expect((await sessions.snapshot()).leases[0]).not.toHaveProperty('taskProcess');
 
+    const early=vi.fn(async()=>true);
+    expect(await sessions.reconcileNativeProcesses(early)).toBe(0);
+    expect(early).not.toHaveBeenCalled();
     let now=1001;
     const restarted=new NativeSessions(kv,()=>now);
     await restarted.initialize();
@@ -882,8 +887,6 @@ describe('task process reconciliation',()=>{
       expect(await restarted.uncertainLeases()).toHaveLength(1);
       return true;
     };
-    expect(await restarted.reconcileNativeProcesses(stopped)).toBe(0);
-    expect(checked).toEqual([]);
     now=clock(1000+NATIVE_LEASE_MS+1);
     expect(await (await post(restarted,acquire())).json()).toEqual({error:'native-thread-already-bound'});
     expect(await restarted.reconcileNativeProcesses(async()=>false)).toBe(0);
@@ -912,12 +915,12 @@ describe('task process reconciliation',()=>{
     expect((await post(sessions,acquire(),caller,header.replace('.service','.scope'))).status).toBe(400);
     expect((await post(sessions,{...acquire(),kind:'catalog'},caller,header)).status).toBe(403);
 
+    const verify=vi.fn(async()=>true);
+    expect(await sessions.reconcileNativeProcesses(verify)).toBe(0);
+    expect(verify).not.toHaveBeenCalled();
     let now=1001;
     const restarted=new NativeSessions(kv,()=>now);
     await restarted.initialize();
-    const verify=vi.fn(async()=>true);
-    expect(await restarted.reconcileNativeProcesses(verify)).toBe(0);
-    expect(verify).not.toHaveBeenCalled();
     now=1001+NATIVE_LEASE_MS;
     expect((await post(restarted,acquire(),caller,header)).status).toBe(409);
     expect(await restarted.reconcileNativeProcesses(async()=>false)).toBe(0);

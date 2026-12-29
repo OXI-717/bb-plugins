@@ -434,25 +434,21 @@ export interface CodexReplay {
   /** Also with another account: only function tools and self-contained input. */
   otherAccount: boolean;
 }
+/** Its text also runs in a thread: see `countValues` in `body-outline.ts` before you change it. */
 export function codexReplay(value: unknown): CodexReplay {
   const no = {sameRoute:false,otherAccount:false};
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return no;
   const request = value as Record<string, any>;
   if (request.stream !== true || request.previous_response_id != null || request.conversation != null || request.store !== false ||
     (request.background != null && request.background !== false)) return no;
-  const tools = (allowed: (type: string) => boolean) => request.tools == null || (Array.isArray(request.tools) &&
-    request.tools.every((tool: { type?: unknown } | null) => typeof tool?.type === 'string' && allowed(tool.type)));
-  if (!tools(() => true)) return no;
+  const {tools, input} = request;
+  if (tools != null && !(Array.isArray(tools) && tools.every((tool: { type?: unknown } | null) => typeof tool?.type === 'string'))) return no;
+  // Only self-contained input can move between accounts.
   return {sameRoute:true,otherAccount:request.client_metadata?.['x-codex-turn-state'] == null && request.turn_state == null &&
-    tools(type => type === 'function') && portableInput(request.input)};
-}
-
-/** Only self-contained input can move between accounts. */
-function portableInput(input: unknown): boolean {
-  if (typeof input === 'string') return true;
-  return Array.isArray(input) && input.every(item => item && (item.type === undefined || item.type === 'message') &&
-    item.id == null && item.encrypted_content == null &&
-    (typeof item.content === 'string' || (Array.isArray(item.content) &&
-      item.content.every((part: {type?:string; text?:string}) =>
-        (part?.type === 'input_text' || part?.type === 'output_text') && typeof part.text === 'string'))));
+    (tools == null || tools.every((tool: { type: string }) => tool.type === 'function')) &&
+    (typeof input === 'string' || (Array.isArray(input) && input.every(item => !!item && (item.type === undefined || item.type === 'message') &&
+      item.id == null && item.encrypted_content == null &&
+      (typeof item.content === 'string' || (Array.isArray(item.content) &&
+        item.content.every((part: {type?:string; text?:string}) =>
+          (part?.type === 'input_text' || part?.type === 'output_text') && typeof part.text === 'string'))))))};
 }

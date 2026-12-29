@@ -34,6 +34,7 @@ import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {nativeReadiness} from './native-readiness.js';
+import {watchInterrupted} from './native-interrupted.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import { RequestJournal } from "./request-journal.js";
 import { configVpnOnly, parseVpnOnly, separateVpnOnly, VPN_ONLY_KEY } from "./vpn-only-store.js";
@@ -98,6 +99,9 @@ import {
 import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
+import { closedByProjectsText, registerPluginRoute } from "./plugin-route.js";
+import { PluginClients, type PluginAccess } from "./plugin-clients.js";
+import { isPluginPrincipal } from "./plugin-principal.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { BrowserExitHost } from "./browser-exit-host.js";
 import { GoogleUltraPanel } from "./google-ultra-panel.js";
@@ -173,6 +177,9 @@ function hubBasePath(pluginId: string): string {
 export function helloResponse(): Response {
   return new Response(null, { status: 200 });
 }
+
+/** The projects that the owner gave to plugins of BB. */
+const PLUGIN_PROJECTS_KEY = "plugin-projects:v1";
 
 export function createAccountPoolPlugin(
   options: AccountPoolPluginOptions = {},
@@ -365,6 +372,7 @@ export function createAccountPoolPlugin(
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
     nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
+    nativeSessions.onPausesUnreadable=()=>bb.log.warn('Account Pooler native pauses cannot be read. No machine is paused until the next pause is set.');
     nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to stop '+JSON.stringify(entry));
     nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
@@ -537,12 +545,16 @@ export function createAccountPoolPlugin(
       })};
     };
     const nativeSummaries=async()=>(await nativeAccountsWithQuota()).accounts.flatMap(({summary})=>summary?[summary]:[]);
+    const reconciled=(count:number)=>bb.log.info('Account Pooler reconciled stopped native leases '+JSON.stringify({count}));
+    const reconcileFailed=()=>bb.log.warn('Account Pooler native reconciliation unavailable.');
+    // Sessions that the last restart cut off do not wait for the timer below.
+    bb.onDispose(watchInterrupted(()=>nativeSessions.checkInterrupted(verifyNativeStopped),reconciled,reconcileFailed));
     let nativeReconcileInFlight:Promise<void>|null=null;
     const nativeReconcileTimer=setInterval(()=>{
       if(nativeReconcileInFlight)return;
       nativeReconcileInFlight=nativeSessions.reconcileNativeProcesses(verifyNativeStopped).then(count=>{
-        if(count)bb.log.info('Account Pooler reconciled stopped native leases '+JSON.stringify({count}));
-      }).catch(()=>bb.log.warn('Account Pooler native reconciliation unavailable.'))
+        if(count)reconciled(count);
+      }).catch(reconcileFailed)
         .finally(()=>{nativeReconcileInFlight=null;});
     },15_000);
     nativeReconcileTimer.unref();
@@ -617,7 +629,7 @@ export function createAccountPoolPlugin(
       },
       onFailure:error=>{
         // Fixed codes and the name of a client only: the message could name a conversation.
-        const known=z.object({code:z.string().regex(/^[A-Z_]{1,40}$/),clientId:z.string().regex(/^external_[\w-]{1,80}$/).optional()});
+        const known=z.object({code:z.string().regex(/^[A-Z_]{1,40}$/),clientId:z.string().regex(/^(?:external_[\w-]{1,80}|plugin-[\w-]{1,120})$/).optional()});
         const {code='UNKNOWN',clientId}=known.safeParse(error).data??{};
         bb.log.warn(`Account Pooler: saved route decisions could not be updated (${code}${clientId?`, ${clientId}`:''}).`);
       },
@@ -641,6 +653,11 @@ export function createAccountPoolPlugin(
       bind:async(accountId,ref)=>applied(await nativeEgress.set({accountId,ref})),
       proxy:async(accountId,url)=>applied(await nativeEgress.setProxy(accountId,current=>egress.privateProxy(url,current))),
     };
+    const pluginClients=new PluginClients({tokens:hubTokens,plugins:async signal=>(await bb.sdk.plugins.list({signal})).plugins,
+      projects:signal=>bb.sdk.projects.list({includePersonal:true,signal}),forget:principal=>egress.forgetClient(principal),
+      storage:{read:()=>bb.storage.kv.get(PLUGIN_PROJECTS_KEY),write:projects=>bb.storage.kv.set(PLUGIN_PROJECTS_KEY,projects)}});
+    // BB may not answer now. Every request of a plugin is checked again.
+    await pluginClients.prune().catch(()=>bb.log.debug('Account Pooler: the keys of plugins could not be checked at the start.'));
     // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
     // for one it cannot find, and an archived or idle conversation may still resume.
     bb.events.on('thread.deleted',async({thread})=>{
@@ -686,7 +703,8 @@ export function createAccountPoolPlugin(
       clientUsage,
       catalogMemory: new CatalogMemory(now),
       onClientLimit: event => bb.log.info('Account Pooler client limit ' + JSON.stringify(event)),
-      isMachineToken: token => hubTokens.validatesCredential(token),
+      isMachineToken: token => hubTokens.isMachineCredential(token),
+      admitPlugin: (principal, provider) => pluginAccess(principal, provider),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
       getSettings: () => currentSettings,
       upstreamHosts,
@@ -802,6 +820,13 @@ export function createAccountPoolPlugin(
     }
     /** The external pool that serves Codex here now: pinned, or connected on the settings page. */
     const externalCodex = () => remote ?? (subscription?.engaged() ? subscription : null);
+    // Decides for a route and for every request with the key of a plugin. The other reasons for which a route
+    // is unavailable (no account, limits, network, a pause) the hub checks itself, for a plugin as for a chat.
+    const pluginAccess = async (principal: string, provider: PoolProvider): Promise<PluginAccess | null> => {
+      const [plugin, routed] = await Promise.all([pluginClients.admit(principal), operations.isRoutingEnabled(provider)]);
+      // With an external pool the local Codex accounts serve nobody, and a plugin has no way to the other pool.
+      return plugin && { ...plugin, closed: provider === "codex" && externalCodex() ? "external-pool" : routed ? null : "routing-disabled" };
+    };
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
@@ -827,6 +852,9 @@ export function createAccountPoolPlugin(
         await threadRelease.request(scope.threadId);
         return true;
       },
+      pause: async (scope, sentAt) => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
+        await operations.isRoutingEnabled("agy") ? nativeSessions.pauseHold(scope, sentAt) : null,
+      refusedByPause: threadId => nativeSessions.refusedByPause(threadId),
       attach: value => { recovery = value; },
     };
     await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{
@@ -835,7 +863,9 @@ export function createAccountPoolPlugin(
       if (remote && provider === "codex") return false;
       if (!provider || await routing.isBypassed(threadId) || !await operations.isRoutingEnabled(provider)) return false;
       // The repeated turn of a chat whose only account is off waits in the queue, like any other message to it.
-      return await operations.hasUsableEnabledAccount(provider) || (lost === true && provider === "agy" && await homes.find(threadId) !== null);
+      return await operations.hasUsableEnabledAccount(provider) || (lost === true && provider === "agy" &&
+        // A new chat that met a pause has no account yet. The queue holds its turn as long as it must.
+        (homes.refusedByPause(threadId) !== undefined || await homes.find(threadId) !== null));
     },now, Math.random, externalCodex, threadRelease.settled, {
       refusal: (threadId, providerId) => {
         const provider = retryProviders[providerId];
@@ -849,6 +879,7 @@ export function createAccountPoolPlugin(
       return by && movedChatHint(by);
     });
     nativeSessions.onAccessChanged = accountIds => recovery?.reopened({ accountIds });
+    nativeSessions.onPauseEnded = accountIds => recovery?.reopened({ accountIds });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{
@@ -1071,6 +1102,7 @@ export function createAccountPoolPlugin(
       getAccount: async id => (await accounts.get(id)) ?? (nativeSessions.hasAccount(id) ? await nativeSessions.account(id) : null),
       isNativeAccount: id => nativeSessions.hasAccount(id),
       getConfig: () => config.get(),
+      getPluginProject: async principal => (await pluginClients.bound()).get(principal)?.id ?? null,
     });
     const googleUltra = new GoogleUltraPanel({
       hosts: () => bb.sdk.hosts.list(),
@@ -1187,8 +1219,28 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats);
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats,pluginClients);
     registerUsageSource(bb, hub, false, nativeQuota);
+    operations.prunePluginKeys = () => pluginClients.prune();
+    operations.pluginProjects = () => pluginClients.bound();
+    // One line for as long as the reason stays the same: a plugin asks again and again.
+    const closedByProjects = new Map<string, string | null>();
+    registerPluginRoute(bb, {
+      canServe: async (provider, principal) => {
+        const access = await pluginAccess(principal, provider);
+        if (!access || access.closed) return false;
+        const { projectId } = access;
+        const closed = await operations.closedByProjects(provider, projectId), key = `${principal} ${provider}`;
+        if (!closed) closedByProjects.delete(key);
+        else if (closedByProjects.get(key) !== projectId) {
+          closedByProjects.set(key, projectId);
+          bb.log.warn(closedByProjectsText(principal, provider, projectId));
+        }
+        return !closed && (await operations.providerReadiness(provider, projectId)).ready;
+      },
+      baseUrl: provider => `${bb.server.loopbackBaseUrl}${hubBasePath(bb.pluginId)}${provider === "codex" ? "/v1" : ""}`,
+      tokenFor: principal => pluginClients.token(principal),
+    });
     const proxiedHealth = async (provider: PoolProvider, context: {hostId: string; projectId?: string | null}) => {
       const readiness = await operations.providerReadiness(provider, context.projectId ?? null);
       if (readiness.reason === "routing-disabled") return null;
@@ -1283,7 +1335,7 @@ export function createAccountPoolPlugin(
         const tokens=combinedTokens(hubTokens,externalClients.tokens);
         const caller=await tokens.authenticateContext(token);
         // A native executor works outside the hub, where neither an account scope nor limits would hold.
-        return caller?.accountScope||isLimitedClient(tokens.clientPolicy(token))?null:caller;
+        return caller?.accountScope||(caller&&isPluginPrincipal(caller.hostId))||isLimitedClient(tokens.clientPolicy(token))?null:caller;
       },
       event=>nativePollLog.poll(event)),{auth:'none'});
     bb.providers.experimental_contributeEnv('acp-agy',async context=>{

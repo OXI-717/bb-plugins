@@ -6,6 +6,7 @@ import {
   type CliJournalMutation,
 } from "./admin-journal.js";
 import { modelRulesSchema } from "./model-rules.js";
+import { pluginPrincipal } from "./plugin-principal.js";
 import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
@@ -377,6 +378,10 @@ const CLI_JOURNAL_ROUTES: Record<string, (argv: readonly string[]) => CliJournal
     const targetId = `external_${x}`, raw = cliFlag(a, "--change-json"), p = cliJson(raw) as Record<string, unknown> | undefined;
     if (s === "add") return { action: "client.add", targetId, input: { projectId: cliFlag(a, "--project") ?? null, purpose: cliFlag(a, "--purpose") ?? null, accountScope: cliJson(cliFlag(a, "--account-scope-json")) ?? null } };
     if (s === "revoke") return { action: "client.revoke", targetId, input: {} };
+    if (s === "project") {
+      const projectId = a.includes("--off") ? null : cliFlag(a, "--project");
+      return projectId === undefined ? null : { action: "client.project", targetId: pluginPrincipal(x), input: { projectId } };
+    }
     if (raw === undefined) return null;
     if (s === "codex-quota") return { action: "client.quota-policy", provider: "codex", targetId, input: { quotaException: p?.enabled } };
     if (s === "scope") return { action: "client.scope-policy", targetId, input: { accountScope: p?.accountScope } };
@@ -391,6 +396,7 @@ const CLI_JOURNAL_ROUTES: Record<string, (argv: readonly string[]) => CliJournal
     if (s === "prefer" && x) return { action: "native.prefer", provider: "agy", targetId: x, input: { executorId: x } };
     if (s === "mode" && x) return { action: "native.mode", provider: "agy", input: { managed: x === "managed" } };
     if (s === "reserve" && x && y) return { action: "native.update-priority-reserve", provider: "agy", targetId: x, input: y === "off" ? { reservedSlots: 0, priorityThreadIds: [] } : (cliJson(y) as Record<string, unknown> | undefined) ?? {} };
+    if ((s === "pause" || s === "resume") && x) return { action: `native.${s}`, provider: "agy", targetId: x, input: { hostId: x, ...(s === "pause" ? { pauseMinutes: y === "--minutes" ? Number(a[4]) : 30 } : {}) } };
     if (s === "work-gateway" && x) return { action: "native.work-gateway", provider: "agy", input: { workGateway: x === "off" ? null : x } };
     return s === "attest-stopped" && x ? { action: "native.attest-stopped", provider: "agy", targetId: x, input: { leaseId: x, releaseMode: "attested-stopped" } } : null;
   },

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, vi } from "vitest";
-import { accountPoolConfigSchema, type AccountPoolConfig, type PoolProvider } from "./contracts.js";
+import { accountPoolConfigSchema, type Account, type AccountPoolConfig, type PoolProvider } from "./contracts.js";
 import { createHub } from "./hub.js";
 import type { PoolMaintenance } from "./maintenance.js";
 import { AccountStore, PoolAffinityStore, QuotaStore, QUOTA_MIGRATIONS } from "./store.js";
@@ -14,7 +14,8 @@ afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await 
 export type Sent = { url: URL; init: RequestInit; headers: Headers };
 
 /** One account of a provider behind a real hub, for a machine of BB or for an issued key. */
-export async function providerHub(provider: PoolProvider, answer: (sent: Sent) => Response | Promise<Response>, config: Partial<AccountPoolConfig> = {}, maintenance?: PoolMaintenance) {
+export async function providerHub(provider: PoolProvider, answer: (sent: Sent) => Response | Promise<Response>, config: Partial<AccountPoolConfig> = {}, maintenance?: PoolMaintenance,
+  account: Partial<Pick<Account, "modelRules" | "projects">> = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "provider-hub-"));
   const host = createFakePluginHost({ pluginId: "fixture-pool", dataDir: dir });
   cleanups.push(async () => { await host.harness.lifecycle.dispose(); await fs.rm(dir, { recursive: true, force: true }); });
@@ -23,7 +24,7 @@ export async function providerHub(provider: PoolProvider, answer: (sent: Sent) =
   for (const sql of QUOTA_MIGRATIONS) db.exec(sql);
   const oauth = provider === "codex";
   await accounts.add({ provider, kind: oauth ? "oauth" : "api-key", label: "Fixture Person", email: "person@example.com", accountUuid: null,
-    subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100, ...(oauth ? { codexAccountId: "fixture-chatgpt" } : {}) },
+    subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100, ...account, ...(oauth ? { codexAccountId: "fixture-chatgpt" } : {}) },
   oauth ? { kind: "oauth", accessToken: "synthetic-access", refreshToken: "synthetic-refresh", expiresAt: Date.now() + 86_400_000 }
     : { kind: "api-key", apiKey: "synthetic-account-key" });
   const settings = accountPoolConfigSchema.parse({ vpnOnlyProviders: [], ...config });

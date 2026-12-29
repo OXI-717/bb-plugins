@@ -373,7 +373,7 @@ function statusPresentation(
       dot: "bg-warning",
     };
   }
-  if (account.status === "ready" && account.stuckSessions) return { label: t.error, dot: "bg-destructive" };
+  if (account.status === "ready" && account.stuckAll) return { label: t.error, dot: "bg-destructive" };
   if (account.status === "ready" && !account.eligible)
     return {
       label:
@@ -1661,7 +1661,7 @@ function AccountPoolSettings() {
     setError(null);
   }
   const hubHosts =
-    status?.hosts.map((host) => host.hostName ?? host.hostId).join(", ") ||
+    status?.hosts.map((host) => host.project ? p.inProject(host.hostId, host.project.name) : host.hostName ?? host.hostId).join(", ") ||
     p.noMachines;
   const currentLabel = (provider: PoolProvider): string => {
     if (provider === "agy") {
@@ -1713,7 +1713,12 @@ function AccountPoolSettings() {
   const stuck = status?.uncertainNativeLeases ?? [];
   const ownsLease = (account: PoolAccount, lease: (typeof stuck)[number]) =>
     !!account.native?.executors.some(executor => executor.id === lease.executorId);
-  const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
+  const executorHosts = new Map(nativeAccounts?.accounts.flatMap(({ executors }) => executors.map(({ id, hostId }) => [id, hostId])));
+  const leaseMachine = (executorId: string) => {
+    const hostId = executorHosts.get(executorId);
+    return hostId && (status?.hosts.find(host => host.hostId === hostId)?.hostName ?? hostId);
+  };
+  const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} machine={leaseMachine} checking={leaseCheck}
     check={leaseId => void checkNativeStopped(leaseId)}
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
   const chatsChanged = nativeChatsRevision(nativeAccounts);
@@ -1971,6 +1976,9 @@ function AccountPoolSettings() {
             {provider.id === "codex" && status !== null && !external && <CodexResetMonitorStatus />}
             {managed && nativeError !== null ? <p role="alert" className="py-2.5 text-sm text-destructive-text">{t.providers.loadFailed(nativeError)}</p> : null}
             {managed && <StaleNote since={nativeRead.staleSince} className="pt-2.5" />}
+            {managed && nativeAccounts?.pauses?.filter(({until}) => until > now).map(({hostId, until, running, starting}) =>
+              <p key={hostId} role="status" className="py-2.5 text-sm [overflow-wrap:anywhere]">
+                {t.providers.paused(status?.hosts.find(host => host.hostId === hostId)?.hostName ?? hostId, new Intl.DateTimeFormat(t.locale, { hour: "2-digit", minute: "2-digit", timeZone: POOL_TIME_ZONE }).format(until), running + starting)}</p>)}
             {provider.id === "agy" && leaseNotice && <p role="status" className="py-2.5 text-sm">{leaseNotice.text()}</p>}
             {provider.id === "agy" && stuckPlaces(stuck.filter(lease => !providerAccounts.some(account => ownsLease(account, lease))))}
             {remote && <RemoteCodexForm state={remote} save={input => rpc.call("remoteCodex.set", input)} />}

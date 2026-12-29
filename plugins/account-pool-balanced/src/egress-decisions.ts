@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import { isExternalClient } from './client-scope.js';
+import { isPluginPrincipal } from './plugin-principal.js';
 
 /** A conversation's home account and exit, or the accounts that served it without an exit. */
 export interface RouteDecision {
@@ -12,7 +13,7 @@ export interface Observation { key: string; accountId: string; lastUsedAt: numbe
 
 // Rows are never evicted: a full table refuses new decisions instead of forgetting old ones.
 export const MAX_ARCHIVED_DECISIONS = 65_536;
-// An issued client names its own conversations, so it alone must not be able to fill the table for everyone.
+// An issued client and a plugin name their own conversations, so one of them alone must not be able to fill the table for everyone.
 const CLIENT_SHARE = 1 / 4;
 const MAX_KEY_LENGTH = 8_192;
 const TOUCH_INTERVAL_MS = 86_400_000;
@@ -61,7 +62,7 @@ export function conversationScope(key: string): { clientId: string | null; proje
   let owner = parts[1], host = jsonArray(owner);
   while (host?.length === 3) host = jsonArray(owner = host[0]);
   const [hostId, projectId] = host?.length === 2 ? host : [owner];
-  return { clientId: typeof hostId === 'string' && isExternalClient(hostId) ? hostId : null,
+  return { clientId: typeof hostId === 'string' && (isExternalClient(hostId) || isPluginPrincipal(hostId)) ? hostId : null,
     projectId: typeof projectId === 'string' ? projectId : null, threadId: null };
 }
 
@@ -86,7 +87,7 @@ export class EgressDecisions {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM pool_egress_decision').get() as { n: number }).n;
   }
 
-  /** Refuse another decision to an issued client that has used up its share of the table. */
+  /** Refuse another decision to an issued client or a plugin that has used up its share of the table. */
   requireShare(key: string): void {
     const clientId = conversationScope(key)?.clientId;
     if (!clientId) return;
