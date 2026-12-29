@@ -720,7 +720,7 @@ export default async function plugin(bb: BbPluginApi) {
   type NetworkVerdict={allowed:boolean;reason:'manual_block'|'vpn_unavailable'|'outside_scope'|'observe'|'connected'|'restore_required'|'direct';
     /** Set only for a direct machine: the check got no answer, or the machine is not connected. */
     unconfirmed?:z.infer<typeof directUnconfirmed>};
-  async function networkVerdict(hostId:string,provider:string,versioned:boolean,signal?:AbortSignal):Promise<NetworkVerdict> {
+  async function networkVerdict(hostId:string,provider:string,versioned:boolean,signal?:AbortSignal,callerReadsMachine=false):Promise<NetworkVerdict> {
     const started=performance.now(),deadline=started+3500;
     const decision=(allowed:boolean,reason:NetworkVerdict['reason']):NetworkVerdict=>({allowed,reason});
     const noteLate=(late:boolean,step:LateStep)=>{
@@ -736,6 +736,8 @@ export default async function plugin(bb: BbPluginApi) {
       if(manuallyBlocked(hostId)) return decision(false,'manual_block');
       if(directHost(hostId)) {
         if(!versioned)return decision(false,'vpn_unavailable');
+        // The caller's own read comes later and asks for the same: this machine, connected and active.
+        if(callerReadsMachine)return decision(true,'direct');
         const metrics=catalogMetrics();
         if(!signal?.aborted&&performance.now()<deadline){
           const ready=await directState(hostId,deadline,metrics,signal);
@@ -775,6 +777,13 @@ export default async function plugin(bb: BbPluginApi) {
   async function networkDecisionV5({hostId,provider}:z.infer<typeof rpcContract.networkDecisionV5.input>,context:AdmissionContext):Promise<z.infer<typeof rpcContract.networkDecisionV5.output>> {
     const {allowed,reason,unconfirmed}=await networkVerdict(hostId,provider,true,context?.experimental_signal);
     return rpcContract.networkDecisionV5.output.parse({schema:'bb-vpn-guard/network-decision/5',hostId,allowed,temporary:unconfirmed!==undefined,reason:unconfirmed??reason});
+  }
+  async function networkDecisionV6({hostId,provider}:z.infer<typeof rpcContract.networkDecisionV6.input>,context:AdmissionContext):Promise<z.infer<typeof rpcContract.networkDecisionV6.output>> {
+    const started=performance.now(),author=rpcAuthor(context);
+    // Nobody else has promised to read the machine, so for them Guard does.
+    const pooler=author.kind==='plugin'&&author.pluginId==='account-pool-balanced';
+    const {allowed,reason,unconfirmed}=await networkVerdict(hostId,provider,true,context?.experimental_signal,pooler);
+    return rpcContract.networkDecisionV6.output.parse({schema:'bb-vpn-guard/network-decision/6',hostId,allowed,temporary:unconfirmed!==undefined,reason:unconfirmed??reason,elapsedMs:roundMs(performance.now()-started)});
   }
   type AdmissionContext=ExperimentalPluginRpcHandlerContext&{readonly experimental_signal?:AbortSignal};
   /** An older BB passes no context. */
@@ -1180,6 +1189,7 @@ export default async function plugin(bb: BbPluginApi) {
       return {schema:'bb-vpn-guard/network-decision/2' as const,hostId,allowed,reason};
     },
     networkDecisionV5,
+    networkDecisionV6,
     networkDecisionV3,
     networkDecisionV4,
     networkDecisionV4Poll,

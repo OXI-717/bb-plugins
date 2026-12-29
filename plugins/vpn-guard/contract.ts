@@ -82,6 +82,8 @@ const decisionOutputV4=z.union([
 const decisionIdentityV5={schema:z.literal('bb-vpn-guard/network-decision/5'),hostId:z.string().min(1)};
 /** The check ran out of time, its catalog read failed, or the machine is not connected. */
 export const directUnconfirmed=z.enum(['timeout','check_failed','host_unavailable']);
+/** `elapsedMs` is Guard's own time, so its caller can tell it from the time spent on the way. */
+const decisionIdentityV6={schema:z.literal('bb-vpn-guard/network-decision/6'),hostId:z.string().min(1),elapsedMs:z.number().nonnegative().finite()};
 const providerSchema=z.enum(['codex','claude','cursor','devin','opencode-go','neuraldeep','agy','grok']);
 export const rpcContract = defineRpcContract({
   setAutomationHost:{input:z.object({hostId:z.string().min(1).max(160).nullable()}).strict(),output:statusSchema},
@@ -97,6 +99,13 @@ export const rpcContract = defineRpcContract({
     z.strictObject({...decisionIdentityV5,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
     z.strictObject({...decisionIdentityV5,allowed:z.literal(false),temporary:z.literal(false),reason:z.enum(['manual_block','vpn_unavailable','restore_required'])}),
     z.strictObject({...decisionIdentityV5,allowed:z.literal(false),temporary:z.literal(true),reason:directUnconfirmed}),
+  ])},
+  // The V5 decision for Account Pooler, which reads the machine itself after every answer. For a
+  // direct machine `direct` is therefore Guard's policy alone; that later read must confirm it.
+  networkDecisionV6: {input:z.object({hostId:z.string().min(1),provider:providerSchema}).strict(),output:z.union([
+    z.strictObject({...decisionIdentityV6,allowed:z.literal(true),temporary:z.literal(false),reason:admissionAllowed}),
+    z.strictObject({...decisionIdentityV6,allowed:z.literal(false),temporary:z.literal(false),reason:z.enum(['manual_block','vpn_unavailable','restore_required'])}),
+    z.strictObject({...decisionIdentityV6,allowed:z.literal(false),temporary:z.literal(true),reason:directUnconfirmed}),
   ])},
   networkDecisionV3:{
     input:z.strictObject({hostId:z.string().min(1),provider:providerSchema,checkId:z.uuid()}),

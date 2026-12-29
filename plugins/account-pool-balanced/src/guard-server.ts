@@ -12,21 +12,23 @@ export interface GuardServerAccess {
 }
 type GuardDecision=GuardServerAccess['decision'];
 /**
- * Asks for the V5 decision, which keeps an unanswered check apart from a refusal. A Guard
- * without it is asked for V2, whose refusals all stay hard, and for V5 again a minute later.
+ * Asks for the newest decision Guard has, given newest first. A version it does not know is
+ * skipped for a minute. V6 leaves the read of a direct machine to the pool, V5 keeps an
+ * unanswered check apart from a refusal, and the refusals of V2 all stay hard.
  */
-export function guardDecision(v5:GuardDecision,v2:GuardDecision):GuardDecision {
-  let missingUntil=-Infinity;
+export function guardDecision(...versions:GuardDecision[]):GuardDecision {
+  const missingUntil=versions.map(()=>-Infinity),oldest=versions.length-1;
   return async(hostId,provider,signal)=>{
-    if(performance.now()>=missingUntil){
-      try{return await v5(hostId,provider,signal);}
+    for(let at=0;at<oldest;at++){
+      if(performance.now()<missingUntil[at]!)continue;
+      try{return await versions[at]!(hostId,provider,signal);}
       catch(error){
         if(!unknownGuardMethod(error))throw error;
-        missingUntil=performance.now()+NATIVE_GUARD_V4_RETRY_MS;
+        missingUntil[at]=performance.now()+NATIVE_GUARD_V4_RETRY_MS;
         signal.throwIfAborted();
       }
     }
-    return v2(hostId,provider,signal);
+    return versions[oldest]!(hostId,provider,signal);
   };
 }
 type GuardServerStage='server-host'|'guard-rpc'|'server-host-recheck';
@@ -56,11 +58,13 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
   async function lookup(signal:AbortSignal) {
     const sequence=++nextLookup;
     const {value:hostId}=await bindings.run('primary',{generation:batch,signal}).catch(error=>{
-      throw absent.safeParse(error).success?new GuardHostLostError('Pool server machine removed'):error;
+      throw absent.safeParse(error).success?new GuardHostLostError('Pool server machine removed',true):error;
     });
     signal.throwIfAborted();
     if(sequence>lastObserved){
-      hint=seen=hostId;
+      seen=hostId;
+      // A machine that is not connected stays the one to ask Guard about: its refusal comes first.
+      if(hostId)hint=hostId;
       lastObserved=sequence;
     }else if(seen!==hostId){
       throw new GuardHostLostError('Pool server machine changed');
@@ -95,12 +99,22 @@ export function serverGuardRead(access:GuardServerAccess,beforeStage?:BeforeGuar
       signal.removeEventListener('abort',forgetHint);
     }
     const bound=bindGuardNetworkDecision(decision,hostId);
+    if('elapsedMs' in bound)trace.detail?.({guardMs:bound.elapsedMs});
     if(!bound.allowed)return bound;
     trace.checkDeadline?.();
     trace.stage('server-host-recheck');
     if(beforeStage)await beforeStage('server-host-recheck',signal,trace.attempt);
     signal.throwIfAborted();
-    const current=await lookup(signal);
+    const unread=bound.schema==='bb-vpn-guard/network-decision/6'&&bound.reason==='direct';
+    const current=await lookup(signal).catch(error=>{
+      // Guard has not read this machine, so what it would have answered is said here.
+      if(!unread||signal.aborted)throw error;
+      if(!(error instanceof GuardHostLostError))return {allowed:false,temporary:true,reason:'check_failed'} as const;
+      if(error.removed)return {allowed:false,temporary:false,reason:'vpn_unavailable'} as const;
+      throw error;
+    });
+    if(unread&&current===null)return {...bound,allowed:false,temporary:true,reason:'host_unavailable'};
+    if(current!==null&&typeof current==='object')return {...bound,...current};
     trace.stage('validate-host');
     if(current!==hostId)throw new GuardHostLostError('Pool server machine changed');
     return bound;

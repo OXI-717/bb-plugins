@@ -37,7 +37,7 @@ import {nativeReadiness} from './native-readiness.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import { RequestJournal } from "./request-journal.js";
 import { configVpnOnly, parseVpnOnly, separateVpnOnly, VPN_ONLY_KEY } from "./vpn-only-store.js";
-import {createGuardNetworkCheck,guardDecisionV5Schema,hostGuardDecisionSchema} from "./guard-network.js";
+import {createGuardNetworkCheck,guardDecisionV5Schema,guardDecisionV6Schema,hostGuardDecisionSchema} from "./guard-network.js";
 import {serverHostReader} from "./server-host.js";
 import {quotaMachines} from "./quota-machines.js";
 import {confirmsNativeHost,NATIVE_GUARD_V4_RETRY_MS,nativeGuardDecisionSchema,nativeGuardDecisionV4Schema,nativeDirectGuardRead,nativeGuardRead,type NativeGuardAccess} from "./native-guard.js";
@@ -660,6 +660,7 @@ export function createAccountPoolPlugin(
     const guardAccess:GuardServerAccess={
       serverHost:signal=>serverHost.connected(signal),
       decision:guardDecision(
+        (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV6',input:{hostId,provider},outputSchema:guardDecisionV6Schema,signal}),
         (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV5',input:{hostId,provider},outputSchema:guardDecisionV5Schema,signal}),
         (hostId,provider,signal)=>bb.sdk.plugins.callRpc({pluginId:'vpn-guard',method:'networkDecisionV2',input:{hostId,provider},outputSchema:hostGuardDecisionSchema,signal})),
     };

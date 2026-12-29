@@ -141,4 +141,6 @@ A `timeout` without a reason means that Pooler's own four seconds ended before G
 
 For a machine that requires VPN nothing changes. Guard never marks its refusals as temporary, whatever caused them.
 
-Either plugin can be updated first. Pooler asks an older Guard for `networkDecisionV2`, treats every refusal as before, and looks for the new method again after a minute. An older Pooler keeps using `networkDecisionV2`, whose answers are unchanged. Only the pair of new versions keeps responses open.
+With a Guard that offers `networkDecisionV6`, Guard answers for a direct machine from its policy, and Pooler reads the machine itself after that. The table stays the same. A check is one call shorter, which matters on a busy server.
+
+Either plugin can be updated first. Pooler asks a Guard without V6 for V5 and one without V5 for `networkDecisionV2`, whose refusals are all treated as before. It looks for a missing method again after a minute. An older Pooler keeps using `networkDecisionV2`, whose answers are unchanged. Only the pair of new versions keeps responses open.

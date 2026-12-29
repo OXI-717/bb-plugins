@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.56
+
+- New `networkDecisionV6` for Account Pooler 0.4.189. For a direct machine it answers from the policy without reading the machine, because Pooler reads the same record right after every answer and refuses if the machine is not connected. Any other caller gets the check with the read, as in V5. The answers for machines that require VPN and all time limits stay the same. The earlier methods have not changed.
+
 ## 0.1.55
 
 - A finished check leaves nothing on the signals that live as long as the plugin. Before, every check left records there until the next update or restart. They took memory and made every full garbage collection of BB longer. A changed policy, a stop of the plugin and all time limits end a check as before. Account Pooler 0.4.182 does the same for its requests.

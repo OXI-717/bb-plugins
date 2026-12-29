@@ -28,9 +28,12 @@ async function guard(mode:'enforce'|'observe'='enforce') {
   // BB hands the caller's signal to the handler. The test host does not.
   const leavingAsk=(signal:AbortSignal)=>handlers.networkDecisionV5({hostId:direct,provider:'claude'},
     {experimental_caller:{kind:'plugin',pluginId:'account-pool-balanced'},experimental_signal:signal}) as Promise<unknown>;
+  const pooler={experimental_caller:{kind:'plugin',pluginId:'account-pool-balanced'}};
+  // An older BB passes no context at all.
+  const policyAsk=(hostId:string,...context:[unknown?])=>handlers.networkDecisionV6({hostId,provider:'claude'},context.length?context[0]:pooler) as Promise<unknown>;
   const late=()=>fake.harness.logEntries.filter(entry=>entry.message.startsWith('VPN Guard late check '))
     .map(entry=>JSON.parse(entry.message.slice(entry.message.indexOf('{'))) as Record<string,unknown>);
-  return {rpc,ask,leavingAsk,late,get,list,policy,evidence,logged};
+  return {rpc,ask,leavingAsk,policyAsk,late,get,list,policy,evidence,logged};
 }
 const v2Refusal={schema:'bb-vpn-guard/network-decision/2',hostId:direct,allowed:false,reason:'vpn_unavailable'};
 const temporary=(reason:string)=>({schema:'bb-vpn-guard/network-decision/5',hostId:direct,allowed:false,temporary:true,reason});
@@ -170,4 +173,36 @@ it('never calls a refusal temporary for a machine that requires VPN',async()=>{
   await g.rpc('setHostManualBlock',{hostId:vpn,blocked:false});
   await g.rpc('setMode',{mode:'observe'});await same(true,'observe');
   await g.rpc('setHosts',{hostIds:[direct]});await same(true,'outside_scope');
+});
+
+it('gives Account Pooler its policy for a direct machine without reading the machine first',async()=>{
+  const g=await guard();
+  const answer=(allowed:boolean,reason:string,hostId=direct)=>({schema:'bb-vpn-guard/network-decision/6',hostId,allowed,temporary:false,reason,elapsedMs:expect.any(Number)});
+  g.get.mockImplementation(()=>new Promise(()=>{}));
+  expect(await g.policyAsk(direct)).toEqual(answer(true,'direct'));
+  expect(g.get).not.toHaveBeenCalled();
+  // Every refusal is there at once, and nothing of the earlier answer is kept.
+  await g.rpc('setHostManualBlock',{hostId:direct,blocked:true});
+  expect(await g.policyAsk(direct)).toEqual(answer(false,'manual_block'));
+  await g.rpc('setHostManualBlock',{hostId:direct,blocked:false});
+  expect(await g.policyAsk(direct)).toEqual(answer(true,'direct'));
+  // A machine that is no longer direct needs its VPN, in the same way as for V5.
+  await g.rpc('setDirectHosts',{hostIds:[]});g.evidence.mockResolvedValue(verifiedHostResult('disconnected'));
+  expect(await g.policyAsk(direct)).toEqual(answer(false,'vpn_unavailable'));
+  for(const state of ['connected','disconnected','unknown'] as const){
+    g.evidence.mockResolvedValue(verifiedHostResult(state));
+    const {schema:_,...v5}=await g.ask('networkDecisionV5',vpn) as Record<string,unknown>;
+    expect(await g.policyAsk(vpn)).toEqual({...answer(false,''),...v5});
+  }
+});
+
+it('reads the direct machine itself for every other caller of V6',async()=>{
+  const g=await guard();
+  for(const context of [undefined,{experimental_caller:{kind:'client'}},{experimental_caller:{kind:'plugin',pluginId:'another-plugin'}}]){
+    g.get.mockClear().mockResolvedValue(connected);
+    expect(await g.policyAsk(direct,context)).toMatchObject({allowed:true,reason:'direct'});
+    expect(g.get).toHaveBeenCalledTimes(1);
+    g.get.mockResolvedValue({...connected,status:'disconnected'});
+    expect(await g.policyAsk(direct,context)).toMatchObject({allowed:false,temporary:true,reason:'host_unavailable'});
+  }
 });

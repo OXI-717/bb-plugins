@@ -14,23 +14,25 @@ export const hostGuardDecisionSchema=z.object({
   schema:z.literal('bb-vpn-guard/network-decision/2'),hostId:z.string().min(1),allowed:z.boolean(),
   reason:z.enum(['manual_block','vpn_unavailable','outside_scope','observe','connected','restore_required','direct']),
 }).strict().refine(v=>v.allowed===['outside_scope','observe','connected','direct'].includes(v.reason));
-const identityV5={schema:z.literal('bb-vpn-guard/network-decision/5'),hostId:z.string().min(1)};
-/** V2 plus `temporary`: a direct machine whose check got no answer, or that is not connected. */
-export const guardDecisionV5Schema=z.union([
-  z.strictObject({...identityV5,allowed:z.literal(true),temporary:z.literal(false),reason:z.enum(['outside_scope','observe','connected','direct'])}),
-  z.strictObject({...identityV5,allowed:z.literal(false),temporary:z.literal(false),reason:z.enum(['manual_block','vpn_unavailable','restore_required'])}),
-  z.strictObject({...identityV5,allowed:z.literal(false),temporary:z.literal(true),reason:z.enum(['timeout','check_failed','host_unavailable'])}),
+const temporaryDecisions=<T extends z.ZodRawShape>(identity:T)=>z.union([
+  z.strictObject({...identity,allowed:z.literal(true),temporary:z.literal(false),reason:z.enum(['outside_scope','observe','connected','direct'])}),
+  z.strictObject({...identity,allowed:z.literal(false),temporary:z.literal(false),reason:z.enum(['manual_block','vpn_unavailable','restore_required'])}),
+  z.strictObject({...identity,allowed:z.literal(false),temporary:z.literal(true),reason:z.enum(['timeout','check_failed','host_unavailable'])}),
 ]);
+/** V2 plus `temporary`: a direct machine whose check got no answer, or that is not connected. */
+export const guardDecisionV5Schema=temporaryDecisions({schema:z.literal('bb-vpn-guard/network-decision/5'),hostId:z.string().min(1)});
+/** V5, but `direct` is Guard's policy alone: Guard has not read the machine, the pool must. */
+export const guardDecisionV6Schema=temporaryDecisions({schema:z.literal('bb-vpn-guard/network-decision/6'),hostId:z.string().min(1),elapsedMs:z.number().nonnegative().finite()});
 export function bindGuardNetworkDecision(value:unknown,hostId:string) {
-  const result=z.union([hostGuardDecisionSchema,guardDecisionV5Schema]).parse(value);
+  const result=z.union([hostGuardDecisionSchema,guardDecisionV5Schema,guardDecisionV6Schema]).parse(value);
   if(result.hostId!==hostId)throw Error('Guard decision does not match server host');
   return result;
 }
-const anyGuardDecisionSchema=z.union([guardDecisionSchema,hostGuardDecisionSchema,guardDecisionV5Schema]);
+const anyGuardDecisionSchema=z.union([guardDecisionSchema,hostGuardDecisionSchema,guardDecisionV5Schema,guardDecisionV6Schema]);
 export const guardStageSchema=z.enum(['permission','server-host','guard-rpc','server-host-recheck','validate-host']);
 export type GuardStage=z.infer<typeof guardStageSchema>;
 /** Diagnostics a read may attach. Never consulted for admission. */
-export interface GuardReadDetail {guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler'}
+export interface GuardReadDetail {/** Guard's own part of the `guard-rpc` stage. */guardMs?:number;guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler'}
 export interface GuardReadTrace {checkId:string;attempt:1|2;stage:(value:GuardStage)=>void;host:(value:string)=>void;detail?:(value:GuardReadDetail)=>void;checkDeadline?:()=>void;pollDeadlineAt?:number;}
 export interface GuardDiagnostic {
   checkId:string;provider:PoolProvider;attempt:1|2;stage:GuardStage;hostId:string|null;
@@ -38,11 +40,11 @@ export interface GuardDiagnostic {
   outcome:'allowed'|'direct'|'blocked'|'timeout'|'invalid_decision'|'rpc_failed'|'superseded';
   durationMs:number;deadlineMs:number;deadlineOverrunMs:number;stageMs:Partial<Record<GuardStage,number>>;
   reason?:NonNullable<GuardRequiredError['nativeDenial']>['reason']|z.infer<typeof hostGuardDecisionSchema>['reason']|z.infer<typeof guardDecisionV5Schema>['reason'];
-  guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler';
+  guardMs?:number;guardTimings?:NativeGuardTimings|null;hostLookup?:'guard'|'pooler';
 }
 export type GuardRead=(provider:PoolProvider,signal:AbortSignal,trace:GuardReadTrace)=>Promise<unknown>;
 /** The server machine is gone, disconnected or another one. Evidence, unlike a call that failed. */
-export class GuardHostLostError extends Error {}
+export class GuardHostLostError extends Error {constructor(message:string,readonly removed=false){super(message);}}
 /** Ties one caller to the check that answered it. Random identifier, no client data. */
 export interface GuardLink {checkId:string;joined:boolean;ageMs:number;progress:()=>{attempt:1|2;stage:GuardStage}}
 /** A caller joins only a check younger than this. An older one may be about to expire. */
