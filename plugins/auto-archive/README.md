@@ -240,6 +240,37 @@ block the affected ancestor; independent safe ancestors may still qualify.
 Without `--dry-run`, prune still previews while the global `dryRun` setting
 is true. Enable real actions only after reviewing the preview.
 
+## Failed threads in the archive
+
+```sh
+bb auto-archive failures --limit 20
+bb auto-archive failures --json
+```
+
+A sweep report only covers the last pass. This journal keeps every thread whose
+status was `error` when it was archived, newest first (50 by default). An entry
+holds the thread ID, title, project, archive time and:
+
+- `reason`: `{"by": "auto-archive", "pass": "root", "thresholdHours": 336}` for an
+  archive by this plugin. `pass` is `root`, `child` or `prune`, and
+  `thresholdHours` is the quiet time that this thread had to reach, including its
+  unarchive grace. `{"by": "other"}` is any other archive: by hand, by the CLI or
+  by another plugin.
+- `errorKind`: the category or code that BB gave the last error, such as
+  `rate-limit`, or `null`. The error text is not stored.
+
+Entries come from BB's `thread.archived` event, which BB sends for every thread
+of an archived branch. Archives while the plugin is disabled or BB is stopping
+are therefore missing, and so is everything before this version. Permanent and
+hidden threads are left out. A preview archives nothing and adds nothing.
+
+The plugin's own database keeps the newest **1000** entries across sweeps,
+reloads and restarts. An entry stays when its thread is unarchived or deleted.
+The journal is only read: nothing is restored, retried or sent. If an entry
+cannot be written, the archive still happens and the plugin log says why.
+`status` shows the number of entries as `archivedFailures`, or `null` if the
+journal cannot be read.
+
 ## Automation targets
 
 BB disables every automation of a thread as soon as a run finds that thread
@@ -434,7 +465,7 @@ bb plugin install automation-catalog@oxi-public
 ```sh
 npm ci
 npm run typecheck
-npm test -- policy.test.ts runtime.test.ts server.test.ts live-work-host.test.ts unsent.test.ts
+npm test -- policy.test.ts runtime.test.ts server.test.ts failures.test.ts live-work-host.test.ts unsent.test.ts
 bb plugin build .
 ```
 

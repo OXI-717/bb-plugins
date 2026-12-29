@@ -1,4 +1,5 @@
 import { readAutomationTargets, type AutomationTargets } from "./automation-targets.js";
+import type { Branch } from "./failures.js";
 import { readInventory } from "./inventory.js";
 import { findHolds, holdReasons, type Candidate, type Hold } from "./live-work.js";
 import { MissingWorkspaces } from "./missing-workspaces.js";
@@ -6,6 +7,7 @@ import { loadThreadProtectionMeta, permanentIds } from "./permanent.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   DEFAULT_CHILD_INACTIVITY_HOURS,
+  HOUR,
   MAX_RETENTION_HOURS,
   countThreadExclusions,
   affectedSnapshots,
@@ -13,6 +15,7 @@ import {
   planRoot,
   planPrune,
   planSweep,
+  quietWindowMs,
   resolveChildInactivityHours,
   type Action,
   type Config,
@@ -259,6 +262,8 @@ interface OperationOptions {
   signal?: AbortSignal;
   now?: number;
   includeChildren?: boolean;
+  /** Told about every branch right before it is archived; the result is called right after. */
+  announce?: (branch: Branch) => () => void;
 }
 export async function runOperation(
   bb: BbPluginApi,
@@ -384,7 +389,17 @@ async function operate(
       }
     }
     options.signal?.throwIfAborted();
-    await bb.sdk.threads.archive({ threadId: action.rootId });
+    const announced = options.announce?.({
+      pass: options.targetId ? "prune" : action.scope ?? "root",
+      thresholds: new Map(action.archiveIds.map((id) => [
+        id, quietWindowMs(byId.get(id)!, config, action.scope && childInactivityHours) / HOUR,
+      ])),
+    });
+    try {
+      await bb.sdk.threads.archive({ threadId: action.rootId });
+    } finally {
+      announced?.();
+    }
     if (action.scope === "child") report.archivedChildren++;
     else report.archivedRoots++;
   }

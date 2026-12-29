@@ -15,6 +15,7 @@ import {
   resolveChildThreshold,
   summarize,
 } from "./runtime.js";
+import { FailureJournal, MAX_FAILURES, describeFailure, parseFailureLimit } from "./failures.js";
 import { validateExportDir } from "./export.js";
 import { DEFAULT_AUTOMATED_ORIGIN_PLUGINS } from "./retention-policy.js";
 import { releasedService } from "./released-service.js";
@@ -210,6 +211,15 @@ export default async function plugin(bb: BbPluginApi) {
     }
   });
 
+  const failures = new FailureJournal(bb);
+  bb.events?.on("thread.archived", async ({ thread }) => {
+    try {
+      await failures.archived(thread);
+    } catch (error) {
+      bb.log?.error(`archived failure ${thread.id} not recorded: ${describeError(error)}`);
+    }
+  });
+
   let running = false;
   const execute = async (options: {
     dryRun?: boolean;
@@ -222,7 +232,9 @@ export default async function plugin(bb: BbPluginApi) {
       throw new Error("An auto-archive operation is already running");
     running = true;
     try {
-      const operation = await runOperation(bb, await resolve(), options);
+      const operation = await runOperation(bb, await resolve(), {
+        ...options, announce: (branch) => failures.announce(branch),
+      });
       const report = summarize(operation);
       const at = Date.now();
       await bb.storage.kv.set("last-sweep", { at, ...report });
@@ -468,6 +480,28 @@ export default async function plugin(bb: BbPluginApi) {
             });
           },
         }),
+        failures: cliCommand({
+          summary: "List threads that were in error when they were archived, newest first",
+          options: {
+            limit: {
+              type: "string" as const,
+              description: `Maximum entries to show (1-${MAX_FAILURES}, default 50)`,
+            },
+            json: options.json,
+          },
+          async run(input) {
+            const entries = failures.list(parseFailureLimit(input.options.limit));
+            const total = failures.count();
+            return {
+              exitCode: 0,
+              stdout: input.options.json
+                ? JSON.stringify({ total, failures: entries }, null, 2)
+                : entries.length
+                  ? entries.map(describeFailure).join("\n")
+                  : "No thread was in error when it was archived.",
+            };
+          },
+        }),
         status: cliCommand({
           summary: "Show settings, install boundary and last results",
           options: { json: options.json },
@@ -478,6 +512,12 @@ export default async function plugin(bb: BbPluginApi) {
             const lastRetention = await bb.storage.kv.get("last-retention");
             const lastFullPlan = await bb.storage.kv.get<{ held?: unknown; heldReasons?: unknown }>("last-full-plan");
             const lastPlan = extractPlannedBranches(lastFullPlan);
+            let archivedFailures: number | null = null;
+            try {
+              archivedFailures = failures.count();
+            } catch (error) {
+              bb.log?.warn(`status: archived failures not read: ${describeError(error)}`);
+            }
             const report = {
               config,
               exclusions,
@@ -493,6 +533,7 @@ export default async function plugin(bb: BbPluginApi) {
                   }),
               last,
               lastRetention,
+              archivedFailures,
             };
             return { exitCode: 0, stdout: JSON.stringify(report, null, 2) };
           }),

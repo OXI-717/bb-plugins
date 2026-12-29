@@ -425,7 +425,7 @@ it("runs root and child sweeps hourly, skips duplicate child sweep on same-hour 
       experimental_listPluginMetadata: async () => ({ threads: [{ threadId: "permanent", metadata: { permanent: true } }] }),
     } },
     storage: { kv: { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => data.set(k, v) } },
-    cli: { register }, background: { service }, onDispose: vi.fn(), log: { info: vi.fn(), error },
+    cli: { register }, background: { service }, onDispose: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error },
   } as unknown as BbPluginApi;
   let controller = new AbortController();
   let running: Promise<void> | undefined;
