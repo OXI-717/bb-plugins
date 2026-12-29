@@ -275,18 +275,19 @@ const rootWindowMs = (t: Snapshot, c: Config) =>
   ) * DAY;
 const active = (t: Snapshot, now: number, c: Config) =>
   activeWithWindowMs(t, now, rootWindowMs(t, c));
-const activeChild = (t: Snapshot, now: number, childHours: number, c: Config) => {
-  const childWindowMs = effectiveRetentionMs(
+/** How long a thread has to be quiet for a pass; a failed one waits longer in the child pass. */
+export function quietWindowMs(t: Snapshot, c: Config, childHours?: number): number {
+  const rootMs = rootWindowMs(t, c);
+  if (childHours === undefined) return rootMs;
+  const childMs = effectiveRetentionMs(
     childHours * HOUR,
     t.unarchiveCount ?? 0,
     c.unarchiveGraceMultiplier ?? 1,
   );
-  const windowMs =
-    t.status === "error"
-      ? Math.max(childWindowMs, rootWindowMs(t, c))
-      : childWindowMs;
-  return activeWithWindowMs(t, now, windowMs);
-};
+  return t.status === "error" ? Math.max(childMs, rootMs) : childMs;
+}
+const activeChild = (t: Snapshot, now: number, childHours: number, c: Config) =>
+  activeWithWindowMs(t, now, quietWindowMs(t, c, childHours));
 
 // Retention is global: a quiet leaf may be reached from an active branch in
 // one root and an archive cascade in another. Every planner/revalidator must
