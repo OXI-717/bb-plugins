@@ -1,3 +1,4 @@
+import { isPluginPrincipal } from "./plugin-principal.js";
 import { changeWeeklyBudget } from "./weekly-budget.js";
 import type { AccountProjects, WeeklyBudgetChange } from "./contracts.js";
 import { NATIVE_UNAVAILABLE_TEXT, type NativeAccountSummary } from "./native-accounts.js";
@@ -60,6 +61,8 @@ export interface NativeAccountActions {
 }
 
 export class PoolOperations {
+  /** Ends the keys of plugins that are off or gone. */
+  prunePluginKeys?: () => Promise<void>;
   uncertainNativeLeases?: () => Promise<NonNullable<PoolStatus['uncertainNativeLeases']>>;
   routeTracking?:()=>Promise<NonNullable<PoolStatus["routeTracking"]>>;
   /** Accounts of the official Antigravity client. They live in a registry of their own and take the same calls. */
@@ -455,7 +458,8 @@ export class PoolOperations {
     const clientHashes = new Set(history.rows.map(r => r.clientHash));
     let hosts: PoolHost[] = [], identitiesAvailable = true;
     try { hosts = await this.listHosts(); } catch { identitiesAvailable = false; }
-    const clients = hosts.flatMap(h => {
+    const plugins = this.hubTokens.pluginPrincipals().map(id => ({id, name: id}));
+    const clients = [...hosts, ...plugins].flatMap(h => {
       const clientHash = createHash('sha256').update(h.id).digest('hex').slice(0,24);
       if (!clientHashes.has(clientHash)) return [];
       // Names are display-only. Never let external host metadata defeat the bounded CLI page.
@@ -469,6 +473,8 @@ export class PoolOperations {
   async status(): Promise<PoolStatus> {
     const hosts = await this.listHosts();
     await this.hubTokens.prune(hosts.map((host) => host.id));
+    // Without an answer of BB the keys stay, and every request of a plugin is checked anyway.
+    await this.prunePluginKeys?.().catch(() => undefined);
     const status = await this.hub.status();
     const [routeTracking, uncertainNativeLeases] = await Promise.all([
       this.routeTracking?.(), this.uncertainNativeLeases?.(),
@@ -501,7 +507,7 @@ export class PoolOperations {
         lastUsedHostName:
           account.lastUsedHostId === null
             ? null
-            : (hostNames.get(account.lastUsedHostId) ?? null),
+            : (hostNames.get(account.lastUsedHostId) ?? (isPluginPrincipal(account.lastUsedHostId) ? account.lastUsedHostId : null)),
       })),
       routing: {
         claude,
@@ -519,6 +525,7 @@ export class PoolOperations {
   }
 
   async rotateToken(machine: string): Promise<HubTokenSummary> {
+    if (this.hubTokens.pluginPrincipals().includes(machine)) return this.hubTokens.rotate(machine);
     const hosts = await this.listHosts();
     const matches = hosts.filter(
       (host) => host.id === machine || host.name === machine,

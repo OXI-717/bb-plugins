@@ -4,6 +4,9 @@ import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { anonymousAnswer, profileRule } from './profile-answers.js';
 import { releaseBody } from './sent-body.js';
+import { UnreadableBody } from './content-coding.js';
+import { isPluginPrincipal, servesPlugins } from './plugin-principal.js';
+import { PluginCheckUnavailable } from './plugin-clients.js';
 import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, readRequestBody, releaseAfter, RequestTooLarge } from './request-limit.js';
 import { createUpstreamHosts, keptOrigins, type UpstreamHosts } from './upstream-hosts.js';
 import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
@@ -172,6 +175,8 @@ interface HubOptions {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
+  /** Whether this plugin of BB is on. Without it no plugin is served. */
+  admitsPlugin?: (principal: string) => Promise<boolean>;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "teamKeyThresholds" | "clientPolicy">>;
@@ -776,6 +781,10 @@ export class AccountPoolHub {
     if (context === null || context.hostId === null) {
       return this.errorResponse(adapter, request, 401, "Invalid Account Pooler bearer token.");
     }
+    if (isPluginPrincipal(context.hostId)) {
+      const refusal = await this.refusePlugin(adapter, request, context.hostId);
+      if (refusal) return refusal;
+    }
     const { signal: admissionSignal, release: admissionOver } = linkSignals(request.signal, this.stopped.signal, maintenanceSignal);
     const maintenanceRefusal = () => this.errorResponse(adapter, request, 503,
       "Account Pooler is paused for maintenance.", {"x-bb-pool-error":"POOL_MAINTENANCE","retry-after":"30"});
@@ -843,6 +852,9 @@ export class AccountPoolHub {
       if (error instanceof LargeRequestsBusy) return this.errorResponse(adapter, request, 503,
         "Сейчас передаётся слишком много больших запросов, повторите чуть позже / Too many large requests are on their way, try again shortly.",
         {"x-bb-pool-error":"POOL_LARGE_REQUESTS_BUSY","retry-after":"10"});
+      if (error instanceof UnreadableBody) return this.errorResponse(adapter, request, 415,
+        "Pooler не может распаковать запрос и проверить правила для модели / Pooler cannot unpack the request to check the rules for its model.",
+        {"x-bb-pool-error":"POOL_BODY_CODING"});
       if (!(error instanceof RequestTooLarge)) throw error;
       const limit = MAX_REQUEST_BYTES / 1024 / 1024;
       return this.errorResponse(adapter, request, 413,
@@ -854,6 +866,20 @@ export class AccountPoolHub {
       // An answer that is still being delivered keeps its own hold on the slot.
       client?.lease?.release();
     }
+  }
+
+  /** A plugin of BB has the providers it can ask a route for, and only while it is on. */
+  private async refusePlugin(adapter: ProviderAdapter, request: Request, principal: string): Promise<Response | null> {
+    if (!servesPlugins(adapter.provider)) return this.errorResponse(adapter, request, 403,
+      "Плагинам BB доступны только Claude и Codex / Plugins of BB can use only Claude and Codex.", {"x-bb-pool-error":"POOL_ACCESS_DENIED"});
+    try {
+      if (await this.options.admitsPlugin?.(principal) === true) return null;
+    } catch (error) {
+      if (!(error instanceof PluginCheckUnavailable)) throw error;
+      return this.errorResponse(adapter, request, 503, "BB не ответил, включён ли плагин, повторите чуть позже / BB did not say whether the plugin is on, try again shortly.",
+        {"x-bb-pool-error":"POOL_PLUGIN_CHECK","retry-after":"5"});
+    }
+    return this.errorResponse(adapter, request, 401, "Invalid Account Pooler bearer token.");
   }
 
   /**
@@ -3812,6 +3838,8 @@ export function createHub(options: {
   accounts: AccountStore;
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
+  /** Whether this plugin of BB is on. Without it no plugin is served. */
+  admitsPlugin?: (principal: string) => Promise<boolean>;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: HubOptions["hubTokens"];
@@ -3954,6 +3982,7 @@ export function createHub(options: {
     onClientLimit: options.onClientLimit,
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,
+    admitsPlugin: options.admitsPlugin,
     getSettings: options.getSettings,
     upstreamHosts,
     vpnPayload: options.vpnPayload,

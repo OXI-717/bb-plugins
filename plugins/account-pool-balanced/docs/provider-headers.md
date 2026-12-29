@@ -22,6 +22,10 @@ pool: [`src/forward-headers.ts`](../src/forward-headers.ts).
 `content-encoding` passes, because the body does too. When Pooler changes the body (Claude, Kimi,
 Devin), a checksum of the original body (`content-md5`, `digest` and its variants) does not pass.
 
+A Codex body may come packed (`zstd`, `gzip`, `br`, `deflate`). Pooler unpacks a copy to read the model and
+the conversation, and the provider gets the bytes of the caller. A body that Pooler cannot unpack gets 415
+`POOL_BODY_CODING`, because the rules for its model could not be checked.
+
 A read of the Codex model list serves several callers. It carries no conditions (`if-*`, `range`,
 `cache-control`) and no identifiers of one request (`x-client-request-id`, `traceparent` and similar).
 

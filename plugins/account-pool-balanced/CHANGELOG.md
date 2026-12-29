@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.190
+
+**The `bb harness` agent of BB 0.52.0 works with Claude and ChatGPT through the pool.** It looks for a plugin that offers `account-pool.v1.route`, and until now only the bundled Account Pooler did. Nothing has to be set up; keep the bundled `account-pool` plugin off.
+
+- Only a plugin gets an answer. BB itself states who calls, and a page, the `bb` command and an agent in a chat are refused.
+- Each plugin has one key of its own, shown as `plugin-<id>` next to the machines. The cleanup of machines leaves it alone. When the plugin is switched off or removed, its next request is refused and the key is deleted.
+- The rules are those of chats: VPN Guard, limits, priorities, failover, model rules, queue, journal and usage. A conversation stays with its account. The answer is `unavailable` while routing of the provider is off, its network is closed or no account can take a request.
+- A plugin does not tell its project, so an account that is limited to selected projects is not given to it.
+- See [other plugins of this BB](docs/external-clients.md#other-plugins-of-this-bb).
+
+**Model rules also hold for a packed Codex request.** `bb harness` packs every Codex body with zstd, and Pooler could not see the model in such a body. It now unpacks a copy to read it; the provider gets the bytes of the caller. A body that cannot be unpacked gets 415 `POOL_BODY_CODING`.
+
 ## 0.4.189
 
 - The VPN Guard check before, during and after a request to any provider takes two calls through the BB server instead of three when the pool server is a direct machine. Until now Guard looked the machine up and Pooler looked it up again right after. On a busy server every such call waits for its turn, and a request makes up to three checks. Now Guard answers from its policy alone, and the later look of Pooler decides. The order stays: policy first, then the machine. Nothing is kept between checks, and all refusals and time limits stay the same. This needs VPN Guard 0.1.56; with an older one the check works as before. Install the two in any order.

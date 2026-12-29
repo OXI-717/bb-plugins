@@ -23,6 +23,33 @@ The scope is an account allowlist, not a spending budget. An operator can later
 [change the accounts](../CLIENT-ACCOUNT-SCOPE.md#changing-the-accounts-behind-an-issued-key)
 while the client keeps its credential.
 
+### Other plugins of this BB
+
+Since 0.4.190 a plugin of the same BB can ask Pooler for a way to Claude and ChatGPT. The `bb harness` agent
+of BB 0.52.0 does so by itself and needs no setting. It looks for a plugin with the method
+`account-pool.v1.route` and calls it with `{"api": "anthropic-messages"}` or
+`{"api": "openai-codex-responses"}`. The answer is one of two:
+
+```json
+{ "kind": "routed", "baseUrl": "http://…/http", "token": "…" }
+{ "kind": "unavailable" }
+```
+
+Claude requests go to `<baseUrl>/v1/messages`, Codex requests to `<baseUrl>/responses`. `unavailable` means that
+routing of the provider is off, its network is closed or no account can take a request now. With an
+[external Codex pool](#connect-this-bb-to-an-external-pool) Codex is `unavailable` too.
+
+- **Who gets an answer.** Only a plugin. BB itself states who calls, and a page, the `bb` command and an agent in a
+  chat are refused. Keep the bundled `account-pool` plugin off, because `bb harness` takes the first answer.
+- **The key.** Each plugin has one key of its own, shown in `bb pool status` and on the page as `plugin-<id>`
+  next to the machines, where it can be rotated. It opens Claude and Codex requests and nothing else. The
+  cleanup of machines leaves it alone. When the plugin is switched off or removed, its next request is refused and
+  the key is deleted. If BB does not say whether the plugin is on, the request gets 503 `POOL_PLUGIN_CHECK`.
+- **The rules are those of chats:** VPN Guard, limits, priorities, failover, model rules, queue, journal and usage.
+  A conversation stays with its account.
+- **Projects.** A plugin does not tell its project, so an account that is limited to selected projects is not
+  given to it.
+
 ### What a credential may use
 
 `GET /v1/subscription` under the same base URL tells the holder of a credential what it
