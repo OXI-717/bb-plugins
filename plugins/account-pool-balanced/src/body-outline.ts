@@ -1,8 +1,9 @@
 import { isUtf8 } from "node:buffer";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { Worker, type MessagePort } from "node:worker_threads";
+import type { MessagePort } from "node:worker_threads";
 import type zlib from "node:zlib";
 import { codexReplay, type CodexReplay } from "./codex-sse-prefix.js";
+import { inThread } from "./request-thread.js";
 import { COPIES, MAX_FIELD_NAME_BYTES, MAX_REQUEST_BYTES, MAX_REQUEST_DEPTH, MAX_REQUEST_VALUES, ORDINARY_REQUEST_BYTES, RequestTooComplex, RequestTooLarge } from "./request-limit.js";
 
 /** The texts of a request that Pooler reads. Everything else of it goes to the provider unread. */
@@ -99,11 +100,6 @@ export function outlineBody(json: Uint8Array, values = countBody(json)): BodyOut
   return values === null ? null : readOutline(json, isUtf8, codexReplay, RULES);
 }
 
-/** The longest that a thread may read. The largest request takes a second or two on a busy server. */
-const THREAD_MS = 10_000;
-/** The text of the largest request, twice, two bytes for a character. */
-const THREAD_MEMORY_MB = 1024;
-
 /** A copy of so many packed bytes takes the event loop a millisecond or two. */
 const PIECE_BYTES = 4 * 1024 * 1024;
 
@@ -153,38 +149,19 @@ const { isUtf8 } = require("node:buffer"), { parentPort, workerData } = require(
  * ended when this settles, whatever the outcome.
  */
 export async function outlineInThread(packed: Uint8Array, decoder: Decoder,
-  { grow, signal, limitMs = THREAD_MS }: { grow?: (bytes: number) => void; signal?: AbortSignal; limitMs?: number } = {}): Promise<BodyOutline | null> {
-  signal?.throwIfAborted();
-  const thread = new Worker(threadSource(), { eval: true, name: "account-pool-request", env: {}, execArgv: [],
-    resourceLimits: { maxOldGenerationSizeMb: THREAD_MEMORY_MB }, workerData: { decoder, rules: RULES } });
-  const tell = (message: ToThread) => thread.postMessage(message, message instanceof Uint8Array ? [message.buffer as ArrayBuffer] : []);
-  let timer: ReturnType<typeof setTimeout> | undefined, abort: (() => void) | undefined, over = false;
-  try {
-    const answer = new Promise<Exclude<FromThread, number>>((resolve, reject) => {
-      thread.on("message", (message: FromThread) => {
-        if (typeof message !== "number") return resolve(message);
-        try { grow?.(message); tell("go"); } catch (error) { reject(error); }
-      });
-      thread.once("error", (error: NodeJS.ErrnoException) => reject(error.code === "ERR_WORKER_OUT_OF_MEMORY" ? new RequestTooComplex() : error));
-      thread.once("exit", () => reject(new Error("The thread that reads a request ended early.")));
-      timer = setTimeout(() => reject(new RequestTooComplex()), limitMs);
-      abort = () => reject(signal!.reason);
-      signal?.addEventListener("abort", abort, { once: true });
-    }).finally(() => { over = true; });
-    const send = async () => {
-      for (let at = 0; at < packed.length && !over; at += PIECE_BYTES) {
-        tell(new Uint8Array(packed.subarray(at, at + PIECE_BYTES)));
+  { grow, signal, limitMs }: { grow?: (bytes: number) => void; signal?: AbortSignal; limitMs?: number } = {}): Promise<BodyOutline | null> {
+  const outline = await inThread<Exclude<FromThread, number>, FromThread, ToThread>(threadSource(), { decoder, rules: RULES }, {
+    signal, limitMs,
+    hear: (said, tell) => { if (typeof said !== "number") return said; grow?.(said); tell("go"); },
+    feed: async (tell, over) => {
+      for (let at = 0; at < packed.length && !over(); at += PIECE_BYTES) {
+        const piece = new Uint8Array(packed.subarray(at, at + PIECE_BYTES));
+        tell(piece, [piece.buffer]);
         await nextTurn();
       }
       tell(null);
-    };
-    const [outline] = await Promise.all([answer, send()]);
-    if (outline === "large") throw new RequestTooLarge();
-    if (outline === "complex") throw new RequestTooComplex();
-    return outline === "unreadable" ? null : outline;
-  } finally {
-    clearTimeout(timer);
-    if (abort) signal?.removeEventListener("abort", abort);
-    await thread.terminate();
-  }
+    } });
+  if (outline === "large") throw new RequestTooLarge();
+  if (outline === "complex") throw new RequestTooComplex();
+  return outline === "unreadable" ? null : outline;
 }
