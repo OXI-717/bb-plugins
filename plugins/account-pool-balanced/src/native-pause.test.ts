@@ -146,12 +146,13 @@ describe('a pause of the Antigravity accounts of one machine',()=>{
     f.long.add('busy');await f.send('busy','work');
     const {until}=await pause(f);
     expect(await f.pool.client('native.accounts',null)).toMatchObject({pauses:[{hostId:'host-one',until,running:1,starting:0}]});
-    const {readiness}=JSON.parse((await f.cli('status','--json')).stdout!) as {readiness?:unknown};
-    expect(JSON.stringify(readiness??'')).not.toContain('"provider":"agy","ready":true');
+    const readiness=async()=>(JSON.parse((await f.cli('readiness','--json')).stdout!) as Array<{provider:string;reason:string}>).find(({provider})=>provider==='agy')?.reason;
+    expect(await readiness()).toBe('paused');
     await f.finish('busy');
     expect(await f.pool.client('native.accounts',null)).toMatchObject({pauses:[{running:0}]});
     await resume(f);
     expect(await f.pool.client('native.accounts',null)).not.toHaveProperty('pauses');
+    expect(await readiness()).not.toBe('paused');
   });
   it('is not confirmed when it cannot be stored',async()=>{
     const f=await only(),{kv}=f.pool.host.bb.storage,set=kv.set.bind(kv);
@@ -178,6 +179,8 @@ describe('«Send now» during a pause',()=>{
     f.pool.advance(20*MINUTE);await f.recheck();await f.recheck();
     expect(f.chat('new').delivered).toEqual([`hello @ ${EXECUTOR.id}`]);
     expect(f.waiting('new')).toEqual([]);
+    // The refusal is not remembered beyond the start.
+    await vi.waitFor(async()=>expect((await f.pool.host.bb.storage.kv.get('native-agy-pauses-v1') as {refused:object}).refused).toEqual({}),3_000);
   });
   it('may be pressed again and again',async()=>{
     const f=await only();
