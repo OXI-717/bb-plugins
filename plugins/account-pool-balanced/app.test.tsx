@@ -2798,10 +2798,10 @@ it("opens machine tokens independently and keeps the existing rotation action", 
 
 it("shows the project of a plugin next to its key", async () => {
   const plugin = (id: string, name: string | null) => ({ hostId: `plugin-${id}`, hostName: null, mintedAt: 1, lastUsedAt: null, project: { id: "project-one", name } });
-  const slot = render(undefined, { "status.get": () => ({ ...status(), hosts: [...status().hosts, plugin("bb-harness", "Backend"), plugin("other", null)] }) });
+  const slot = render(undefined, { "status.get": () => ({ ...status(), hosts: [...status().hosts, plugin("bb--harness", "Backend"), plugin("other", null)] }) });
   fireEvent.click(await slot.findByRole("button", { name: "Токены машин" }));
-  expect(await slot.findByText("bee, plugin-bb-harness (проект «Backend»), plugin-other (проект удалён)")).toBeTruthy();
-  expect(slot.getByRole("button", { name: "Обновить plugin-bb-harness" })).toBeTruthy();
+  expect(await slot.findByText("bee, plugin-bb--harness (проект «Backend»), plugin-other (проект удалён)")).toBeTruthy();
+  expect(slot.getByRole("button", { name: "Обновить plugin-bb--harness" })).toBeTruthy();
 });
 
 it("shows the model rules editor only for providers whose HTTP adapter sees the model", async () => {
