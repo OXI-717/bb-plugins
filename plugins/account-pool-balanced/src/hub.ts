@@ -1547,7 +1547,7 @@ export class AccountPoolHub {
     let parsed;
     try {
       const unpacked = adapter.readsPackedBodies
-        ? await readableBody(body, request.headers.get("content-encoding"), { grow: unpacking.grow, signal: request.signal }) : body;
+        ? await readableBody(body, request.headers.get("content-encoding"), { ...unpacking, signal: request.signal }) : body;
       parsed = adapter.parseRequest(body, request.headers, request, unpacked);
     } catch (error) {
       if (!request.signal.aborted) throw error;

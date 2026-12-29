@@ -12,15 +12,16 @@ const DECODERS: Readonly<Record<string, ((options: { chunkSize: number }) => zli
 
 /**
  * What the caller wrote before it packed the body. For reading only: the provider gets the original bytes.
- * It is unpacked outside the event loop. A few packed bytes can stand for very many, so `grow` is asked for
- * memory, as much as is needed next, before more than an ordinary body is unpacked. Without `grow` only an ordinary one is.
+ * It is unpacked outside the event loop, and not before its `turn`. A few packed bytes can stand for very many, so `grow` is
+ * asked for memory, as much as is needed next, before more than an ordinary body is unpacked. Without `grow` only an ordinary one is.
  */
 export async function readableBody(body: Uint8Array, contentEncoding: string | null,
-  { grow, signal }: { grow?: (bytes: number) => Promise<void>; signal?: AbortSignal } = {}): Promise<Uint8Array> {
+  { turn, grow, signal }: { turn?: () => Promise<void>; grow?: (bytes: number) => void; signal?: AbortSignal } = {}): Promise<Uint8Array> {
   const coding = (contentEncoding ?? "").trim().toLowerCase();
   if (!body.length || !coding || coding === "identity") return body;
   const create = Object.hasOwn(DECODERS, coding) ? DECODERS[coding] : undefined;
   if (!create) throw new UnreadableBody();
+  await turn?.();
   signal?.throwIfAborted();
   const decoder = create({ chunkSize: CHUNK_BYTES });
   const stop = () => { decoder.destroy(); };
@@ -34,7 +35,7 @@ export async function readableBody(body: Uint8Array, contentEncoding: string | n
       if (size > MAX_REQUEST_BYTES || size > room && !grow) throw new RequestTooLarge();
       if (size > room) {
         room = Math.min(room + ORDINARY_REQUEST_BYTES, MAX_REQUEST_BYTES);
-        await grow!(COPIES * (room - taken));
+        grow!(COPIES * (room - taken));
         taken = room;
       }
       chunks.push(chunk);

@@ -22,7 +22,7 @@ export class LargeRequestsBusy extends Error {}
 export class LargeRequests {
   private total = 0;
   private readonly clients = new Map<string, number>();
-  private turn: Promise<void> = Promise.resolve();
+  private line: Promise<void> = Promise.resolve();
 
   /** The place of one request. It grows by `take` and is given back once, whole. */
   open(client: string): { take(bytes: number): void; release(): void } {
@@ -44,27 +44,26 @@ export class LargeRequests {
   }
 
   /**
-   * The place of a body that is unpacked to be read. It takes a moment, so large ones go one after
-   * another: many at once wait for their turn and do not use up the memory of their client.
+   * The place of a body that is unpacked to be read. It takes a moment, so they go one after another,
+   * small ones too: a few packed bytes can stand for very many. One that waits for its `turn` holds
+   * nothing but the body as it came, and many at once do not use up the memory of their client.
    */
-  unpacking(client: string, signal: AbortSignal): { grow(bytes: number): Promise<void>; release(): void } {
+  unpacking(client: string, signal: AbortSignal): { turn(): Promise<void>; grow(bytes: number): void; release(): void } {
     const place = this.open(client);
     let done: (() => void) | undefined;
     return {
-      grow: async bytes => {
-        if (!done) {
-          const before = this.turn;
-          // One that leaves the line early does not let the next one pass those before it.
-          this.turn = new Promise(resolve => { done = () => { void before.then(resolve); }; });
-          await new Promise<void>((resolve, reject) => {
-            const leave = () => reject(signal.reason);
-            if (signal.aborted) return leave();
-            signal.addEventListener("abort", leave, { once: true });
-            void before.then(() => { signal.removeEventListener("abort", leave); resolve(); });
-          });
-        }
-        place.take(bytes);
+      turn: () => {
+        const before = this.line;
+        // One that leaves the line early does not let the next one pass those before it.
+        this.line = new Promise(resolve => { done = () => { void before.then(resolve); }; });
+        return new Promise<void>((resolve, reject) => {
+          const leave = () => reject(signal.reason);
+          if (signal.aborted) return leave();
+          signal.addEventListener("abort", leave, { once: true });
+          void before.then(() => { signal.removeEventListener("abort", leave); resolve(); });
+        });
       },
+      grow: place.take,
       release: () => { place.release(); done?.(); },
     };
   }
