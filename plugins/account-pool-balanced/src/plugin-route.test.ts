@@ -271,7 +271,8 @@ describe("requests of a plugin", () => {
     const f = await pool({ provider: "codex" });
     const route = await f.routed();
     const body = zlib.zstdCompressSync(JSON.stringify({ model: "gpt-fixture", stream: true, input: "x".repeat(17 * 1024 * 1024), prompt_cache_key: "one" }));
-    for (let n = 0; n < 3; n++) expect((await f.codex(route, "one", { body })).status).toBe(200);
+    // Each would take the half that one client may have.
+    for (let n = 0; n < 3; n++) expect(await (await f.codex(route, "one", { body })).text()).toBe(SSE.join(""));
     expect(f.seen.every(seen => seen.body.equals(body))).toBe(true);
   });
 
