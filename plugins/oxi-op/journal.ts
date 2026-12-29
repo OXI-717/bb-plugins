@@ -22,7 +22,7 @@ const results = {
     // Only the summary is kept; the full map is returned to the caller and never stored.
     overview: z.object({vaultTotal: z.number().int(), complete: z.boolean()}),
     exec: z.object({exitCode: z.number().int(), truncated: z.boolean(), timedOut: z.boolean().optional(), escapedProcess: z.boolean().optional()}),
-    automate: z.object({projects: z.array(z.object({projectId: z.string(), state: z.enum(['configured', 'needs-review']), vaultId: z.string().optional(), recoveredTokens: z.number().int().optional(), resumed: z.boolean().optional(), stage: z.enum(['resume-scope', 'issue', 'save-tokens', 'probe-reader', 'probe-intake', 'verify-intake', 'save-routes']).optional(), reason: z.string().regex(/^[a-z0-9_-]{1,40}$/).optional()}).strict())}).strict(),
+    automate: z.object({projects: z.array(z.object({projectId: z.string(), state: z.enum(['configured', 'needs-review']), vaultId: z.string().optional(), recoveredTokens: z.number().int().optional(), resumed: z.boolean().optional(), stage: z.enum(['resume-scope', 'issue', 'save-tokens', 'probe-reader', 'probe-intake', 'verify-intake', 'save-routes']).optional(), reason: z.string().regex(/^[a-z0-9_-]{1,40}$/).optional(), detail: z.string().regex(/^[a-z0-9-]{1,40}$/).optional()}).strict())}).strict(),
     'connect-many': z.object({projects: z.array(z.object({projectId:z.string(),state:z.enum(['configured','already-configured','needs-review']),vaultId:z.string().optional()}).strict())}).strict(),
     connect: z.object({configured: z.literal(true), projectId: z.string(), vaultId: z.string()}).strict(),
     store: z.object({itemId: z.string(), verified: z.literal(true)}).strict(),

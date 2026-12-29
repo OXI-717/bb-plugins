@@ -5,7 +5,7 @@ import type {ItemNames, ItemRevision} from './item-names.js';
 export {serviceHealth} from './health.js';
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { budgetRefusal, CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson, type Available } from './errors.js';
+import { budgetRefusal, CodedError, errorCode, isRateLimited, keyReadFailure, OpError, opJson, stepDetail, type Available } from './errors.js';
 export { CodedError, errorCode } from './errors.js';
 import { randomUUID, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readlink, mkdtemp, mkdir, writeFile, rm, chmod, readFile, lstat, rename, link, unlink, copyFile, open } from 'node:fs/promises';
@@ -87,8 +87,9 @@ export function spawnGroup(binary: string, args: string[], options: {env: NodeJS
             if (output.length > options.maxBytes) output = output.subarray(output.length - options.maxBytes);
             const failure = code !== 0 && !output.length ? diagnostic.toString('utf8', 0, Math.min(diagnosticBytes, diagnostic.length)) : '';
             // Only a single, explicit CLI denial during create can be evidence for the probe.
-            const denied = code === 1 && args[0] === 'item' && args[1] === 'create' && diagnosticBytes <= diagnostic.length &&
-                /^(?:\[ERROR\] (?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?)?(?:\(403\) Forbidden: )?You do not have permission to perform this action\.?$/.test(failure.trim());
+            // Recent op versions (seen with 2.40) number this refusal 101 and exit with 12; the whole text must still match.
+            const denied = (code === 1 || code === 12) && args[0] === 'item' && args[1] === 'create' && diagnosticBytes <= diagnostic.length &&
+                /^(?:\[ERROR\] (?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?)?(?:\(403\) Forbidden: |(?:Permission: )?\(101\) )?You do not have permission to perform this action\.?$/.test(failure.trim());
             const rateLimited = !!options.detectRateLimit && isRateLimited(failure, args);
             resolve({code, output, truncated, expired, escaped: false, denied, rateLimited});
         });
@@ -164,8 +165,8 @@ export async function withTemplateFile<T>(json:string, platform:NodeJS.Platform,
 }
 
 export class StoreFailure extends CodedError {
-    constructor(stage:string, reason?:OpError['kind']) {
-        super('op-item-'+stage,'Credential operation failed; check for an uncertain write before retrying',reason);
+    constructor(stage:string, error:unknown) {
+        super('op-item-'+stage,'Credential operation failed; check for an uncertain write before retrying',error instanceof OpError ? error.kind : undefined,stepDetail('item-'+stage,error));
     }
 }
 function itemList(items:unknown): {id:string;title:string;category?:string}[] {
@@ -176,7 +177,7 @@ function itemList(items:unknown): {id:string;title:string;category?:string}[] {
 export async function storeFields(run:Runner, env:NodeJS.ProcessEnv, vault:string, title:string, plan:Plan, values:string[], signal?:AbortSignal, platform:NodeJS.Platform=process.platform) {
     const op = async (args:string[]) => {
         try {return opJson(await run('op',args,env,undefined,signal));}
-        catch(error) {throw new StoreFailure(args[1],error instanceof OpError ? error.kind : undefined);}
+        catch(error) {throw new StoreFailure(args[1],error);}
     };
     const matches=itemList(await op(['item','list','--vault',vault,'--format=json','--cache=false'])).filter(x=>x.title===title);
     if (matches.length>1) throw new CodedError('duplicate-items','Duplicate titles need owner review');
@@ -237,7 +238,10 @@ export async function executeOperationBindings(run: Runner, env: NodeJS.ProcessE
 // Recover only vaults carrying this exact project marker; never adopt a namesake.
 export async function provisionProjectVault(run: Runner, env: NodeJS.ProcessEnv, projectId: string, name: string, signal?: AbortSignal, existingVaultId?: string) {
     const description = oxiOpMarker + projectId;
-    const op = async (args: string[]) => opJson(await run('op', args, env, undefined, signal));
+    const op = async (args: string[]) => {
+        try {return opJson(await run('op', args, env, undefined, signal));}
+        catch (error) {throw error instanceof OpError ? new CodedError(error.code, 'Vault setup failed; output suppressed', error.reason, stepDetail('vault-' + args[1], error)) : error;}
+    };
     if (existingVaultId) {
         const verified = await op(['vault', 'get', existingVaultId, '--format=json']);
         const normalized = (value: string) => value.toLowerCase().replace(/[\s_-]+/g, '');
@@ -308,7 +312,7 @@ export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vau
     const list=async (abort?:AbortSignal)=>itemList(opJson(await run('op',['item','list','--vault',vaultId,'--format=json','--cache=false'],env,undefined,abort)));
     try {await list(signal);}
     catch {throw new CodedError('scope-unreadable','Service account could not read the automation vault');}
-    let id:string|undefined, denied=false, attempted=false;
+    let id:string|undefined, denied=false, attempted=false, detail:string|undefined;
     const probe:Runner=(binary,args,...rest)=>{
         if (args[1]==='create') attempted=true;
         return run(binary,args,...rest);
@@ -316,22 +320,26 @@ export async function probeServiceScope(run: Runner, env: NodeJS.ProcessEnv, vau
     try {id=(await storeCredential(probe,env,vaultId,title,username,password,signal)).itemId;}
     catch (error) {
         denied=error instanceof StoreFailure && error.code==='op-item-create' && error.reason==='write-denied';
+        detail=error instanceof CodedError ? error.detail ?? error.code : 'store-failed';
     }
-    const inconclusive=new CodedError('probe-inconclusive','Write unconfirmed; review possible probe residue');
-    if (!attempted) throw inconclusive;
+    const inconclusive=()=>new CodedError('probe-inconclusive','Write unconfirmed; review possible probe residue',undefined,detail);
+    if (!attempted) throw inconclusive();
+    let step='recheck';
     try {
         const matches=(await list()).filter(x=>x.title===title);
         if (!matches.length && !id && denied && !signal?.aborted)
             return {vaultIds:[vaultId],writable:false,writeFailure:'permission-denied'};
-        if (matches.length!==1 || (id && matches[0].id!==id)) throw inconclusive;
+        if (matches.length!==1 || (id && matches[0].id!==id)) throw inconclusive();
         const candidate=matches[0].id;
-        if (candidate===password) throw inconclusive;
+        if (candidate===password) throw inconclusive();
+        step='read-back';
         const stored=opJson(await run('op',['item','get',candidate,'--vault',vaultId,'--reveal','--format=json','--cache=false'],env));
-        if (!matchesItem(stored,vaultId,candidate,title,loginPlan,[username,password])) throw inconclusive;
+        if (!matchesItem(stored,vaultId,candidate,title,loginPlan,[username,password])) throw inconclusive();
+        step='cleanup';
         await run('op',['item','delete',candidate,'--vault',vaultId],env);
-        if ((await list()).some(x=>x.id===candidate || x.title===title)) throw inconclusive;
-    } catch {throw inconclusive;}
-    if (!id || signal?.aborted) throw inconclusive;
+        if ((await list()).some(x=>x.id===candidate || x.title===title)) throw inconclusive();
+    } catch {detail??='probe-'+step; throw inconclusive();}
+    if (!id || signal?.aborted) throw inconclusive();
     return {vaultIds:[vaultId],writable:true};
 }
 
