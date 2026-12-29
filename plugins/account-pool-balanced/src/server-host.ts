@@ -8,6 +8,25 @@ import {confirmsNativeHost} from './native-guard.js';
 const HOST_ID_FILE='host-id';
 const MAX_NAME_BYTES=128;
 const recordOf=z.object({id:z.string()});
+/**
+ * Why a read of the registry did not confirm the machine it asked for. `late` and `failed`: no
+ * answer. `offline`: known, but not connected and active. `refused`: missing, denied, or an
+ * answer about another machine.
+ */
+export type HostProblem='late'|'failed'|'offline'|'refused';
+const denial=z.object({status:z.number().optional(),code:z.string().optional(),body:z.unknown().optional()});
+const coded=z.object({code:z.string().optional(),body:z.object({code:z.string().optional()}).optional()});
+const isAbort=z.object({name:z.literal('AbortError')});
+/** Line by line the judgement of `directConnected` in VPN Guard (admission-catalog.ts, remote-evidence.ts). */
+function problemOf(error:unknown):HostProblem {
+  const denied=denial.safeParse(error).data;
+  if(denied&&([401,403,404,410].includes(denied.status??0)||
+    [denied.code,z.object({code:z.string()}).safeParse(denied.body).data?.code].some(code=>code==='host_not_found'||code==='host_unavailable')))return 'refused';
+  const parsed=coded.safeParse(error).data,code=parsed?.body?.code??parsed?.code,message=error instanceof Error?error.message:'';
+  if(code==='command_timeout'||code==='host_rpc_timeout'||/deadline|timed out|timeout/i.test(message))return 'late';
+  if(message==='Host is not connected')return 'failed';
+  return code==='request_cancelled'||isAbort.safeParse(error).success?'late':'failed';
+}
 /** Longer than any single request waits, so one that gives up does not discard BB's answer. */
 export const HOST_LOOKUP_TIMEOUT_MS=15_000;
 
@@ -77,8 +96,8 @@ export function serverHostReader(access:ServerHostAccess) {
   function confirm():Promise<void> {
     return confirming??=bounded(async signal=>learn(await abortable(access.config(signal),signal))).finally(()=>{confirming=null;});
   }
-  async function observe(connected:boolean,signal?:AbortSignal):Promise<string|null> {
-    if(!signal)return bounded(own=>observe(connected,own));
+  async function observe(connected:boolean,signal?:AbortSignal,note?:(hostId:string,problem:HostProblem)=>void):Promise<string|null> {
+    if(!signal)return bounded(own=>observe(connected,own,note));
     signal.throwIfAborted();
     const name=named();
     if(name!==null&&name!==confirmed&&name!==disputed)await abortable(confirm(),signal);
@@ -89,9 +108,11 @@ export function serverHostReader(access:ServerHostAccess) {
       if(current===null)return null;
     }
     // Only the registry can tell that the machine is gone. BB's configuration names it even then.
-    const record=await abortable(access.host(current,signal),signal);
+    const asked=current;
+    const record=await abortable(access.host(asked,signal),signal).catch(error=>{note?.(asked,problemOf(error));throw error;});
     signal.throwIfAborted();
     const found=connected?confirmsNativeHost(record,current):recordOf.safeParse(record).data?.id===current;
+    if(!found)note?.(asked,recordOf.safeParse(record).data?.id===asked?'offline':'refused');
     return found&&named()===name?current:null;
   }
   return {
@@ -101,8 +122,8 @@ export function serverHostReader(access:ServerHostAccess) {
         if(named()!==null)await confirm();
       } catch {/* The first request asks again. */}
     },
-    /** For Guard: null unless the machine is connected and active now. */
-    connected:(signal?:AbortSignal)=>observe(true,signal),
+    /** For Guard: null unless the machine is connected and active now. `note` learns why the registry did not confirm it. */
+    connected:(signal?:AbortSignal,note?:(hostId:string,problem:HostProblem)=>void)=>observe(true,signal,note),
     /** For account routes: the machine's identity, whether or not its daemon is connected. */
     identity:(signal?:AbortSignal)=>observe(false,signal),
   };

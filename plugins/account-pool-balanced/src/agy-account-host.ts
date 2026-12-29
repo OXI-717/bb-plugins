@@ -20,8 +20,9 @@ type Action = keyof typeof TIMES;
 
 /** Its fixed places. PATH is not asked: a chat could have changed it. */
 const places = () => [path.join('/usr/local/bin', NAME), path.join(homedir(), '.local', 'bin', NAME)];
-/** The command chooses the network by itself, so no proxy goes with it, nor anything of BB. */
-const PASSED = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR'];
+/** The command chooses the network by itself, so no proxy goes with it, nor anything of BB or of other providers.
+ * It opens its exit over SSH, and the key of the exit may be only in the SSH agent of the machine. */
+const PASSED = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'SSH_AUTH_SOCK'];
 const env = (): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(PASSED.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
   PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',

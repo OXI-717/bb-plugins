@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.189
+
+- The VPN Guard check before, during and after a request to any provider takes two calls through the BB server instead of three when the pool server is a direct machine. Until now Guard looked the machine up and Pooler looked it up again right after. On a busy server every such call waits for its turn, and a request makes up to three checks. Now Guard answers from its policy alone, and the later look of Pooler decides. The order stays: policy first, then the machine. Nothing is kept between checks, and all refusals and time limits stay the same. This needs VPN Guard 0.1.56; with an older one the check works as before. Install the two in any order.
+- The log line of a slow Guard check has a new field, `guardMs`: how long Guard itself took. The rest of `guard-rpc` was spent on the way.
+- The command for Antigravity accounts on a machine now gets `SSH_AUTH_SOCK`. Without it the check of an account said that the exit was not reachable when the key of the exit was only in the SSH agent, although chats worked. Proxies, variables of BB and those of other providers are still not passed on.
+
 ## 0.4.188
 
 - The quota check of an Antigravity account tells the launcher the account, in `OXI_AGY_NATIVE_ACCOUNT`, as a chat already does. A launcher that chooses the profile and the exit by account would otherwise refuse the quota of an account connected with the button. Older launchers ignore the variable.

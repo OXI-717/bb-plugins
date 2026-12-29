@@ -69,8 +69,16 @@ it('makes a profile, signs in with a code and checks it', async () => {
   const made = await calls();
   expect(made[0]![0]).toEqual(['create', ID, '--exit', 'exit-a']);
   // Neither a proxy nor anything of BB or of other providers reaches the command.
-  const allowed = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'PATH'];
+  const allowed = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'PATH', 'SSH_AUTH_SOCK'];
   for (const [, names] of made) expect(names.filter(name => !allowed.includes(name))).toEqual([]);
+});
+
+it('passes the SSH agent of the machine on, and nothing when there is none', async () => {
+  for (const socket of ['/tmp/fixture-agent', undefined]) {
+    vi.stubEnv('SSH_AUTH_SOCK', socket);
+    await call('agyCheck', {id: ID});
+    expect((await calls()).at(-1)![1].includes('SSH_AUTH_SOCK')).toBe(socket !== undefined);
+  }
 });
 
 it('says at once that the client is signed in already', async () => {

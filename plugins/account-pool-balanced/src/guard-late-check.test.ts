@@ -8,12 +8,15 @@ import {createAccountPoolPlugin} from './server.js';
 
 // The whole Pooler with an open response and a synthetic Guard of either version.
 const machine='host_poolserver';
-type Answer='direct'|'connected'|'late'|'failed'|'offline'|'manual'|'restore'|'vpn-lost'|'absent';
+type Answer='direct'|'connected'|'late'|'failed'|'offline'|'manual'|'restore'|'vpn-lost'|'absent'|'denied';
 const unanswered={late:'timeout',failed:'check_failed',offline:'host_unavailable'} as const;
-const refused={manual:'manual_block',restore:'restore_required','vpn-lost':'vpn_unavailable',absent:'vpn_unavailable'} as const;
+const refused={manual:'manual_block',restore:'restore_required','vpn-lost':'vpn_unavailable',absent:'vpn_unavailable',denied:'vpn_unavailable'} as const;
+/** With V6 the pool itself finds these out about a direct machine. */
+const foundByPool=(answer:Answer)=>answer==='failed'||answer==='offline'||answer==='absent'||answer==='denied';
 function reply(method:string,answer:Answer){
-  const v5=method==='networkDecisionV5';
-  const base={schema:`bb-vpn-guard/network-decision/${v5?5:2}`,hostId:machine};
+  const v6=method==='networkDecisionV6',v5=v6||method==='networkDecisionV5';
+  const base={schema:`bb-vpn-guard/network-decision/${v6?6:v5?5:2}`,hostId:machine,...(v6?{elapsedMs:0}:{})};
+  if(v6&&foundByPool(answer))answer='direct';
   if(answer==='direct'||answer==='connected')return {...base,allowed:true,...(v5?{temporary:false}:{}),reason:answer};
   if(answer==='late'||answer==='failed'||answer==='offline')
     return v5?{...base,allowed:false,temporary:true,reason:unanswered[answer]}:{...base,allowed:false,reason:'vpn_unavailable'};
@@ -23,19 +26,28 @@ function reply(method:string,answer:Answer){
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{vi.restoreAllMocks();for(const clean of cleanups.splice(0).reverse())await clean();});
 
-async function pool(guardVersion:'current'|'before-v5'='current'){
+type GuardVersion='current'|'before-v6'|'before-v5';
+async function pool(guardVersion:GuardVersion='current'){
   const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'pool-guard-late-'));
   cleanups.push(()=>fs.rm(dataDir,{recursive:true,force:true}));
   await fs.writeFile(path.join(dataDir,'host-id'),machine);
   let steady:Answer='direct',next:Answer[]=[],now=1_800_000_000_000;
   const calls:string[]=[];
+  let found:Answer='direct',pinned:Answer|undefined;
   const host=createFakePluginHost({pluginId:'account-pool-balanced',dataDir,sdk:{
-    hosts:{list:async()=>[makeHostResponse({id:machine})],get:async({hostId}:{hostId:string})=>makeHostResponse({id:hostId})},
+    hosts:{list:async()=>[makeHostResponse({id:machine})],get:async({hostId}:{hostId:string})=>{
+      if(guardVersion==='current'&&found==='failed')throw new TypeError('fetch failed');
+      if(guardVersion==='current'&&found==='absent')throw Object.assign(Error('gone'),{status:404,code:'host_not_found'});
+      if(guardVersion==='current'&&found==='denied')throw Object.assign(Error('denied'),{status:403,code:'forbidden'});
+      return makeHostResponse({id:hostId,...(guardVersion==='current'&&found==='offline'?{status:'disconnected' as const}:{})});
+    }},
     system:{providerStates:async()=>({providers:[]}),config:async()=>({primaryHostId:machine})},
     plugins:{list:async()=>({plugins:[]}),callRpc:async({method}:{method:string})=>{
       calls.push(method);
-      if(guardVersion==='before-v5'&&method==='networkDecisionV5')throw Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
-      return reply(method,next.shift()??steady);
+      if(guardVersion!=='current'&&method==='networkDecisionV6'||guardVersion==='before-v5'&&method==='networkDecisionV5')
+        throw Object.assign(Error('unknown method'),{status:404,code:'unknown_method'});
+      const answer=next.shift()??steady;found=pinned??answer;
+      return reply(method,answer);
     }},
   } as never});
   cleanups.push(()=>host.harness.lifecycle.dispose());
@@ -74,12 +86,14 @@ async function pool(guardVersion:'current'|'before-v5'='current'){
     .map(line=>({level:line.split(' ')[0],event:JSON.parse(line.slice(line.indexOf('{'))) as {attempt:number;outcome:string;reason?:string}}))
     .map(({level,event})=>[level,event.attempt,event.outcome,event.reason]);
   return {upstream,calls,request,open,enforce,permissions,
-    guard:(answer:Answer,...first:Answer[])=>{steady=answer;next=first;calls.length=0;lines.length=0;},
+    guard:(answer:Answer,...first:Answer[])=>{steady=answer;next=first;found=first[0]??answer;pinned=undefined;calls.length=0;lines.length=0;},
+    machineIs:(answer:Answer)=>{pinned=found=answer;},
     later:(ms:number)=>{now+=ms;}};
 }
 
-it.each(['late','failed','offline'] as const)('keeps an open response when the check of a direct machine is %s',async answer=>{
-  const f=await pool(),response=await f.open();
+const versions=['current','before-v6'] as const;
+it.each(versions.flatMap(version=>(['late','failed','offline'] as const).map(answer=>[answer,version] as const)))('keeps an open response when the check of a direct machine is %s (Guard: %s)',async(answer,version)=>{
+  const f=await pool(version),response=await f.open();
   f.guard(answer);await f.enforce();
   expect(f.calls.length).toBeGreaterThan(0);
   expect(response.outcome).toBe('open');
@@ -90,8 +104,8 @@ it.each(['late','failed','offline'] as const)('keeps an open response when the c
   expect(response.outcome).toBe('open');
 });
 
-it('repeats an unanswered check once and tells lateness, a failed read, an offline machine and a refusal apart',async()=>{
-  const f=await pool();await f.open();
+it.each(versions)('repeats an unanswered check once and tells lateness, a failed read, an offline machine and a refusal apart (Guard: %s)',async version=>{
+  const f=await pool(version);await f.open();
   f.guard('direct','late');await f.enforce();
   expect(f.permissions()).toEqual([['debug',1,'timeout','timeout'],['debug',2,'direct','direct']]);
   expect(f.calls).toHaveLength(2);
@@ -115,8 +129,8 @@ it('ends an open response once the machine stays unconfirmed for the whole allow
   expect(response.outcome).toContain('VPN_GUARD_UNAVAILABLE');
 });
 
-it('sends a new request after a successful repeat and refuses it temporarily without one',async()=>{
-  const f=await pool();
+it.each(versions)('sends a new request after a successful repeat and refuses it temporarily without one (Guard: %s)',async version=>{
+  const f=await pool(version);
   for(const answer of ['late','failed'] as const){
     f.upstream.mockClear();f.guard('direct',answer);await f.open();
     expect(f.upstream).toHaveBeenCalledTimes(1);
@@ -131,8 +145,8 @@ it('sends a new request after a successful repeat and refuses it temporarily wit
   }
 });
 
-it.each(['manual','restore','absent','vpn-lost'] as const)('ends open responses and refuses new ones at once on a refusal: %s',async answer=>{
-  const f=await pool();
+it.each(versions.flatMap(version=>(['manual','restore','absent','denied','vpn-lost'] as const).map(answer=>[answer,version] as const)))('ends open responses and refuses new ones at once on a refusal: %s (Guard: %s)',async(answer,version)=>{
+  const f=await pool(version);
   f.guard(answer==='vpn-lost'?'connected':'direct');
   const response=await f.open();
   f.guard(answer);await f.enforce();
@@ -153,9 +167,19 @@ it('lets a manual block end a response that was going on without confirmation',a
   expect(response.outcome).toContain('VPN_GUARD_BLOCKED');
 });
 
+it.each(versions)('lets a manual block end a response while the machine stays offline (Guard: %s)',async version=>{
+  const f=await pool(version),response=await f.open();
+  f.guard('offline');await f.enforce();await f.enforce();
+  expect(response.outcome).toBe('open');
+  // The machine is still offline, but Guard is asked first and its refusal counts at once.
+  f.guard('manual');f.machineIs('offline');await f.enforce();
+  expect(response.outcome).toContain('VPN_GUARD_BLOCKED');
+});
+
 it('works with a Guard that has no V5 as before and does not ask for the unknown method every time',async()=>{
   const f=await pool('before-v5'),response=await f.open();
-  expect(f.calls.filter(method=>method==='networkDecisionV5')).toHaveLength(1);
+  expect(f.calls.slice(0,3)).toEqual(['networkDecisionV6','networkDecisionV5','networkDecisionV2']);
+  expect(f.calls.filter(method=>method!=='networkDecisionV2')).toHaveLength(2);
   f.guard('direct');await f.enforce();
   expect(f.calls).toEqual(['networkDecisionV2']);
   expect(response.outcome).toBe('open');
