@@ -1,6 +1,7 @@
 import {neuralDeepWindows,type cursorUsageDetails} from './provider-budget.js';
 import type { RemainingReading } from "./account-remaining.js";
 import { clientAccountScopeSchema, isExternalClient, type ClientAccountScope } from "./client-scope.js";
+import { isPluginPrincipal } from "./plugin-principal.js";
 import { changeClientLimits, clientLimitsSchema, NO_CLIENT_LIMITS, savedClientLimitsSchema, type ClientLimits, type ClientPolicy } from "./client-limits.js";
 import { clientUsageMigration } from "./client-usage.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -1127,6 +1128,12 @@ export class HubTokenStore {
     return this.dispatchCredential(presented) !== undefined;
   }
 
+  /** The key of a machine, also one of its projects or threads, and not of a plugin. */
+  isMachineCredential(presented: string | null): boolean {
+    const token = this.dispatchCredential(presented);
+    return token !== undefined && !isPluginPrincipal(token.hostId);
+  }
+
   validatesThread(presented: string | null, hostId: string, projectId: string, threadId: string): boolean {
     const token = this.dispatchCredential(presented);
     return token?.machineHostId === hostId && token.projectId === projectId && token.threadId === threadId &&
@@ -1221,10 +1228,17 @@ export class HubTokenStore {
       .sort((left, right) => left.hostId.localeCompare(right.hostId));
   }
 
+  /** The plugins of BB that have a key here. */
+  pluginPrincipals(): string[] {
+    return [...this.tokens.keys()].filter(isPluginPrincipal);
+  }
+
+  /** Ends the keys of machines that are gone. Plugins are no machines: `PluginClients` ends theirs. */
   async prune(hostIds: readonly string[]): Promise<void> {
     await this.initialize();
     const enrolled = new Set(hostIds);
-    const stale = new Set(this.readAll().map(token => token.machineHostId ?? token.hostId).filter(hostId => !enrolled.has(hostId)));
+    const stale = new Set(this.readAll().map(token => token.machineHostId ?? token.hostId)
+      .filter(hostId => !enrolled.has(hostId) && !isPluginPrincipal(hostId)));
     await Promise.all([...stale].map(hostId => this.remove(hostId)));
   }
 

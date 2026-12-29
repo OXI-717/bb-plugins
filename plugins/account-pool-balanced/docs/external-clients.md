@@ -23,6 +23,61 @@ The scope is an account allowlist, not a spending budget. An operator can later
 [change the accounts](../CLIENT-ACCOUNT-SCOPE.md#changing-the-accounts-behind-an-issued-key)
 while the client keeps its credential.
 
+### Other plugins of this BB
+
+Since 0.4.192 a plugin of the same BB can ask Pooler for a way to Claude and ChatGPT. The `bb harness` agent
+of BB 0.52.0 does so by itself and needs no setting. It looks for a plugin with the method
+`account-pool.v1.route` and calls it with `{"api": "anthropic-messages"}` or
+`{"api": "openai-codex-responses"}`. The answer is one of two:
+
+```json
+{ "kind": "routed", "baseUrl": "http://…/http", "token": "…" }
+{ "kind": "unavailable" }
+```
+
+Claude requests go to `<baseUrl>/v1/messages`, Codex requests to `<baseUrl>/responses`. `unavailable` means that
+routing of the provider is off, its network is closed or no account can take a request now. With an
+[external Codex pool](#connect-this-bb-to-an-external-pool) Codex is `unavailable` too.
+
+A key that the plugin already has does not pass then either. Pooler checks the same for every request, when it
+arrives and again when it leaves for the provider. The answer is that of a chat (a wait in the queue, limits, projects, VPN Guard), and
+503 `POOL_ROUTING_DISABLED` while routing of the provider is off or an external pool serves Codex. If the project of
+the plugin changes while its request waits, the request gets 503 `POOL_PLUGIN_PROJECT_CHANGED` and can be repeated.
+
+- **Who gets an answer.** Only a plugin. BB itself states who calls, and a page, the `bb` command and an agent in a
+  chat are refused. Keep the bundled `account-pool` plugin off, because `bb harness` takes the first answer.
+- **The key.** Each plugin has one key of its own, shown in `bb pool status` and on the page as `plugin-<id>`
+  next to the machines, where it can be rotated. It opens Claude and Codex requests and nothing else. The
+  cleanup of machines leaves it alone. When the plugin is switched off or removed, its next request is refused and
+  the key is deleted. If BB does not say whether the plugin is on, the request gets 503 `POOL_PLUGIN_CHECK`.
+- **The rules are those of chats:** VPN Guard, limits, priorities, failover, model rules, queue, journal and usage.
+  A conversation stays with its account.
+- **Projects.** A plugin does not tell its project, so it does not get an account that is limited to selected
+  projects until you [give the plugin a project](#the-project-of-a-plugin).
+
+#### The project of a plugin
+
+When all accounts are limited to selected projects, a plugin gets `unavailable`, and `bb harness` says that it has
+no account. The plugin log then has one line with the reason and this command:
+
+```sh
+bb pool client project bb-harness --project PROJECT_ID   # requests of the plugin count as requests of the project
+bb pool client project bb-harness                        # show
+bb pool client project bb-harness --off                  # take it away
+```
+
+`bb plugin list` shows the plugin ids, `bb project list` the project ids. From then on the plugin has the accounts of that
+project, with their roles and limits. This holds for everything the plugin does, whichever project its own thread is in.
+
+- Only this command sets the project. The plugin cannot, and a header of a request is ignored.
+- It can be set before the first request of the plugin. A change holds from the next request, also for a
+  conversation that began: it moves to an account that the new project may use.
+- Switching the plugin off ends its key and keeps the project. Removing the plugin takes the project away. Pooler
+  notices that at its start, when `bb pool status` or the page reads the state, and with a request of the plugin. If the plugin is
+  installed again before any of these, it still has the project.
+- After the project is deleted, the plugin works as one without a project.
+- `bb pool journal` lists every change, and the page shows the project next to `plugin-bb-harness`.
+
 ### What a credential may use
 
 `GET /v1/subscription` under the same base URL tells the holder of a credential what it

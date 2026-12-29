@@ -77,8 +77,8 @@ export function createClaudeAdapter(options: {
         },
       };
     },
-    parseRequest(body) {
-      const parsed = parseRequestBody(body);
+    parseRequest(body, _headers, _request, outline) {
+      const parsed = parseRequestBody(body, outline);
       return {
         model: parsed.model,
         family: parsed.family,

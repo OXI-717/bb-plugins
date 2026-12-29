@@ -7,6 +7,7 @@ import type {
   ModelFamily,
   PoolProvider,
 } from "./contracts.js";
+import type { BodyOutline } from "./body-outline.js";
 import type { CodexLabels } from "./codex-usage.js";
 import type { CodexReplay } from "./codex-sse-prefix.js";
 import { retryAfterMilliseconds } from "./quota.js";
@@ -98,6 +99,14 @@ export interface ImportedProviderAccount {
   secret: Extract<AccountSecret, { kind: "oauth" }>;
 }
 
+/** What the address of a request depends on, read from its body once. */
+export interface RequestWire {
+  /** A Chat Completions body. */
+  chat: boolean;
+  /** Its model is served by the free upstream. */
+  free: boolean;
+}
+
 export interface ProviderAdapter {
   provider: PoolProvider;
   upstreamName: string;
@@ -110,25 +119,29 @@ export interface ProviderAdapter {
     body: Uint8Array,
     headers: Headers,
     request?: Request,
+    /** What has been read from a packed body. The provider gets the body itself. */
+    outline?: BodyOutline,
   ): {
+    /** Undefined: the adapter could not read the body. */
     model?: string | null;
     family: ModelFamily;
     affinityId: string | null;
     parentAffinityId: string | null;
     codex?: CodexLabels;
     codexReplay?: CodexReplay;
+    wire?: RequestWire;
     forAccount: (account: Account, secret: AccountSecret) => Uint8Array;
   };
   upstreamUrl(
     request: Request,
     settings: AccountPoolConfig,
-    body?: Uint8Array,
+    wire?: RequestWire,
     account?: Account,
     secret?: AccountSecret,
   ): URL;
   upstreamMethod?(request:Request):string;
   transformResponse?(request:Request,response:Response,signal:AbortSignal):Response;
-  guardRequest?(request: Request, body: Uint8Array): Response | null;
+  guardRequest?(request: Request, wire: RequestWire | undefined): Response | null;
   requestHeaders(
     inbound: Headers,
     account: Account,

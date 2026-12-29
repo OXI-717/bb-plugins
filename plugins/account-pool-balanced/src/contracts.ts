@@ -596,6 +596,8 @@ export const hubTokenSummarySchema = z
     hostName: z.string().min(1).nullable(),
     mintedAt: z.number().int().nonnegative(),
     lastUsedAt: z.number().int().nonnegative().nullable(),
+    /** Only for a plugin that the owner gave a project. `name` is null when the project is deleted. */
+    project: z.object({ id: z.string().min(1).max(200), name: z.string().nullable() }).strict().optional(),
   })
   .strict();
 

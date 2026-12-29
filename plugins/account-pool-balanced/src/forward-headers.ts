@@ -84,7 +84,7 @@ const ONE_READER = /^(?:if-.+|range|cache-control|pragma|x-request-id|x-client-r
 /** One read of the model list serves many callers, so it carries no condition and no trace of one of them. */
 export const sharedReadHeaders = (headers: Headers): Headers => without(headers, name => ONE_READER.test(name));
 
-/** `bb`: a machine of this BB. `key`: the holder of an issued key. `relay`: BB, with an answer from somebody else's pool. */
+/** `bb`: a machine of this BB. `key`: the holder of an issued key, or another plugin. `relay`: BB, with an answer from somebody else's pool. */
 export type Audience = "bb" | "key" | "relay";
 
 /** `own`: Pooler itself wrote the answer. */

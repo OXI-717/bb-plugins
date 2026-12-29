@@ -78,8 +78,8 @@ export function createKimiAdapter(options: { usagesUrl: string }): ProviderAdapt
         "Kimi For Coding accounts carry no local login to import; add them with --api-key-stdin.",
       );
     },
-    parseRequest(body) {
-      const parsed = parseRequestBody(body);
+    parseRequest(body, _headers, _request, outline) {
+      const parsed = parseRequestBody(body, outline);
       return {
         family: parsed.family,
         affinityId: parsed.affinityId,
