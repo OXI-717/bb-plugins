@@ -210,10 +210,24 @@ Each selected machine has its own Block / Unblock control. A machine block holds
 The separate global block button is labelled explicitly. Machine blocks never request global native plugin suspension. Automation holds follow only the configured controller host. Pooler checks its own egress host, so a laptop block does not disable server-side work. This does not provide a packet firewall, stop standalone model clients, or close the documented Send-now bypass. Unblock a machine before deselecting it.
 ## Passive macOS state
 
-The host reader can observe INCY and the macOS Tailscale app without installing a service. It only executes route, ps, ifconfig and Tailscale status --json. It never changes VPN, routes, firewall, files or Guard settings, and makes no network probes.
+The host reader can observe INCY, Happ and the macOS Tailscale app without installing a service. It only executes route, ps, ifconfig, Tailscale status --json and, while the tunnel of Happ runs, scutil --nc list, scutil --nc status and netstat -rn. It never changes VPN, routes, firewall, files or Guard settings, and makes no network probes.
 
 Tailscale requires a running backend, a selected online exit node, an IPv4 default and external route on the same utun, and a Tailscale self address on that interface. A mesh connection alone is insufficient. INCY requires utun244 and a running INCY process or application xray core. Two matching observations are required. Command failures, ambiguous routes and changes during observation fail closed.
+
+Happ requires all of the following. Exactly one connected VPN service has the bundle `su.ffg.happ.plus`; its name does not matter. That service is primary, and its tunnel carries both the IPv4 default route and the external route. Exactly one `Tunnel` process runs from `/Applications/Happ.app`. And no known network of a model provider bypasses the tunnel.
+
+The last check exists because Happ can send chosen networks past its tunnel. Guard reads the complete route table and refuses when a route outside the tunnel overlaps a network of Anthropic, Cloudflare (in front of OpenAI, ChatGPT, xAI and OpenCode) or Google APIs, in IPv4 or IPv6. An IPv6 default route outside the tunnel overlaps all of them, so an IPv6 leak is refused too. Routes that macOS binds to one interface (flag `I`) do not count, because they carry only traffic that chose that interface itself. The networks are listed in [provider-networks.ts](../provider-networks.ts) and change only with a Guard release.
+
+Limits of this check:
+
+- Happ, like INCY, can also route by domain or address inside its own process. Traffic that has entered the tunnel can then still leave directly, and nothing outside Happ shows it. Check the rules in Happ yourself.
+- Providers hosted on a general cloud, such as Cursor and Devin, have no fixed networks. Guard cannot tell whether an excluded cloud network is theirs.
+- Excluded public DNS resolvers such as 8.8.8.8 are allowed. Name lookups can then go past the tunnel.
+
+Happ counts only on a machine without an INCY proof file, like passive INCY.
 
 This evidence has assurance system_ipv4 and expires after 10 seconds on receipt. It confirms local OS state, not upstream traffic or IPv6. The panel therefore retains Traffic unverified for this evidence. Existing root-owned INCY proof, including stale or failed proof, remains authoritative for INCY. Only a missing proof file permits passive INCY fallback; an active Tailscale exit route is evaluated independently. Protection scope and mode never change during reading.
 
 Background macOS reads force `TAILSCALE_BE_CLI=1` for the Tailscale app binary, as [documented by Tailscale](https://tailscale.com/docs/reference/tailscale-cli?tab=macos). This avoids GUI startup detection when terminal environment variables are absent; only `status --json` is requested.
+
+По-русски: Guard распознаёт Happ на macOS, если подключена его служба VPN, через её туннель идут основной и внешний маршруты, а процесс туннеля запущен именно из Happ. Happ умеет пускать выбранные сети мимо туннеля, поэтому Guard читает всю таблицу маршрутов и отказывает, если в обход попала известная сеть Anthropic, Cloudflare (через неё отвечают OpenAI, ChatGPT, xAI и OpenCode) или Google, а также если мимо туннеля идёт общий выход по IPv6. Правила по доменам внутри Happ снаружи не видны, как и у INCY: проверяйте их в самом Happ. У Cursor и Devin нет постоянных сетей, их исключение Guard не заметит. Исключённые DNS-серверы вроде 8.8.8.8 разрешены: запросы имён могут идти мимо туннеля.

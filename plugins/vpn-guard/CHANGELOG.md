@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.57
+
+- VPN Guard recognizes Happ on macOS. Its VPN service must be connected and carry the default route, and its tunnel process must run. Happ can send chosen networks past the tunnel, so Guard also reads the route table and refuses when a known network of Anthropic, OpenAI, xAI or Google is among them, or when IPv6 goes out past the tunnel. Rules by domain inside Happ cannot be seen from outside; the documentation lists this and the other limits. INCY, Tailscale and all time limits work as before.
+
 ## 0.1.56
 
 - New `networkDecisionV6` for Account Pooler 0.4.189. For a direct machine it answers from the policy without reading the machine, because Pooler reads the same record right after every answer and refuses if the machine is not connected. Any other caller gets the check with the read, as in V5. The answers for machines that require VPN and all time limits stay the same. The earlier methods have not changed.

@@ -32,7 +32,7 @@ Other plugins cannot do it through Guard's RPC; they may read and strengthen.
 Use `bb vpn-guard check <host-id> --json` to read current VPN evidence from an
 enrolled machine even when it is outside the protected scope. This command
 changes no scope, mode, manual block or VPN setting and runs no enforcement.
-`system_ipv4` with source `incy` or `tailscale` reports local operating-system
+`system_ipv4` with source `incy`, `tailscale` or `happ` reports local operating-system
 state, without an upstream traffic probe. It does not verify external egress.
 
 A selected machine that cannot be read (failed host RPC, unavailable machine
