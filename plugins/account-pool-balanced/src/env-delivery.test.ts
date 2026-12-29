@@ -15,14 +15,17 @@ afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); vi.rest
 
 type Row = { type: string; seq: number; createdAt: number; data: Record<string, unknown> };
 type Chat = { rows: Row[]; status: string; providerId?: string };
+/** Between the end of the wait and the record of the turn. Seen on a busy server: 2.7 and 3.8 seconds. */
+const RECORDED_AFTER_MS = 3_000;
+const NO_CONTEXT = 'ACP agent "agy-managed" exited (code 70, signal null): This BB thread was started without its Account Pooler context, most likely while Account Pooler was being updated. Nothing was started. Stop the thread, then retry.';
 
 /** A BB that asks for settings, gives up after five seconds and starts the agent all the same. */
 async function world(options: { serve?: boolean } = {}) {
-  const chats: Record<string, Chat> = {}, calls: string[] = [], state = { eligible: true };
+  const chats: Record<string, Chat> = {}, calls: string[] = [], state: { eligible: boolean; read?: (id: string) => void } = { eligible: true };
   const thread = (id: string) => makeThreadResponse({ id, providerId: chats[id]!.providerId ?? 'claude-code', status: chats[id]!.status as never, updatedAt: Date.now(), archivedAt: null });
   const fake = createFakePluginHost({ pluginId: PLUGIN, sdk: {
     plugins: { list: async () => ({ plugins: [{ id: PLUGIN, enabled: true }] }) as never },
-    threads: { get: async ({ threadId }: { threadId: string }) => thread(threadId), list: async () => Object.keys(chats).map(thread) as never,
+    threads: { get: async ({ threadId }: { threadId: string }) => { const read = thread(threadId); state.read?.(threadId); return read; }, list: async () => Object.keys(chats).map(thread) as never,
       events: { list: async ({ threadId, types, limit }: { threadId: string; types: string[]; limit: string }) =>
         chats[threadId]!.rows.filter(row => types.includes(row.type)).sort((a, b) => b.seq - a.seq).slice(0, Number(limit)).map(row => ({ threadId, ...row })) as never },
       queue: { list: async () => [] as never },
@@ -33,7 +36,7 @@ async function world(options: { serve?: boolean } = {}) {
   await kv.set('pool-pauses-v1', { off: true, pauses: [] });
   const missed = new MissedSettings(kv, now), contribute = envContributor(fake.bb, missed, now);
   const answers = new Map<string | null, () => Promise<never[]>>();
-  contribute('claude-code', async ({ threadId }, timed) => {
+  for (const providerId of ['claude-code', 'acp-agy']) contribute(providerId, async ({ threadId }, timed) => {
     await timed('routing', new Promise(resolve => setTimeout(resolve, 10)));
     await timed('key', (answers.get(threadId) ?? (async () => []))());
     return [{ name: 'TOKEN', value: SECRET, reason: 'synthetic' }];
@@ -41,22 +44,25 @@ async function world(options: { serve?: boolean } = {}) {
   await registerNetworkRetry(fake.bb, async () => state.eligible, now, () => 0, undefined, undefined, null, null, missed);
   if (options.serve !== false) { fake.harness.behavior.runService('lost-turn-recovery'); await vi.advanceTimersByTimeAsync(0); }
   const pause = (ms: number) => new Promise<never[]>(resolve => setTimeout(() => resolve([]), ms));
-  const ask = (threadId: string | null) => fake.harness.behavior.resolveProviderEnv('claude-code', { threadId, projectId: 'project', hostId: 'host' } as never);
+  const ask = (threadId: string | null) => fake.harness.behavior.resolveProviderEnv(threadId !== null && chats[threadId]?.providerId || 'claude-code', { threadId, projectId: 'project', hostId: 'host' } as never);
   const push = (id: string, type: string, data: Record<string, unknown> = {}) => { const { rows } = chats[id]!; rows.push({ type, seq: rows.length + 1, createdAt: Date.now(), data }); };
-  /** The turn as BB runs it. Answers whether the agent had the settings of the pool. */
+  /** The turn as BB runs it: first the settings, then the record of the turn. Answers whether the agent had the settings. */
   async function turn(id: string, requestId: string, data: object = {}): Promise<boolean> {
     chats[id] ??= { rows: [], status: 'active' };
     chats[id]!.status = 'active';
-    push(id, 'client/turn/requested', { requestId, ...data });
     let timer: ReturnType<typeof setTimeout>;
     const given = await Promise.race([ask(id).then(entries => entries.length > 0), new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), BB_WAITS_MS); })]);
     clearTimeout(timer!);
-    push(id, 'provider.env-resolved', { entries: [{ name: 'PATH', source: 'shell' }, ...(given ? [{ name: 'TOKEN', source: { plugin: PLUGIN } }] : [])] });
+    if (!given) await pause(RECORDED_AFTER_MS);
+    push(id, 'client/turn/requested', { requestId, ...data });
+    // Without the settings the launcher of Antigravity refuses, and BB keeps no record of them.
+    if (given || chats[id]!.providerId !== 'acp-agy') push(id, 'provider.env-resolved', { entries: [{ name: 'PATH', source: 'shell' }, ...(given ? [{ name: 'TOKEN', source: { plugin: PLUGIN } }] : [])] });
     return given;
   }
   /** The agent has no sign-in. */
   async function fail(id: string, requestId: string) {
-    push(id, 'provider/error', { message: 'Not logged in' });
+    if (chats[id]!.providerId === 'acp-agy') push(id, 'system/error', { message: 'Command turn.submit failed', detail: NO_CONTEXT });
+    else push(id, 'provider/error', { message: 'Provider error', detail: 'Not logged in · Please run /login' });
     chats[id]!.status = 'error';
     await fake.harness.behavior.emitThreadEvent('turn.failed', makeTurnFailedEvent({ threadId: id, requestId, attemptNumber: 1, errorInfo: { category: 'unauthorized', httpStatusCode: null, providerCode: null } }));
   }
@@ -64,6 +70,7 @@ async function world(options: { serve?: boolean } = {}) {
   return { fake, kv, chats, calls, state, missed, answers, pause, ask, push, turn, fail, log };
 }
 type World = Awaited<ReturnType<typeof world>>;
+const GIVEN_UP_MS = BB_WAITS_MS + RECORDED_AFTER_MS;
 const REPEATED = (id: string) => [`stop ${id}`, `retry ${id}: ${LATE_REASON}`];
 
 describe('a turn whose settings did not reach BB', () => {
@@ -74,24 +81,62 @@ describe('a turn whose settings did not reach BB', () => {
     const w = await world();
     w.answers.set('chat', answer(w));
     const turn = w.turn('chat', 'request-1');
-    await vi.advanceTimersByTimeAsync(BB_WAITS_MS);
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
     expect(await turn).toBe(false);
     await vi.advanceTimersByTimeAsync(700);
     await w.fail('chat', 'request-1');
     expect(w.calls).toEqual(REPEATED('chat'));
     // The repeat is late as well.
     const again = w.turn('chat', 'request-2', { retryOfRequestId: 'request-1' });
-    await vi.advanceTimersByTimeAsync(BB_WAITS_MS);
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
     expect(await again).toBe(false);
     await w.fail('chat', 'request-2');
     expect(w.calls).toHaveLength(2);
+  });
+
+  it('is repeated for Antigravity too, whose launcher refuses such a start', async () => {
+    const w = await world();
+    w.chats.chat = { rows: [], status: 'idle', providerId: 'acp-agy' };
+    const before = w.turn('chat', 'request-1');
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await before).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    w.answers.set('chat', () => w.pause(6_000));
+    const turn = w.turn('chat', 'request-2');
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
+    expect(await turn).toBe(false);
+    await w.fail('chat', 'request-2');
+    expect(w.calls).toEqual(REPEATED('chat'));
+  });
+
+  it.each([
+    ['before Pooler looks at the chat', 0],
+    ['while Pooler looks at it', 1],
+    ['right before Pooler would stop the chat', 2],
+  ])('does not run twice when somebody else repeats it %s', async (_name, reads) => {
+    const w = await world();
+    w.answers.set('chat', () => w.pause(6_000));
+    const turn = w.turn('chat', 'request-1');
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
+    await turn;
+    let read = 0;
+    const theirs = () => { w.chats.chat!.status = 'active'; w.push('chat', 'client/turn/requested', { requestId: 'request-2', retryOfRequestId: 'request-1' }); };
+    w.state.read = () => { if (++read === reads) theirs(); };
+    if (reads === 0) {
+      // The event of the failure arrives after their repeat.
+      const { emitThreadEvent } = w.fake.harness.behavior;
+      vi.spyOn(w.fake.harness.behavior, 'emitThreadEvent').mockImplementationOnce(((...args: Parameters<typeof emitThreadEvent>) => { theirs(); return emitThreadEvent(...args); }) as never);
+    }
+    await w.fail('chat', 'request-1');
+    expect(w.chats.chat!.status).toBe('active');
+    expect(w.calls).toEqual([]);
   });
 
   it('is told apart for two chats at the same time', async () => {
     const w = await world();
     for (const id of ['first', 'second']) w.answers.set(id, () => w.pause(9_000));
     const ids = ['first', 'second', 'quick'], turns = ids.map(id => w.turn(id, `request-${id}`));
-    await vi.advanceTimersByTimeAsync(BB_WAITS_MS);
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
     expect(await Promise.all(turns)).toEqual([false, false, true]);
     await Promise.all(ids.map(id => w.fail(id, `request-${id}`)));
     for (const id of ['first', 'second']) expect(w.calls.filter(call => call.includes(id))).toEqual(REPEATED(id));
@@ -103,7 +148,7 @@ describe('a turn whose settings did not reach BB', () => {
     const ids = ['off', 'stopped', 'next'];
     for (const id of ids) w.answers.set(id, () => w.pause(6_000));
     const turns = ids.map(id => w.turn(id, 'request-1'));
-    await vi.advanceTimersByTimeAsync(BB_WAITS_MS);
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
     await Promise.all(turns);
     w.state.eligible = false;
     await w.fail('off', 'request-1');
@@ -123,9 +168,9 @@ describe('a turn whose settings did not reach BB', () => {
     const w = await world({ serve: false });
     w.answers.set('chat', () => w.pause(6_000));
     const turn = w.turn('chat', 'request-1');
-    await vi.advanceTimersByTimeAsync(BB_WAITS_MS);
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
     await turn;
-    expect(await w.kv.get(MISSED)).toEqual([{ threadId: 'chat', from: T0, to: T0 + BB_WAITS_MS }]);
+    expect(await w.kv.get(MISSED)).toEqual([{ threadId: 'chat', from: T0, to: T0 + BB_WAITS_MS + 60_000 }]);
     const next = new MissedSettings(w.kv, () => Date.now());
     expect(next.any()).toBe(false);
     await next.open();
@@ -146,7 +191,7 @@ describe('a turn whose settings did not reach BB', () => {
     const set = w.kv.set.bind(w.kv);
     vi.spyOn(w.kv, 'set').mockImplementation(async (key, value) => { if (key === MISSED) throw new Error('disk'); return set(key, value); });
     const turn = w.turn('chat', 'request-1');
-    await vi.advanceTimersByTimeAsync(BB_WAITS_MS);
+    await vi.advanceTimersByTimeAsync(GIVEN_UP_MS);
     await turn;
     await w.fail('chat', 'request-1');
     expect(w.calls).toEqual(REPEATED('chat'));

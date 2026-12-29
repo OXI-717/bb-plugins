@@ -29,9 +29,11 @@ export const isLostReason = (reason: string) => reason === LOST_REASON || reason
 
 const MISSED_KEY = 'pool-missed-settings-v1';
 const MOST_MISSED = 64;
+/** BB records the turn only after it has given up on the settings: three to four seconds later on a busy server. */
+const RECORDED_WITHIN_MS = 60_000;
 const missedSchema = z.array(z.object({ threadId: z.string().min(1).max(200), from: z.number(), to: z.number() })).max(MOST_MISSED);
 
-/** The chats whose settings BB did not get, each with the time from its question until BB gave up. */
+/** The chats whose settings BB did not get, each with the time in which their turn is recorded. */
 export class MissedSettings {
   private known: z.infer<typeof missedSchema> = [];
   constructor(private readonly kv: BbPluginApi['storage']['kv'], private readonly now: () => number) {}
@@ -44,7 +46,7 @@ export class MissedSettings {
 
   /** Holds from now on. The record is only for the next copy, so nobody waits for it. */
   add(threadId: string, from: number): void {
-    this.known = this.fresh([...this.known, { threadId, from, to: this.now() }]);
+    this.known = this.fresh([...this.known, { threadId, from, to: this.now() + RECORDED_WITHIN_MS }]);
     void this.kv.set(MISSED_KEY, this.known).catch(() => undefined);
   }
 

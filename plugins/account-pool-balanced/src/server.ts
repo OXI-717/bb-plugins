@@ -1341,15 +1341,16 @@ export function createAccountPoolPlugin(
     contributeEnv('acp-agy',async (context, timed) => {
       if(nativeSessions.managed()){
         const catalog=context.threadId===null;
-        const launch=!await isPooled('agy',context,timed)?null:
-          await timed('executor',catalog?nativeSessions.catalogLaunchFor(context.hostId,context.projectId):nativeSessions.launchFor(context));
+        const [launch,token]=await Promise.all([isPooled('agy',context,timed).then(pooled=>!pooled?null:
+          timed('executor',catalog?nativeSessions.catalogLaunchFor(context.hostId,context.projectId):nativeSessions.launchFor(context))),
+          catalog?'':scopedHubToken(context,timed)]);
         // Missing admission never restores local fallback or old gateway auth.
         return [{name:'OXI_AGY_NATIVE_REQUIRED',value:'1',reason:'Official native AGY managed by Pooler'},
           {name:'OXI_AGY_NATIVE_EXECUTOR',value:launch?.executorId??'',reason:'Explicit host and project executor'},
           {name:'OXI_AGY_NATIVE_ACCOUNT',value:launch?.accountId??'',reason:'Account of that executor: its profile and its exit'},
           {name:'OXI_AGY_NATIVE_URL',value:{serverPath:`${hubBasePath(bb.pluginId)}/native/agy`},reason:'Session admission only; no Google tokens'},
           {name:'OXI_AGY_NATIVE_CATALOG_ONLY',value:catalog?'1':'0',reason:'Catalog admission never grants task access'},
-          {name:'OXI_AGY_NATIVE_TOKEN',value:catalog?'':await scopedHubToken(context,timed),reason:'Task credential or explicit private catalog pointer; never sent to AGY'}];
+          {name:'OXI_AGY_NATIVE_TOKEN',value:token,reason:'Task credential or explicit private catalog pointer; never sent to AGY'}];
       }
       // Without managed accounts the official client keeps to its own sign-in.
       return [];
