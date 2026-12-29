@@ -8,8 +8,8 @@ export const MAX_REQUEST_BYTES = 128 * 1024 * 1024;
 /** Up to this size a request takes no place among the large ones. */
 export const ORDINARY_REQUEST_BYTES = 16 * 1024 * 1024;
 
-/** A body is in memory twice while it is put together, and again while `fetch` sends its own copy. */
-const COPIES = 2;
+/** A body is in memory twice while it is put together, and again while `fetch` sends its own copy. An unpacked one is there with what is read from it. */
+export const COPIES = 2;
 
 /** What large requests may hold in memory at one time, copies included: all of them, and those of one client. */
 export const LARGE_REQUESTS_TOTAL_BYTES = 4 * COPIES * MAX_REQUEST_BYTES;

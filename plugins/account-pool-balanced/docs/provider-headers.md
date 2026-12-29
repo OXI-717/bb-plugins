@@ -23,7 +23,8 @@ pool: [`src/forward-headers.ts`](../src/forward-headers.ts).
 Devin), a checksum of the original body (`content-md5`, `digest` and its variants) does not pass.
 
 A Codex body may come packed (`zstd`, `gzip`, `br`, `deflate`). Pooler unpacks a copy to read the model and
-the conversation, and the provider gets the bytes of the caller. A body that Pooler cannot unpack gets 415
+the conversation, and the provider gets the bytes of the caller. A copy over 16 MiB counts among the
+[large requests](external-clients.md) while it is read, and 128 MiB is the most. A body that Pooler cannot unpack gets 415
 `POOL_BODY_CODING`, because the rules for its model could not be checked.
 
 A read of the Codex model list serves several callers. It carries no conditions (`if-*`, `range`,
@@ -37,7 +38,7 @@ A read of the Codex model list serves several callers. It carries no conditions 
 | `set-cookie` | It is the session of the account. |
 | `alt-svc`, `strict-transport-security` | They are about the provider's own address. |
 | `x-bb-*` | Only this Pooler speaks in its own name. |
-| `anthropic-organization-id`, `openai-organization`, `openai-project`, `chatgpt-account-id` | They name the account. Only BB on its own machines gets them, not an issued key and not the relay. |
+| `anthropic-organization-id`, `openai-organization`, `openai-project`, `chatgpt-account-id` | They name the account. Only BB on its own machines gets them, not an issued key, not another plugin and not the relay. |
 | Quotas in the relay to an external Codex pool: `x-codex-primary-*`, `x-codex-credits-*`, `x-ratelimit-*` and similar | They belong to an account of another pool. The relay did not pass them before either. |
 
 An issued key gets the quota headers (`x-codex-primary-*`, `anthropic-ratelimit-*` and similar) as before, because

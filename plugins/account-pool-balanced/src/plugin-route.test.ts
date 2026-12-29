@@ -256,6 +256,25 @@ describe("requests of a plugin", () => {
     expect((await (provider === "claude" ? f.claude(route, "one") : f.codex(route, "one"))).status).toBe(429);
   });
 
+  it("does not tell a plugin whose account it works on", async () => {
+    const f = await pool({ provider: "codex", answer: (_seen, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream", "chatgpt-account-id": "private", "openai-organization": "private", "x-codex-primary-used-percent": "10" });
+      response.end(SSE.join(""));
+    } });
+    const response = await f.codex(await f.routed());
+    expect(await response.text()).toBe(SSE.join(""));
+    expect(JSON.stringify([...response.headers])).not.toContain("private");
+    expect(response.headers.get("x-codex-primary-used-percent")).toBe("10");
+  });
+
+  it("gives the memory for a large packed body back once it has been read", async () => {
+    const f = await pool({ provider: "codex" });
+    const route = await f.routed();
+    const body = zlib.zstdCompressSync(JSON.stringify({ model: "gpt-fixture", stream: true, input: "x".repeat(17 * 1024 * 1024), prompt_cache_key: "one" }));
+    for (let n = 0; n < 3; n++) expect((await f.codex(route, "one", { body })).status).toBe(200);
+    expect(f.seen.every(seen => seen.body.equals(body))).toBe(true);
+  });
+
   it("opens no other provider and no page about quotas", async () => {
     const f = await pool();
     const { token } = await f.routed(), headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };

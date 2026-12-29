@@ -1541,8 +1541,12 @@ export class AccountPoolHub {
     );
     const candidateIds = new Set(accounts.map((account) => account.id));
     const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
-    const audience: Audience = isExternalClient(hostId) ? "key" : "bb";
-    const parsed = adapter.parseRequest(body, request.headers, request);
+    const audience: Audience = isExternalClient(hostId) || isPluginPrincipal(hostId) ? "key" : "bb";
+    // What is unpacked here is gone once it has been read.
+    const unpacked = this.largeRequests.open(hostId);
+    let parsed;
+    try { parsed = adapter.parseRequest(body, request.headers, request, unpacked.take); }
+    finally { unpacked.release(); }
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
     // An exception granted to a purpose-bound client stays limited to Codex.

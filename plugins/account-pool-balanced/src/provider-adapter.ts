@@ -110,6 +110,8 @@ export interface ProviderAdapter {
     body: Uint8Array,
     headers: Headers,
     request?: Request,
+    /** Asked for memory before a packed body is unpacked to more than an ordinary size. */
+    take?: (bytes: number) => void,
   ): {
     model?: string | null;
     family: ModelFamily;
