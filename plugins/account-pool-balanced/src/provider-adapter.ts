@@ -130,7 +130,8 @@ export interface ProviderAdapter {
     codex?: CodexLabels;
     codexReplay?: CodexReplay;
     wire?: RequestWire;
-    forAccount: (account: Account, secret: AccountSecret) => Uint8Array;
+    /** The body for this account. One that is costly to rewrite waits for its `turn` and is done in a thread. */
+    forAccount: (account: Account, secret: AccountSecret, work?: { turn: () => Promise<void>; signal: AbortSignal }) => Uint8Array | Promise<Uint8Array>;
   };
   upstreamUrl(
     request: Request,

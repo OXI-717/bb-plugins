@@ -29,6 +29,9 @@ A copy of more than 1 MiB or 20,000 JSON values is read in a thread of its own. 
 A body that does not unpack to one whole JSON object gets 415 `POOL_BODY_CODING`, because the rules for its model
 could not be checked. That includes several codings at once and a `zstd` body of several frames.
 
+A body that is not packed must be a JSON object with a readable model as well, at the addresses that take nothing but JSON: messages,
+token counting, responses and chat completions. Otherwise the answer is 400 `POOL_BODY_JSON`. Pictures, files and other calls pass in any form.
+
 JSON of more than 250,000 values, more than 1,000 levels or with a field name of 16 KB, packed or not and of any size, gets 413 `POOL_REQUEST_TOO_COMPLEX`.
 
 A read of the Codex model list serves several callers. It carries no conditions (`if-*`, `range`,

@@ -26,7 +26,8 @@ while the client keeps its credential.
 ### Other plugins of this BB
 
 Since 0.4.192 a plugin of the same BB can ask Pooler for a way to Claude and ChatGPT. The `bb harness` agent
-of BB 0.52.0 does so by itself and needs no setting. It looks for a plugin with the method
+of BB 0.52.0 does so by itself. Press **Sign in** once in its settings, at **Claude through Account Pooler** and
+at **ChatGPT through Account Pooler**; no key is asked for. It looks for a plugin with the method
 `account-pool.v1.route` and calls it with `{"api": "anthropic-messages"}` or
 `{"api": "openai-codex-responses"}`. The answer is one of two:
 
@@ -61,12 +62,12 @@ When all accounts are limited to selected projects, a plugin gets `unavailable`,
 no account. The plugin log then has one line with the reason and this command:
 
 ```sh
-bb pool client project bb-harness --project PROJECT_ID   # requests of the plugin count as requests of the project
-bb pool client project bb-harness                        # show
-bb pool client project bb-harness --off                  # take it away
+bb pool client project bb--harness --project PROJECT_ID   # requests of the plugin count as requests of the project
+bb pool client project bb--harness                        # show
+bb pool client project bb--harness --off                  # take it away
 ```
 
-`bb plugin list` shows the plugin ids, `bb project list` the project ids. From then on the plugin has the accounts of that
+`bb plugin list` shows the plugin ids (that of `bb harness` has two hyphens), `bb project list` the project ids. From then on the plugin has the accounts of that
 project, with their roles and limits. This holds for everything the plugin does, whichever project its own thread is in.
 
 - Only this command sets the project. The plugin cannot, and a header of a request is ignored.
@@ -76,7 +77,7 @@ project, with their roles and limits. This holds for everything the plugin does,
   notices that at its start, when `bb pool status` or the page reads the state, and with a request of the plugin. If the plugin is
   installed again before any of these, it still has the project.
 - After the project is deleted, the plugin works as one without a project.
-- `bb pool journal` lists every change, and the page shows the project next to `plugin-bb-harness`.
+- `bb pool journal` lists every change, and the page shows the project next to `plugin-bb--harness`.
 
 ### What a credential may use
 

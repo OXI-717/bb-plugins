@@ -1,11 +1,14 @@
 import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
-import { gunzipSync, gzipSync } from "node:zlib";
+import zlib from "node:zlib";
+import type { MessagePort } from "node:worker_threads";
 import { createHash } from "node:crypto";
 import { devinWindows, readDevinStatus } from "./devin-usage.js";
 import { DEFAULT_ACCOUNT_POOL_CONFIG } from "./contracts.js";
 import type { AdapterUsageContext, ProviderAdapter } from "./provider-adapter.js";
 import { mountedUpstreamUrl } from "./provider-adapter.js";
+import { MAX_REQUEST_BYTES } from "./request-limit.js";
+import { inThread } from "./request-thread.js";
 import { isQuotaRejection, quotaFromHeaders } from "./quota.js";
 import { networkRefusal, QuotaRequestError } from "./quota-failure.js";
 
@@ -66,84 +69,133 @@ export function skipVarint(body: Uint8Array, offset: number): number {
   throw new Error("Invalid Devin protobuf varint.");
 }
 
-export function concat(parts: readonly Uint8Array[]): Uint8Array {
+function join(parts: readonly Uint8Array[], most: number): Uint8Array {
   const size = parts.reduce((sum, part) => sum + part.length, 0);
-  if (size > MAX_PROTO) throw new Error("Devin request exceeds the protobuf limit.");
+  if (size > most) throw new Error("Devin request exceeds the protobuf limit.");
   const result = new Uint8Array(size);
   let offset = 0;
   for (const part of parts) { result.set(part, offset); offset += part.length; }
   return result;
 }
+export const concat = (parts: readonly Uint8Array[]): Uint8Array => join(parts, MAX_PROTO);
 
-/** Replace metadata.apiKey (top-level field 1, nested field 3), preserving unknown fields. */
-export function replaceDevinKey(body: Uint8Array, key: string): Uint8Array {
-  if (body.length > MAX_PROTO) throw new Error("Devin request exceeds the protobuf limit.");
-  function rewrite(message: Uint8Array, metadata: boolean): Uint8Array {
-    const parts: Uint8Array[] = [];
-    let offset = 0;
-    let count = 0;
-    while (offset < message.length) {
-      if (++count > MAX_FIELDS) throw new Error("Too many Devin protobuf fields.");
-      const start = offset;
-      const [tag, afterTag] = readVarint(message, offset);
-      offset = afterTag;
-      const field = Math.floor(tag / 8);
-      const wire = tag % 8;
-      if (field === 0) throw new Error("Invalid Devin protobuf field.");
-      if (wire === 0) offset = skipVarint(message, offset);
-      else if (wire === 1) offset += 8;
-      else if (wire === 5) offset += 4;
-      else if (wire === 2) {
-        const [length, afterLength] = readVarint(message, offset);
-        offset = afterLength + length;
-        if (offset > message.length) throw new Error("Truncated Devin protobuf field.");
-        if ((!metadata && field === 1) || (metadata && field === 3)) {
-          const replacement = metadata
-            ? new TextEncoder().encode(key)
-            : rewrite(message.subarray(afterLength, offset), true);
-          parts.push(varint(tag), varint(replacement.length), replacement);
-          continue;
-        }
-      } else throw new Error("Unsupported Devin protobuf wire type.");
-      if (offset > message.length) throw new Error("Truncated Devin protobuf field.");
-      parts.push(message.subarray(start, offset));
-    }
-    return concat(parts);
-  }
-  return rewrite(body, false);
+/** `most` for one message and `fields` in it, `total` unpacked bytes and `work` fields of the whole body. */
+interface Limits { most: number; fields: number; total: number; work: number }
+/** What a thread may take, up to its time. */
+const LIMITS: Limits = { most: MAX_PROTO, fields: MAX_FIELDS, total: MAX_REQUEST_BYTES, work: Infinity };
+/** What the event loop takes: a few milliseconds. */
+const HERE_BYTES = 256 * 1024;
+const HERE: Limits = { most: HERE_BYTES, fields: MAX_FIELDS, total: HERE_BYTES, work: 5_000 };
+
+/**
+ * The parts of `rewriteBody`. Their own texts also run in a thread. The build renames what is outside and
+ * marks each named function, so they use nothing but their arguments and have no named function inside.
+ * `devin-body.test.ts` runs them as they are built.
+ */
+interface Wire {
+  varint: typeof varint; readVarint: typeof readVarint; skipVarint: typeof skipVarint; join: typeof join;
+  replaceKey(message: Uint8Array, key: Uint8Array, metadata: boolean, wire: Wire, limits: Limits): Uint8Array;
 }
 
-export function rewriteDevinBody(body: Uint8Array, contentType: string, key: string, contentEncoding: string | null = null): Uint8Array {
-  const encoding = contentEncoding?.trim().toLowerCase() ?? "identity";
-  if (encoding === "gzip") {
-    const decoded = gunzipSync(body, { maxOutputLength: MAX_PROTO });
-    const encoded = gzipSync(rewriteDevinBody(decoded, contentType, key));
-    if (encoded.length > MAX_PROTO) throw new Error("Devin request exceeds the protobuf limit.");
-    return encoded;
-  }
-  if (encoding !== "identity" && encoding !== "") throw new Error("Unsupported Devin HTTP content encoding.");
-  if (!contentType.startsWith("application/connect+")) return replaceDevinKey(body, key);
-  const frames: Uint8Array[] = [];
+/** Replace metadata.apiKey (top-level field 1, nested field 3), preserving unknown fields. */
+function replaceKey(message: Uint8Array, key: Uint8Array, metadata: boolean, wire: Wire, limits: Limits): Uint8Array {
+  if (message.length > limits.most) throw new Error("Devin request exceeds the protobuf limit.");
+  const parts: Uint8Array[] = [];
   let offset = 0;
-  while (offset < body.length) {
-    if (offset + 5 > body.length) throw new Error("Truncated Devin Connect frame.");
-    const flag = body[offset]!;
-    const length = new DataView(body.buffer, body.byteOffset + offset + 1, 4).getUint32(0);
+  let count = 0;
+  while (offset < message.length) {
+    if (++count > limits.fields || --limits.work < 0) throw new Error("Too many Devin protobuf fields.");
+    const start = offset;
+    const [tag, afterTag] = wire.readVarint(message, offset);
+    offset = afterTag;
+    const field = Math.floor(tag / 8);
+    const type = tag % 8;
+    if (field === 0) throw new Error("Invalid Devin protobuf field.");
+    if (type === 0) offset = wire.skipVarint(message, offset);
+    else if (type === 1) offset += 8;
+    else if (type === 5) offset += 4;
+    else if (type === 2) {
+      const [length, afterLength] = wire.readVarint(message, offset);
+      offset = afterLength + length;
+      if (offset > message.length) throw new Error("Truncated Devin protobuf field.");
+      if ((!metadata && field === 1) || (metadata && field === 3)) {
+        const replacement = metadata ? key : wire.replaceKey(message.subarray(afterLength, offset), key, true, wire, limits);
+        parts.push(wire.varint(tag), wire.varint(replacement.length), replacement);
+        continue;
+      }
+    } else throw new Error("Unsupported Devin protobuf wire type.");
+    if (offset > message.length) throw new Error("Truncated Devin protobuf field.");
+    parts.push(message.subarray(start, offset));
+  }
+  return wire.join(parts, limits.most);
+}
+
+interface Rewrite { body: Uint8Array; contentType: string; encoding: string; key: Uint8Array }
+
+/** Unpacks a body, puts the key into it and packs it again. `limits` is used up. */
+function rewriteBody({ body, contentType, encoding, key }: Rewrite, coding: Pick<typeof zlib, "gunzipSync" | "gzipSync">, wire: Wire, limits: Limits): Uint8Array {
+  const packed = encoding === "gzip";
+  if (!packed && encoding !== "identity" && encoding !== "") throw new Error("Unsupported Devin HTTP content encoding.");
+  const plain = packed ? coding.gunzipSync(body, { maxOutputLength: limits.most }) : body;
+  if ((limits.total -= plain.length) < 0) throw new Error("Devin request exceeds the protobuf limit.");
+  const frames: Uint8Array[] = [];
+  if (!contentType.startsWith("application/connect+")) frames.push(wire.replaceKey(plain, key, false, wire, limits));
+  else for (let offset = 0; offset < plain.length;) {
+    if (offset + 5 > plain.length) throw new Error("Truncated Devin Connect frame.");
+    const flag = plain[offset]!;
+    const length = new DataView(plain.buffer, plain.byteOffset + offset + 1, 4).getUint32(0);
     offset += 5;
-    if (length > MAX_PROTO || offset + length > body.length) throw new Error("Invalid Devin Connect frame length.");
-    const payload = body.subarray(offset, offset + length);
+    if (length > limits.most || offset + length > plain.length) throw new Error("Invalid Devin Connect frame length.");
+    const payload = plain.subarray(offset, offset + length);
     offset += length;
-    if ((flag & 2) !== 0) { frames.push(body.subarray(offset - length - 5, offset)); continue; }
+    if ((flag & 2) !== 0) { frames.push(plain.subarray(offset - length - 5, offset)); continue; }
     if ((flag & ~1) !== 0) throw new Error("Unsupported Devin Connect frame flags.");
-    const decoded = flag & 1 ? gunzipSync(payload, { maxOutputLength: MAX_PROTO }) : payload;
-    const rewritten = replaceDevinKey(decoded, key);
-    const encoded = flag & 1 ? gzipSync(rewritten) : rewritten;
+    const decoded = flag & 1 ? coding.gunzipSync(payload, { maxOutputLength: limits.most }) : payload;
+    if (flag & 1 && (limits.total -= decoded.length) < 0) throw new Error("Devin request exceeds the protobuf limit.");
+    const rewritten = wire.replaceKey(decoded, key, false, wire, limits);
+    const encoded = flag & 1 ? coding.gzipSync(rewritten) : rewritten;
     const header = new Uint8Array(5);
     header[0] = flag;
     new DataView(header.buffer).setUint32(1, encoded.length);
     frames.push(header, encoded);
   }
-  return concat(frames);
+  const result = wire.join(frames, limits.most);
+  return packed ? wire.join([coding.gzipSync(result)], limits.most) : result;
+}
+
+const WIRE: Wire = { varint, readVarint, skipVarint, join, replaceKey };
+
+/** Runs in the thread only. */
+function rewriteThere(port: MessagePort, { limits, ...rewrite }: Rewrite & { limits: Limits }, coding: typeof zlib, wire: Wire, work: typeof rewriteBody): void {
+  try {
+    const body = new Uint8Array(work(rewrite, coding, wire, limits));
+    port.postMessage(body, [body.buffer]);
+  } catch (error) {
+    port.postMessage(error instanceof Error ? error.message : "Invalid Devin request.");
+  }
+}
+
+const threadSource = () => `
+const { parentPort, workerData } = require("node:worker_threads");
+(${rewriteThere})(parentPort, workerData, require("node:zlib"),
+  { varint: ${varint}, readVarint: ${readVarint}, skipVarint: ${skipVarint}, join: ${join}, replaceKey: ${replaceKey} }, ${rewriteBody});`;
+
+/**
+ * The body with the key of the account. A small one is done at once. A few packed bytes can stand for very
+ * many, so what turns out to be more waits for its `turn` and is done in a thread, which also tells what is wrong with it.
+ */
+export function rewriteDevinBody(body: Uint8Array, contentType: string, key: string, contentEncoding: string | null = null,
+  { turn, signal, limitMs }: { turn?: () => Promise<void>; signal?: AbortSignal; limitMs?: number } = {}): Uint8Array | Promise<Uint8Array> {
+  const rewrite = { body, contentType, encoding: contentEncoding?.trim().toLowerCase() ?? "identity", key: new TextEncoder().encode(key) };
+  if (body.length <= HERE_BYTES) try { return rewriteBody(rewrite, zlib, WIRE, { ...HERE }); } catch { /* The thread has more room and the exact words. */ }
+  // No copy of a body that could not be sent on.
+  if (body.length > MAX_PROTO) throw new Error("Devin request exceeds the protobuf limit.");
+  return (async () => {
+    await turn?.();
+    const copy = new Uint8Array(body);
+    return inThread<Uint8Array, Uint8Array | string>(threadSource(), { ...rewrite, body: copy, limits: LIMITS }, { signal, limitMs, transfer: [copy.buffer],
+      hear: said => { if (typeof said === "string") throw new Error(said); return said; } });
+  })();
 }
 
 // Keep the last limits for admission until reset, but withdraw the observation
@@ -218,9 +270,9 @@ export function createDevinAdapter(
         family: "other",
         affinityId,
         parentAffinityId: null,
-        forAccount(_account, secret) {
+        forAccount(_account, secret, work) {
           if (secret.kind !== "api-key") throw new Error("Devin requires a PAT.");
-          return rewriteDevinBody(body, headers.get("content-type") ?? "application/proto", secret.apiKey, headers.get("content-encoding"));
+          return rewriteDevinBody(body, headers.get("content-type") ?? "application/proto", secret.apiKey, headers.get("content-encoding"), work);
         },
       };
     },

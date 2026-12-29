@@ -20,7 +20,7 @@ type Answer = (seen: Seen, response: ServerResponse) => void;
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); vi.restoreAllMocks(); });
 
-const HARNESS = { experimental_caller: { kind: "plugin", pluginId: "bb-harness" } };
+const HARNESS = { experimental_caller: { kind: "plugin", pluginId: "bb--harness" } };
 const SSE = ["event: message_start\ndata: {\"type\":\"message_start\"}\n\n", "event: ping\ndata: {\"n\":1}\n\n", "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"];
 const stream: Answer = (_seen, response) => {
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -52,7 +52,7 @@ async function pool({ provider = "claude", accounts = 1, answer = stream, config
   const { seen, url } = await upstream(answer);
   const dir = dataDir ?? await fs.mkdtemp(path.join(tmpdir(), "plugin-route-"));
   if (!dataDir) cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
-  const installed = [{ id: "fixture-pool", enabled: true }, { id: "bb-harness", enabled: true }, { id: "other", enabled: true }];
+  const installed = [{ id: "fixture-pool", enabled: true }, { id: "bb--harness", enabled: true }, { id: "other", enabled: true }];
   const world = { installed, machines: [{ id: "host-one", name: "One" }], projects: [{ id: "project-one", name: "First" }, { id: "project-two", name: "Second" }], pluginsAnswer: true, busy: false, vpn: "connected" as "connected" | "disconnected" };
   const host = createFakePluginHost({ pluginId: "fixture-pool", dataDir: dir, sdk: {
     hosts: { list: async () => world.machines, get: async ({ hostId }: { hostId: string }) => makeHostResponse({ id: hostId }) },
@@ -120,11 +120,11 @@ describe("who may ask for a route", () => {
     expect(f.published[pluginRouteMethod]).toMatchObject({ experimental_discoverable: true });
     // BB reports the page, the CLI and an agent in a chat alike as a client.
     for (const context of [undefined, {}, { experimental_caller: undefined }, { experimental_caller: { kind: "client" } },
-      { experimental_caller: { kind: "client", pluginId: "bb-harness" } }, { experimental_caller: { kind: "plugin" } }, { experimental_caller: { kind: "cli" } }])
+      { experimental_caller: { kind: "client", pluginId: "bb--harness" } }, { experimental_caller: { kind: "plugin" } }, { experimental_caller: { kind: "cli" } }])
       await expect(f.handlers[pluginRouteMethod]!({ api: "anthropic-messages" }, context)).rejects.toMatchObject({
         code: "forbidden", [Symbol.for("@get-bb/plugin-sdk/rpc-refusal")]: true });
     await expect(f.ask("anthropic-messages", { experimental_caller: { kind: "plugin", pluginId: "../host-one" } })).rejects.toMatchObject({ code: "invalid" });
-    expect((await f.status()).hosts.map(host => host.hostId)).not.toContain("plugin-bb-harness");
+    expect((await f.status()).hosts.map(host => host.hostId)).not.toContain("plugin-bb--harness");
     await expect(f.callRpc(pluginRouteMethod, { api: "anthropic-messages" })).rejects.toThrow();
     await expect(f.callRpc(pluginRouteMethod, { api: "other" })).rejects.toThrow();
   });
@@ -137,9 +137,9 @@ describe("who may ask for a route", () => {
     expect(other.token).not.toBe(first.token);
     expect(first.baseUrl).toMatch(/\/api\/v1\/plugins\/fixture-pool\/http$/);
     const report = await f.runCli(["status", "--json"]);
-    expect(report.stdout).toContain("plugin-bb-harness");
+    expect(report.stdout).toContain("plugin-bb--harness");
     expect(report.stdout).not.toContain(first.token);
-    await f.callRpc("token.rotate", { machine: "plugin-bb-harness" });
+    await f.callRpc("token.rotate", { machine: "plugin-bb--harness" });
     expect((await f.routed()).token).not.toBe(first.token);
     // Harness keeps a key for ten minutes, and so long the replaced one goes on.
     expect((await f.claude(first)).status).toBe(200);
@@ -253,8 +253,8 @@ describe("a key that was given before", () => {
 
   it.each([
     ["the routing went off", (f: Fixture) => f.runCli(["routing", "claude", "--off"]), [503, "POOL_ROUTING_DISABLED"]],
-    ["the plugin went off", async (f: Fixture) => { f.world.installed = f.world.installed.filter(plugin => plugin.id !== "bb-harness"); }, [401, "POOL_AUTH_REQUIRED"]],
-    ["the project changed", (f: Fixture) => f.runCli(["client", "project", "bb-harness", "--project", "project-one"]), [503, "POOL_PLUGIN_PROJECT_CHANGED"]],
+    ["the plugin went off", async (f: Fixture) => { f.world.installed = f.world.installed.filter(plugin => plugin.id !== "bb--harness"); }, [401, "POOL_AUTH_REQUIRED"]],
+    ["the project changed", (f: Fixture) => f.runCli(["client", "project", "bb--harness", "--project", "project-one"]), [503, "POOL_PLUGIN_PROJECT_CHANGED"]],
     ["BB stopped answering", async (f: Fixture) => { f.world.pluginsAnswer = false; }, [503, "POOL_PLUGIN_CHECK"]],
   ] as const)("does not leave for the provider if it waited while %s", async (_name, change, refusal) => {
     const open: ServerResponse[] = [];
@@ -384,14 +384,14 @@ describe("the life of the key", () => {
     const f = await pool();
     const route = await f.routed();
     f.world.machines = [];
-    expect((await f.status()).hosts.map(host => host.hostId)).toEqual(["plugin-bb-harness"]);
+    expect((await f.status()).hosts.map(host => host.hostId)).toEqual(["plugin-bb--harness"]);
     expect((await f.claude(route)).status).toBe(200);
     await f.stop();
     const next = await pool({ dataDir: f.dir, accounts: 0 });
-    expect(await new HubTokenStore(next.secrets).authenticate(route.token)).toBe("plugin-bb-harness");
+    expect(await new HubTokenStore(next.secrets).authenticate(route.token)).toBe("plugin-bb--harness");
   });
 
-  it.each([["is switched off", [{ id: "fixture-pool", enabled: true }, { id: "bb-harness", enabled: false }]],
+  it.each([["is switched off", [{ id: "fixture-pool", enabled: true }, { id: "bb--harness", enabled: false }]],
     ["is removed", [{ id: "fixture-pool", enabled: true }]]])("ends with the next request after the plugin %s", async (_name, installed) => {
     const f = await pool();
     const route = await f.routed();
@@ -412,7 +412,7 @@ describe("the life of the key", () => {
   it("leaves the list of clients without a request too, and stays while BB does not answer", async () => {
     const f = await pool();
     const route = await f.routed();
-    const listed = async () => (await f.status()).hosts.some(host => host.hostId === "plugin-bb-harness");
+    const listed = async () => (await f.status()).hosts.some(host => host.hostId === "plugin-bb--harness");
     f.world.pluginsAnswer = false;
     expect(reason(await f.claude(route))).toEqual([503, "POOL_PLUGIN_CHECK"]);
     expect(await listed()).toBe(true);
@@ -420,7 +420,7 @@ describe("the life of the key", () => {
     const { installed } = f.world;
     f.world.installed = [];
     expect(reason(await f.claude(route))).toEqual([503, "POOL_PLUGIN_CHECK"]);
-    f.world.installed = installed.filter(plugin => plugin.id !== "bb-harness");
+    f.world.installed = installed.filter(plugin => plugin.id !== "bb--harness");
     expect(await listed()).toBe(false);
   });
 });
@@ -430,7 +430,7 @@ describe("the project that the owner gives a plugin", () => {
     const { exitCode, stdout, stderr } = await f.runCli(["client", "project", ...args]);
     return exitCode === 0 ? JSON.parse(stdout) : { refused: stderr };
   };
-  const bound = (f: Awaited<ReturnType<typeof pool>>) => command(f, "bb-harness");
+  const bound = (f: Awaited<ReturnType<typeof pool>>) => command(f, "bb--harness");
   const limit = (f: Awaited<ReturnType<typeof pool>>, account: number, projects: object) =>
     f.callRpc("account.setProjects", { accountId: f.accounts[account]!.id, projects });
 
@@ -442,7 +442,7 @@ describe("the project that the owner gives a plugin", () => {
     expect(await f.ask()).toEqual({ kind: "unavailable" });
     expect(await bound(f)).toMatchObject({ state: "none", projectId: null });
     expect((await f.status()).hosts).toEqual([]);
-    expect(await command(f, "bb-harness", "--project", "project-one")).toMatchObject({ pluginId: "bb-harness", state: "set", projectId: "project-one", projectName: "First",
+    expect(await command(f, "bb--harness", "--project", "project-one")).toMatchObject({ pluginId: "bb--harness", state: "set", projectId: "project-one", projectName: "First",
       summary: { ru: expect.stringContaining("«First»"), en: expect.stringContaining('"First"') } });
     const route = await f.routed();
     expect((await f.claude(route)).status).toBe(200);
@@ -460,36 +460,36 @@ describe("the project that the owner gives a plugin", () => {
     const f = await pool({ provider, accounts: 2 });
     await limit(f, 0, only("project-one"));
     await limit(f, 1, only("project-two"));
-    await command(f, "bb-harness", "--project", "project-one");
+    await command(f, "bb--harness", "--project", "project-one");
     const route = await f.routed();
     const say = () => provider === "claude" ? f.claude(route) : f.codex(route);
     const used = () => String(f.seen.at(-1)!.headers[provider === "claude" ? "x-api-key" : "chatgpt-account-id"]).at(-1);
     expect((await say()).status).toBe(200);
     expect(used()).toBe("1");
-    await command(f, "bb-harness", "--project", "project-two");
+    await command(f, "bb--harness", "--project", "project-two");
     expect((await say()).status).toBe(200);
     expect(used()).toBe("2");
-    expect(await command(f, "bb-harness", "--off")).toMatchObject({ state: "none" });
+    expect(await command(f, "bb--harness", "--off")).toMatchObject({ state: "none" });
     expect(reason(await say())).toEqual([403, "POOL_PROJECT_RESTRICTED"]);
     expect(f.seen).toHaveLength(2);
   });
 
   it("refuses what BB does not have, and writes every change to the journal", async () => {
     const f = await pool();
-    expect((await command(f, "bb-harness", "--project", "project-none")).refused).toMatch(/Проекта «project-none» нет.*does not exist/s);
+    expect((await command(f, "bb--harness", "--project", "project-none")).refused).toMatch(/Проекта «project-none» нет.*does not exist/s);
     expect((await command(f, "typo", "--project", "project-one")).refused).toMatch(/Плагина «typo» нет.*does not exist/s);
     expect((await command(f, "typo", "--off")).refused).toMatch(/typo/);
-    expect((await command(f, "bb-harness", "--project", "project-one", "--off")).refused).toContain("bb pool client project");
+    expect((await command(f, "bb--harness", "--project", "project-one", "--off")).refused).toContain("bb pool client project");
     f.world.pluginsAnswer = false;
-    expect((await command(f, "bb-harness", "--project", "project-one")).refused).toMatch(/BB не ответил/);
+    expect((await command(f, "bb--harness", "--project", "project-one")).refused).toMatch(/BB не ответил/);
     f.world.pluginsAnswer = true;
     expect(await bound(f)).toMatchObject({ state: "none" });
-    await command(f, "bb-harness", "--project", "project-one");
-    await command(f, "bb-harness", "--project", "project-two");
-    await command(f, "bb-harness", "--off");
+    await command(f, "bb--harness", "--project", "project-one");
+    await command(f, "bb--harness", "--project", "project-two");
+    await command(f, "bb--harness", "--off");
     const { entries } = adminJournalPageSchema.parse(JSON.parse((await f.runCli(["journal", "--json"])).stdout));
     const rows = entries.filter(entry => entry.action === "client.project").map(({ targetId, outcome, reasonCode, before, after }) => ({ targetId, outcome, reasonCode, before, after }));
-    const change = (before: string | null, after: string | null) => ({ targetId: "plugin-bb-harness", outcome: "ok", reasonCode: null, before: { projectId: before }, after: { projectId: after } });
+    const change = (before: string | null, after: string | null) => ({ targetId: "plugin-bb--harness", outcome: "ok", reasonCode: null, before: { projectId: before }, after: { projectId: after } });
     expect(rows.slice(0, 3)).toEqual([change("project-two", null), change("project-one", "project-two"), change(null, "project-one")]);
     expect(rows.filter(row => row.outcome === "refused" && row.reasonCode === "not-found")).toHaveLength(3);
   });
@@ -497,10 +497,10 @@ describe("the project that the owner gives a plugin", () => {
   it("is saved, outlives the switch of the plugin, and ends when the plugin is removed", async () => {
     const f = await pool();
     await limit(f, 0, only("project-one"));
-    await command(f, "bb-harness", "--project", "project-one");
-    expect(await f.host.bb.storage.kv.get("plugin-projects:v1")).toEqual({ "plugin-bb-harness": "project-one" });
+    await command(f, "bb--harness", "--project", "project-one");
+    expect(await f.host.bb.storage.kv.get("plugin-projects:v1")).toEqual({ "plugin-bb--harness": "project-one" });
     const route = await f.routed(), all = f.world.installed;
-    f.world.installed = all.map(plugin => ({ ...plugin, enabled: plugin.id !== "bb-harness" }));
+    f.world.installed = all.map(plugin => ({ ...plugin, enabled: plugin.id !== "bb--harness" }));
     expect((await f.claude(route)).status).toBe(401);
     expect((await f.status()).hosts).toEqual([]);
     expect(await bound(f)).toMatchObject({ state: "set", projectId: "project-one" });
@@ -508,12 +508,12 @@ describe("the project that the owner gives a plugin", () => {
     expect((await f.claude(await f.routed())).status).toBe(200);
     // Seen by the request of the plugin itself, and without one by the page and the status command.
     const next = await f.routed();
-    f.world.installed = all.filter(plugin => plugin.id !== "bb-harness");
+    f.world.installed = all.filter(plugin => plugin.id !== "bb--harness");
     expect((await f.claude(next)).status).toBe(401);
     f.world.installed = all;
     expect(await bound(f)).toMatchObject({ state: "none" });
-    await command(f, "bb-harness", "--project", "project-one");
-    f.world.installed = all.filter(plugin => plugin.id !== "bb-harness");
+    await command(f, "bb--harness", "--project", "project-one");
+    f.world.installed = all.filter(plugin => plugin.id !== "bb--harness");
     await f.status();
     f.world.installed = all;
     expect(await bound(f)).toMatchObject({ state: "none" });
@@ -523,11 +523,11 @@ describe("the project that the owner gives a plugin", () => {
   it("counts as none after the project is deleted, and holds the request while BB does not answer", async () => {
     const f = await pool();
     await limit(f, 0, only("project-one"));
-    await command(f, "bb-harness", "--project", "project-one");
+    await command(f, "bb--harness", "--project", "project-one");
     const route = await f.routed();
-    const shown = async () => (await f.status()).hosts.find(host => host.hostId === "plugin-bb-harness")?.project;
+    const shown = async () => (await f.status()).hosts.find(host => host.hostId === "plugin-bb--harness")?.project;
     expect(await shown()).toEqual({ id: "project-one", name: "First" });
-    expect((await f.runCli(["status"])).stdout).toMatch(/plugin-bb-harness\t.*\tproject First/);
+    expect((await f.runCli(["status"])).stdout).toMatch(/plugin-bb--harness\t.*\tproject First/);
     f.world.pluginsAnswer = false;
     expect(reason(await f.claude(route))).toEqual([503, "POOL_PLUGIN_CHECK"]);
     f.world.pluginsAnswer = true;
@@ -544,7 +544,7 @@ describe("the project that the owner gives a plugin", () => {
   it("tells the log once why there is no account and which command helps", async () => {
     const f = await pool();
     const warn = vi.spyOn(f.host.bb.log, "warn");
-    const lines = () => warn.mock.calls.map(([line]) => String(line)).filter(line => line.includes("bb-harness"));
+    const lines = () => warn.mock.calls.map(([line]) => String(line)).filter(line => line.includes("bb--harness"));
     await f.callRpc("account.disable", { id: f.accounts[0]!.id });
     await f.ask();
     expect(lines()).toEqual([]);
@@ -553,16 +553,16 @@ describe("the project that the owner gives a plugin", () => {
     await f.ask();
     await f.ask();
     expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toContain("bb pool client project bb-harness --project <project-id>");
+    expect(lines()[0]).toContain("bb pool client project bb--harness --project <project-id>");
     expect(lines()[0]).toMatch(/Claude.*не задан.*no project/s);
     expect(lines()[0]).not.toContain("\n");
-    await command(f, "bb-harness", "--project", "project-two");
+    await command(f, "bb--harness", "--project", "project-two");
     await f.ask();
     expect(lines()).toHaveLength(2);
     expect(lines()[1]).toContain("project-two");
-    await command(f, "bb-harness", "--project", "project-one");
+    await command(f, "bb--harness", "--project", "project-one");
     expect((await f.ask()).kind).toBe("routed");
-    await command(f, "bb-harness", "--off");
+    await command(f, "bb--harness", "--off");
     await f.ask();
     expect(lines()).toHaveLength(3);
   });
