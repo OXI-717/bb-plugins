@@ -24,8 +24,9 @@ Devin), a checksum of the original body (`content-md5`, `digest` and its variant
 
 A Codex body may come packed (`zstd`, `gzip`, `br`, `deflate`). Pooler unpacks a copy to read the model and
 the conversation, and the provider gets the bytes of the caller. A copy over 16 MiB counts among the
-[large requests](external-clients.md) while it is read, and 128 MiB is the most. A body that Pooler cannot unpack gets 415
-`POOL_BODY_CODING`, because the rules for its model could not be checked.
+[large requests](external-clients.md) while it is read. Such copies are read one after another, and 128 MiB is the most.
+A body that does not unpack to one whole JSON object gets 415 `POOL_BODY_CODING`, because the rules for its model
+could not be checked. That includes several codings at once and a `zstd` body of several frames.
 
 A read of the Codex model list serves several callers. It carries no conditions (`if-*`, `range`,
 `cache-control`) and no identifiers of one request (`x-client-request-id`, `traceparent` and similar).

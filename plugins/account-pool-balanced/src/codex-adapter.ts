@@ -1,7 +1,6 @@
 import { codexBudgetQuota } from "./codex-budget.js";
 import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
-import { readableBody } from "./content-coding.js";
 import { z } from "zod";
 import { parseCodexRequestBody } from "./request-body.js";
 import {
@@ -364,8 +363,9 @@ export function createCodexAdapter(options: {
         },
       };
     },
-    parseRequest(body, headers, _request, take) {
-      const parsed = parseCodexRequestBody(readableBody(body, headers.get("content-encoding"), take), headers);
+    readsPackedBodies: true,
+    parseRequest(body, headers, _request, unpacked = body) {
+      const parsed = parseCodexRequestBody(unpacked, headers, unpacked !== body);
       return {
         model: parsed.model,
         family: parsed.family,

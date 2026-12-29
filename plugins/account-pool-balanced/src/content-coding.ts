@@ -4,39 +4,49 @@ import { COPIES, MAX_REQUEST_BYTES, ORDINARY_REQUEST_BYTES, RequestTooLarge } fr
 /** The body has a coding that Pooler cannot undo, so the rules for its model cannot be checked. */
 export class UnreadableBody extends Error {}
 
-const DECODERS: Readonly<Record<string, ((body: Uint8Array, options: { maxOutputLength: number }) => Uint8Array) | undefined>> = {
+const CHUNK_BYTES = 256 * 1024;
+const DECODERS: Readonly<Record<string, ((options: { chunkSize: number }) => zlib.Gunzip | zlib.BrotliDecompress | zlib.Inflate) | undefined>> = {
   // Only Node 22.15 and later have it.
-  zstd: zlib.zstdDecompressSync, gzip: zlib.gunzipSync, "x-gzip": zlib.gunzipSync, br: zlib.brotliDecompressSync, deflate: zlib.inflateSync,
+  zstd: zlib.createZstdDecompress, gzip: zlib.createGunzip, "x-gzip": zlib.createGunzip, br: zlib.createBrotliDecompress, deflate: zlib.createInflate,
 };
-const MAX_CODINGS = 2;
 
 /**
  * What the caller wrote before it packed the body. For reading only: the provider gets the original bytes.
- * A few packed bytes can stand for very many, so `take` is asked for memory before more than an ordinary
- * body is unpacked. Without `take` only an ordinary one is.
+ * It is unpacked outside the event loop. A few packed bytes can stand for very many, so `grow` is asked for
+ * memory, as much as is needed next, before more than an ordinary body is unpacked. Without `grow` only an ordinary one is.
  */
-export function readableBody(body: Uint8Array, contentEncoding: string | null, take?: (bytes: number) => void): Uint8Array {
-  const codings = (contentEncoding ?? "").toLowerCase().split(",").map(name => name.trim()).filter(name => name && name !== "identity");
-  if (!body.length || !codings.length) return body;
-  if (codings.length > MAX_CODINGS) throw new UnreadableBody();
-  let limit = ORDINARY_REQUEST_BYTES;
-  return codings.reduceRight((packed, name) => {
-    const decode = Object.hasOwn(DECODERS, name) ? DECODERS[name] : undefined;
-    if (!decode) throw new UnreadableBody();
-    const unpack = () => {
-      try { return decode(packed, { maxOutputLength: limit }); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") return null;
-        throw new UnreadableBody();
+export async function readableBody(body: Uint8Array, contentEncoding: string | null,
+  { grow, signal }: { grow?: (bytes: number) => Promise<void>; signal?: AbortSignal } = {}): Promise<Uint8Array> {
+  const coding = (contentEncoding ?? "").trim().toLowerCase();
+  if (!body.length || !coding || coding === "identity") return body;
+  const create = Object.hasOwn(DECODERS, coding) ? DECODERS[coding] : undefined;
+  if (!create) throw new UnreadableBody();
+  signal?.throwIfAborted();
+  const decoder = create({ chunkSize: CHUNK_BYTES });
+  const stop = () => { decoder.destroy(); };
+  signal?.addEventListener("abort", stop, { once: true });
+  const chunks: Uint8Array[] = [];
+  let size = 0, room = ORDINARY_REQUEST_BYTES, taken = 0;
+  try {
+    decoder.end(body);
+    for await (const chunk of decoder as AsyncIterable<Uint8Array>) {
+      size += chunk.length;
+      if (size > MAX_REQUEST_BYTES || size > room && !grow) throw new RequestTooLarge();
+      if (size > room) {
+        room = Math.min(room + ORDINARY_REQUEST_BYTES, MAX_REQUEST_BYTES);
+        await grow!(COPIES * (room - taken));
+        taken = room;
       }
-    };
-    let whole = unpack();
-    if (!whole && take && limit < MAX_REQUEST_BYTES) {
-      take(COPIES * MAX_REQUEST_BYTES);
-      limit = MAX_REQUEST_BYTES;
-      whole = unpack();
+      chunks.push(chunk);
     }
-    if (!whole) throw new RequestTooLarge();
-    return whole;
-  }, body);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error === decoder.errored) throw new UnreadableBody();
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    decoder.destroy();
+  }
+  signal?.throwIfAborted();
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
 }

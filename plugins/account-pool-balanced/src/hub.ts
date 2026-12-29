@@ -4,7 +4,7 @@ import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { anonymousAnswer, profileRule } from './profile-answers.js';
 import { releaseBody } from './sent-body.js';
-import { UnreadableBody } from './content-coding.js';
+import { readableBody, UnreadableBody } from './content-coding.js';
 import { isPluginPrincipal, servesPlugins } from './plugin-principal.js';
 import { PluginCheckUnavailable } from './plugin-clients.js';
 import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, readRequestBody, releaseAfter, RequestTooLarge } from './request-limit.js';
@@ -1543,10 +1543,16 @@ export class AccountPoolHub {
     const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
     const audience: Audience = isExternalClient(hostId) || isPluginPrincipal(hostId) ? "key" : "bb";
     // What is unpacked here is gone once it has been read.
-    const unpacked = this.largeRequests.open(hostId);
+    const unpacking = this.largeRequests.unpacking(hostId, request.signal);
     let parsed;
-    try { parsed = adapter.parseRequest(body, request.headers, request, unpacked.take); }
-    finally { unpacked.release(); }
+    try {
+      const unpacked = adapter.readsPackedBodies
+        ? await readableBody(body, request.headers.get("content-encoding"), { grow: unpacking.grow, signal: request.signal }) : body;
+      parsed = adapter.parseRequest(body, request.headers, request, unpacked);
+    } catch (error) {
+      if (!request.signal.aborted) throw error;
+      return this.errorResponse(adapter, request, 499, "Account Pooler request was canceled.", {"x-bb-pool-error":"POOL_REQUEST_CANCELED"});
+    } finally { unpacking.release(); }
     const family = parsed.family;
     // Never cache this decision across selection, OAuth refresh or transport retries.
     // An exception granted to a purpose-bound client stays limited to Codex.

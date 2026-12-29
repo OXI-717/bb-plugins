@@ -105,13 +105,14 @@ export interface ProviderAdapter {
   refreshesApiKeyUsage?: boolean;
   /** Read-only usage may share the account with inference via existing token locks. */
   refreshesUsageWhileBusy?: boolean;
+  readsPackedBodies?: boolean;
   importAccount(): Promise<ImportedProviderAccount>;
   parseRequest(
     body: Uint8Array,
     headers: Headers,
     request?: Request,
-    /** Asked for memory before a packed body is unpacked to more than an ordinary size. */
-    take?: (bytes: number) => void,
+    /** The body as it was before it was packed. Only for an adapter that reads packed bodies. */
+    unpacked?: Uint8Array,
   ): {
     model?: string | null;
     family: ModelFamily;

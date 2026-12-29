@@ -1,5 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { z } from "zod";
+import { UnreadableBody } from "./content-coding.js";
 import type { ModelFamily } from "./contracts.js";
 import { codexLabels, type CodexLabels } from "./codex-usage.js";
 import { codexReplay, type CodexReplay } from "./codex-sse-prefix.js";
@@ -155,8 +156,12 @@ function parseMetadata(
 export function parseCodexRequestBody(
   body: Uint8Array,
   headers: Headers,
+  packed = false,
 ): ParsedRequestBody {
   const request = parseMetadata(new TextDecoder().decode(body));
+  // Node reads only the first frame of zstd and takes a broken one for its beginning. The provider
+  // may read more than that, so what is no whole object must not pass as a body without a model.
+  if (packed && request === null) throw new UnreadableBody();
   const parsedClient = encodedUserSchema.safeParse(request?.client_metadata);
   const client = parsedClient.success ? parsedClient.data : null;
   const headerTurn = parseMetadata(headers.get("x-codex-turn-metadata"));

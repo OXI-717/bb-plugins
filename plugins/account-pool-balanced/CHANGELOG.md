@@ -10,7 +10,7 @@
 - A plugin does not tell its project, so it does not get an account that is limited to selected projects. If all of them are, give the plugin a project: `bb pool client project bb-harness --project <project-id>`. Its requests then follow the rules of that project. Without `--project` the command shows the project, `--off` takes it away. A change holds from the next request, is written to `bb pool journal` and is shown on the page. When a plugin gets nothing because of projects, the plugin log says so once, with this command.
 - See [other plugins of this BB](docs/external-clients.md#other-plugins-of-this-bb).
 
-**Model rules also hold for a packed Codex request.** `bb harness` packs every Codex body with zstd, and Pooler could not see the model in such a body. It now unpacks a copy to read it; the provider gets the bytes of the caller. The copy keeps to the limits of memory for large requests. A body that cannot be unpacked gets 415 `POOL_BODY_CODING`.
+**Model rules also hold for a packed Codex request.** `bb harness` packs every Codex body with zstd, and Pooler could not see the model in such a body. It now unpacks a copy to read it; the provider gets the bytes of the caller. Unpacking runs outside the event loop, and the copy keeps to the limits of memory for large requests. A body that cannot be unpacked whole gets 415 `POOL_BODY_CODING`.
 
 ## 0.4.189
 
