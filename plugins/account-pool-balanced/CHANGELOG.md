@@ -10,7 +10,13 @@
 - A plugin does not tell its project, so it does not get an account that is limited to selected projects. If all of them are, give the plugin a project: `bb pool client project bb-harness --project <project-id>`. Its requests then follow the rules of that project. Without `--project` the command shows the project, `--off` takes it away. A change holds from the next request, is written to `bb pool journal` and is shown on the page. When a plugin gets nothing because of projects, the plugin log says so once, with this command.
 - See [other plugins of this BB](docs/external-clients.md#other-plugins-of-this-bb).
 
-**Model rules also hold for a packed Codex request.** `bb harness` packs every Codex body with zstd, and Pooler could not see the model in such a body. It now unpacks a copy to read it; the provider gets the bytes of the caller. Unpacking runs outside the event loop, and the copy keeps to the limits of memory for large requests. A body that cannot be unpacked whole gets 415 `POOL_BODY_CODING`.
+**Model rules also hold for packed requests** (`zstd`, `gzip`, `br`, `deflate`) of every provider that has them: Claude, Codex, Z.ai, OpenCode Go, NeuralDeep and Grok. `bb harness` packs every Codex body.
+
+- Pooler unpacks a copy to read it, and the provider gets the bytes of the caller. Unpacking runs outside the event loop, one body after another, and keeps to the limits of memory for large requests. A body that cannot be unpacked whole gets 415 `POOL_BODY_CODING`.
+- A packed request also keeps its conversation on one account and shows its model in the journal. OpenCode Go sends it to the right address, and NeuralDeep no longer refuses a packed chat.
+- The model of a request is read whatever form its `metadata` has.
+
+**A request may have up to 250,000 JSON values.** Reading more would hold up the other chats. A long conversation has some thousands. The answer to more is 413 `POOL_REQUEST_TOO_COMPLEX`, for packed and other requests of all providers that send JSON.
 
 ## 0.4.189
 

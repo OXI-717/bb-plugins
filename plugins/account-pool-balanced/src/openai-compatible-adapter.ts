@@ -6,7 +6,7 @@ import type {
   AccountQuota,
   PoolProvider,
 } from "./contracts.js";
-import type { ProviderAdapter } from "./provider-adapter.js";
+import type { ProviderAdapter, RequestWire } from "./provider-adapter.js";
 import {
   mountedPathSuffix,
   mountedUpstreamUrl,
@@ -36,42 +36,14 @@ export const OPENCODE_GO_FREE_MODELS = new Set([
   "pulse-alpha-free",
 ]);
 
-export function isOpenCodeGoFreeModelBody(body: Uint8Array): boolean {
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return false;
-    }
-    const model = (parsed as Record<string, unknown>).model;
-    return typeof model === "string" && OPENCODE_GO_FREE_MODELS.has(model);
-  } catch {
-    return false;
-  }
-}
-
-export function isChatCompletionsBody(body: Uint8Array): boolean {
-  try {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return false;
-    }
-    const record = parsed as Record<string, unknown>;
-    if (!Array.isArray(record.messages)) return false;
-    if ("input" in record || "instructions" in record) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function opencodeGoUpstreamPathSuffix(
   suffix: string,
-  body: Uint8Array,
+  chat: boolean,
 ): string {
   // A Chat Completions body on /responses asked for the wrong endpoint —
   // point it at the endpoint its body matches. A genuine Responses body
   // goes to the native /responses wire that OpenCode Go also serves.
-  if (suffix === "responses" && isChatCompletionsBody(body)) {
+  if (suffix === "responses" && chat) {
     return "chat/completions";
   }
   return suffix;
@@ -98,13 +70,13 @@ export interface OpenAiCompatibleAdapterOptions {
   usagesUrl: string;
   normalizeUpstreamPathSuffix?: (
     upstreamPath: string,
-    body: Uint8Array,
+    chat: boolean,
   ) => string;
-  guardRequestBody?: (suffix: string, body: Uint8Array) => string | null;
+  guardWire?: (suffix: string, wire: RequestWire | undefined) => string | null;
   inboundToken?: (headers: Headers) => string | null;
   upstreamApiKeyHeader?: string;
   freeUpstreamBaseUrl?: (settings: AccountPoolConfig) => string;
-  freeUpstreamBody?: (body: Uint8Array) => boolean;
+  freeModels?: ReadonlySet<string>;
   parseUsages: (
     accountId: string,
     payload: unknown,
@@ -132,14 +104,14 @@ export function createOpenAiCompatibleAdapter(
         family: modelFamily(null),
         affinityId: parsed.affinityId,
         parentAffinityId: parsed.parentAffinityId,
+        wire: { chat: parsed.chat ?? false, free: options.freeModels?.has(parsed.model ?? "") ?? false },
         forAccount: () => body,
       };
     },
-    upstreamUrl: (request, settings, body) =>
+    upstreamUrl: (request, settings, wire) =>
       mountedUpstreamUrl(
         request,
-        options.freeUpstreamBaseUrl &&
-          options.freeUpstreamBody?.(body ?? new Uint8Array())
+        options.freeUpstreamBaseUrl && wire?.free
           ? options.freeUpstreamBaseUrl(settings)
           : options.upstreamBaseUrl(settings),
         `${options.mountPrefix}v1/`,
@@ -147,17 +119,17 @@ export function createOpenAiCompatibleAdapter(
           ? (upstreamPath) =>
               options.normalizeUpstreamPathSuffix!(
                 upstreamPath,
-                body ?? new Uint8Array(),
+                wire?.chat ?? false,
               )
           : undefined,
       ),
-    guardRequest: options.guardRequestBody
-      ? (request, body) => {
+    guardRequest: options.guardWire
+      ? (request, wire) => {
           const suffix = mountedPathSuffix(
             request,
             `${options.mountPrefix}v1/`,
           );
-          const message = options.guardRequestBody?.(suffix, body);
+          const message = options.guardWire?.(suffix, wire);
           return message === null || message === undefined
             ? null
             : wireProtocolRefusalResponse(message);

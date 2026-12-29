@@ -18,6 +18,7 @@ Pooler-owned failures have a stable reason in `x-bb-pool-error`, in the message 
 | POOL_UPSTREAM_UNAVAILABLE | Connection or upstream failure / Сбой подключения или провайдера |
 | POOL_UPSTREAM_ADDRESS | The saved address of the provider is not accepted, nothing was sent / Сохранённый адрес провайдера не принят, ничего не отправлено |
 | POOL_REQUEST_TOO_LARGE | The request is larger than 128 MiB / Запрос больше 128 МиБ |
+| POOL_REQUEST_TOO_COMPLEX | The request has more than 250,000 JSON values; HTTP 413 / В запросе больше 250 000 значений JSON |
 | POOL_LARGE_REQUESTS_BUSY | Too many requests over 16 MiB at one time, retry shortly / Слишком много запросов больше 16 МиБ сразу, повторите чуть позже |
 | POOL_BODY_CODING | The packed body of the request cannot be read, so the rules for its model cannot be checked; HTTP 415 / Сжатое тело запроса не читается, и правила для модели проверить нельзя |
 | POOL_PLUGIN_CHECK | BB did not say whether the plugin that asks is on, retry shortly / BB не ответил, включён ли плагин, от которого пришёл запрос, повторите чуть позже |

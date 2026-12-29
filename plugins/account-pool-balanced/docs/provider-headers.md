@@ -22,11 +22,13 @@ pool: [`src/forward-headers.ts`](../src/forward-headers.ts).
 `content-encoding` passes, because the body does too. When Pooler changes the body (Claude, Kimi,
 Devin), a checksum of the original body (`content-md5`, `digest` and its variants) does not pass.
 
-A Codex body may come packed (`zstd`, `gzip`, `br`, `deflate`). Pooler unpacks a copy to read the model and
+A body may come packed (`zstd`, `gzip`, `br`, `deflate`). For a provider with model rules Pooler unpacks a copy to read the model and
 the conversation, and the provider gets the bytes of the caller. A copy over 16 MiB counts among the
 [large requests](external-clients.md) while it is read. Copies are read one after another, and 128 MiB is the most.
 A body that does not unpack to one whole JSON object gets 415 `POOL_BODY_CODING`, because the rules for its model
 could not be checked. That includes several codings at once and a `zstd` body of several frames.
+
+JSON of more than 250,000 values, packed or not, gets 413 `POOL_REQUEST_TOO_COMPLEX`.
 
 A read of the Codex model list serves several callers. It carries no conditions (`if-*`, `range`,
 `cache-control`) and no identifiers of one request (`x-client-request-id`, `traceparent` and similar).

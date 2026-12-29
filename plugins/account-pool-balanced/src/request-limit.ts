@@ -18,6 +18,35 @@ export const LARGE_REQUESTS_CLIENT_BYTES = 2 * COPIES * MAX_REQUEST_BYTES;
 export class RequestTooLarge extends Error {}
 export class LargeRequestsBusy extends Error {}
 
+/**
+ * How many values a request may have. JSON is parsed in the event loop, and its cost follows the number
+ * of values, not the bytes: millions of tiny ones hold up all of BB for seconds. A long conversation of
+ * an agent has some thousands, about 2,000 per MiB.
+ */
+export const MAX_REQUEST_VALUES = 250_000;
+/** Below this size there is no room for so many values that they cost much. */
+export const COUNTED_BYTES = 1024 * 1024;
+
+export class RequestTooComplex extends Error {}
+
+/**
+ * Refuses JSON with too many values before it is parsed. It counts the commas and the opened arrays and
+ * objects outside of strings, which are never fewer than the values, and stops at the limit.
+ */
+export function assertFewValues(json: Uint8Array): void {
+  let at = 0, values = 0;
+  while (at < json.length) {
+    const byte = json[at++];
+    if (byte === 0x22) { // "
+      while (at < json.length) {
+        const inside = json[at++];
+        if (inside === 0x5c) at++; // a backslash and what it escapes
+        else if (inside === 0x22) break;
+      }
+    } else if ((byte === 0x2c || byte === 0x5b || byte === 0x7b) && ++values > MAX_REQUEST_VALUES) throw new RequestTooComplex(); // , [ {
+  }
+}
+
 /** Memory for large requests. A place is taken before the bytes are read. */
 export class LargeRequests {
   private total = 0;
