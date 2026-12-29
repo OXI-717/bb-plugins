@@ -365,6 +365,7 @@ export function createAccountPoolPlugin(
     nativeSessions.onSlotsUnreadable=()=>bb.log.warn('Account Pooler native slot settings cannot be read. Accounts run with at most 16 sessions and no priority reserve until these are set again.');
     nativeSessions.onCapsUnreadable=()=>bb.log.warn('Account Pooler native spending caps cannot be read. Accounts run without a cap until it is set again.');
     nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
+    nativeSessions.onPausesUnreadable=()=>bb.log.warn('Account Pooler native pauses cannot be read. No machine is paused until the next pause is set.');
     nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to stop '+JSON.stringify(entry));
     nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
@@ -827,6 +828,9 @@ export function createAccountPoolPlugin(
         await threadRelease.request(scope.threadId);
         return true;
       },
+      pause: async (scope, sentAt) => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
+        await operations.isRoutingEnabled("agy") ? nativeSessions.pauseHold(scope, sentAt) : null,
+      refusedByPause: threadId => nativeSessions.refusedByPause(threadId),
       attach: value => { recovery = value; },
     };
     await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{
@@ -835,7 +839,9 @@ export function createAccountPoolPlugin(
       if (remote && provider === "codex") return false;
       if (!provider || await routing.isBypassed(threadId) || !await operations.isRoutingEnabled(provider)) return false;
       // The repeated turn of a chat whose only account is off waits in the queue, like any other message to it.
-      return await operations.hasUsableEnabledAccount(provider) || (lost === true && provider === "agy" && await homes.find(threadId) !== null);
+      return await operations.hasUsableEnabledAccount(provider) || (lost === true && provider === "agy" &&
+        // A new chat that met a pause has no account yet. The queue holds its turn as long as it must.
+        (homes.refusedByPause(threadId) !== undefined || await homes.find(threadId) !== null));
     },now, Math.random, externalCodex, threadRelease.settled, {
       refusal: (threadId, providerId) => {
         const provider = retryProviders[providerId];
@@ -849,6 +855,7 @@ export function createAccountPoolPlugin(
       return by && movedChatHint(by);
     });
     nativeSessions.onAccessChanged = accountIds => recovery?.reopened({ accountIds });
+    nativeSessions.onPauseEnded = accountIds => recovery?.reopened({ accountIds });
     const login = new ClaudeOAuthLogin({
       beforeStart: () => hub.assertNetworkAllowed("claude"),
       accountFetch:async id=>{

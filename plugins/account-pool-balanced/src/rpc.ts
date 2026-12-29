@@ -391,6 +391,7 @@ const CLI_JOURNAL_ROUTES: Record<string, (argv: readonly string[]) => CliJournal
     if (s === "prefer" && x) return { action: "native.prefer", provider: "agy", targetId: x, input: { executorId: x } };
     if (s === "mode" && x) return { action: "native.mode", provider: "agy", input: { managed: x === "managed" } };
     if (s === "reserve" && x && y) return { action: "native.update-priority-reserve", provider: "agy", targetId: x, input: y === "off" ? { reservedSlots: 0, priorityThreadIds: [] } : (cliJson(y) as Record<string, unknown> | undefined) ?? {} };
+    if ((s === "pause" || s === "resume") && x) return { action: `native.${s}`, provider: "agy", targetId: x, input: { hostId: x, ...(s === "pause" ? { pauseMinutes: y === "--minutes" ? Number(a[4]) : 30 } : {}) } };
     if (s === "work-gateway" && x) return { action: "native.work-gateway", provider: "agy", input: { workGateway: x === "off" ? null : x } };
     return s === "attest-stopped" && x ? { action: "native.attest-stopped", provider: "agy", targetId: x, input: { leaseId: x, releaseMode: "attested-stopped" } } : null;
   },

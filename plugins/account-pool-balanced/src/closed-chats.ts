@@ -25,6 +25,10 @@ export interface ChatHomes {
   moves(): boolean;
   /** Moves the chat if its account still does not take it. False: it has stayed where it was. */
   move(scope: ChatScope): Promise<boolean>;
+  /** Must this message wait for the end of a pause of its machine, or for a free slot after one? Null: no pause concerns it. */
+  pause(scope: ChatScope, sentAt: number): Promise<{ until: number } | { room: true } | null>;
+  /** When a pause refused the last start of this chat; undefined if none did. */
+  refusedByPause(threadId: string): number | undefined;
   /** Hands over what looks after the refused turns, once it is ready. */
   attach(recovery: TurnRecovery): void;
 }
@@ -46,7 +50,16 @@ export const CLOSED_REASON = 'Аккаунт чата выключен или з
 export const UNSURE_REASON = 'Пул пока не знает, доступен ли аккаунт чата, и проверит ещё раз / The pool cannot tell yet whether the account of this chat is available and checks again';
 export const REPEAT_REASON = 'Аккаунт чата снова доступен, ход повторён / The account of this chat is available again, the turn is repeated';
 export const MOVED_REASON = 'Чат перешёл на другой аккаунт, ход повторён / The chat has moved to another account, the turn is repeated';
-export const isRepeatReason = (reason: string) => reason === REPEAT_REASON || reason === MOVED_REASON;
+export const PAUSED_REASON = 'Ход пришёлся на паузу Antigravity и повторится сам / This turn met a pause of Antigravity and is repeated by itself';
+export const isRepeatReason = (reason: string) => reason === REPEAT_REASON || reason === MOVED_REASON || reason === PAUSED_REASON;
+/** Why the message waits, for the queue of BB. */
+export function pauseReason(until: number): string {
+  const time = `${new Date(until).toISOString().slice(11, 16)} UTC`;
+  return `Пауза Antigravity на этой машине до ${time}, потом чат продолжит сам / Antigravity is paused on this machine until ${time}, then the chat goes on by itself`;
+}
+export const ROOM_REASON = 'Чат ждёт свободного места на аккаунте: после паузы чаты идут по очереди / The chat waits for a free slot of the account: after the pause chats go one after another';
+/** How soon a message that waits for a slot is looked at again. */
+export const ROOM_RECHECK_MS = 5_000;
 export const MOVING_REASON = 'Чат переходит на другой аккаунт / The chat is moving to another account';
 export const MOVE_FAILED_REASON = 'Чат перейдёт на другой аккаунт, когда проверка сети ответит / The chat moves to another account as soon as the network check answers';
 const CAUSE = {
@@ -92,10 +105,13 @@ const REFUSED_FOR_QUOTA = /\breason=(?:quota-exhausted|quota-reserved|account-sc
 export interface RefusedTurn extends LostTurn {
   /** When the account refused it. */
   at: number;
+  /** Not the account but a pause of its machine did. */
+  paused?: true;
 }
 
-/** The last turn of the chat, if it failed only because the account of the chat was closed. `quota`: or because it had no quota for a start. */
-export async function refusedTurn(bb: BbPluginApi, threadId: string, quota: boolean, signal?: AbortSignal): Promise<RefusedTurn | null> {
+/** The last turn of the chat, if it failed only because the account of the chat was closed. `quota`: or because it had no quota for a start.
+ * `pausedAt`: when a pause refused the last start of this chat. The launcher has no text of its own for that, so Pooler goes by its own note. */
+export async function refusedTurn(bb: BbPluginApi, threadId: string, quota: boolean, signal?: AbortSignal, pausedAt?: number): Promise<RefusedTurn | null> {
   const { list } = bb.sdk.threads.events;
   const [request] = await list({ threadId, order: 'desc', limit: '1', types: ['client/turn/requested'], signal });
   if (request?.type !== 'client/turn/requested' || request.threadId !== threadId) return null;
@@ -103,11 +119,14 @@ export async function refusedTurn(bb: BbPluginApi, threadId: string, quota: bool
   const after = ends.filter(row => row.seq > request.seq);
   // A person, or BB itself, has stopped it.
   if (after.some(row => row.type === 'system/thread/interrupted')) return null;
+  // The failure that a refusal has caused comes after it. An older one is another matter, and its turn may have done work.
+  const byPause = (row: { createdAt: number }) => pausedAt !== undefined && request.createdAt <= pausedAt && pausedAt <= row.createdAt;
   const refused = after.find(row => {
     if (row.type !== 'provider/error' && row.type !== 'system/error') return false;
+    if (byPause(row)) return true;
     const text = `${row.data.message} ${typeof row.data.detail === 'string' ? row.data.detail : ''}`;
     return REFUSED.test(text) || (quota && REFUSED_FOR_QUOTA.test(text));
   });
   return refused ? { requestId: request.data.requestId, originalRequestId: request.data.retryOfRequestId ?? request.data.requestId,
-    sender: (request.data as { originPluginId?: string | null }).originPluginId, at: refused.createdAt } : null;
+    sender: (request.data as { originPluginId?: string | null }).originPluginId, at: refused.createdAt, ...(byPause(refused) ? { paused: true as const } : {}) } : null;
 }

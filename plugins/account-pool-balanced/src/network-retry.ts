@@ -1,7 +1,7 @@
 import type { BbPluginApi, PluginTurnFailedEvent } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { releasedService } from './released-service.js';
-import { CLOSED_REASON, CLOSED_RECHECK_MS, HOME_PROVIDER, isRepeatReason, MOVE_FAILED_REASON, MOVED_REASON, moveReason, moveRecheckAt, MOVING_REASON, refusedTurn, REPEAT_REASON, REPEAT_WITHIN_MS, UNSURE_REASON, type ChatHomes, type ChatPlace, type ChatScope, type ChatState, type RefusedTurn, type Reopened } from './closed-chats.js';
+import { CLOSED_REASON, CLOSED_RECHECK_MS, HOME_PROVIDER, isRepeatReason, MOVE_FAILED_REASON, MOVED_REASON, moveReason, moveRecheckAt, MOVING_REASON, PAUSED_REASON, pauseReason, refusedTurn, REPEAT_REASON, REPEAT_WITHIN_MS, ROOM_REASON, ROOM_RECHECK_MS, UNSURE_REASON, type ChatHomes, type ChatPlace, type ChatScope, type ChatState, type RefusedTurn, type Reopened } from './closed-chats.js';
 import { LOST_REASON, lostTurn, PoolPauses, type LostTurn } from './lost-turns.js';
 import { heldUntil, isHeldForQuota, isLiveRetry, isOvertaken, isProviderRetryReason, isQuotaReason, QUOTA_ATTEMPTS, QUOTA_RECHECK_MS, QUOTA_WAIT_LIMIT_MS, quotaClaimSchema, quotaReason,
   quotaWakeAt, REPEATS_ITSELF, refusedForQuota, repeatsItself, sentByMachine, type QuotaWake } from './quota-wake.js';
@@ -108,11 +108,12 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   }
   /** A chat that is not woken in time keeps no claim. */
   const unexpired=(values:Claim[])=>values.filter(value=>(!value.quota||value.quota.until+QUOTA_WAIT_LIMIT_MS>now())&&(value.lost===undefined||value.lost+LOST_CLAIM_MS>now()));
-  async function addClaim(claim:Claim):Promise<boolean>{
+  /** `again`: the same message may meet a pause more than once, each time as another turn. */
+  async function addClaim(claim:Claim,again=false):Promise<boolean>{
     const added=claimTail.then(async()=>{
-      if(disposed||!claims||claims.some(value=>value.threadId===claim.threadId&&(value.requestId===claim.requestId||
-        (claim.lost!==undefined&&value.lost!==undefined&&value.originalRequestId===claim.originalRequestId))))return false;
-      const kept=unexpired(claims);
+      const earlier=(value:Claim)=>value.threadId===claim.threadId&&claim.lost!==undefined&&value.lost!==undefined&&value.originalRequestId===claim.originalRequestId;
+      if(disposed||!claims||claims.some(value=>(value.threadId===claim.threadId&&value.requestId===claim.requestId)||(earlier(value)&&(!again||value.declined))))return false;
+      const kept=unexpired(claims).filter(value=>!earlier(value));
       if(kept.length>=256){bb.log.warn('Pooler retry journal is full; new automatic retries are paused.');return false;}
       const next=[...kept,claim];
       await bb.storage.kv.set(KEY,next);claims=next;return true;
@@ -178,7 +179,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   /** The refused turn at the end of this chat. Automations and workflows repeat theirs themselves. */
   async function refusedOf(thread:ChatState,signal?:AbortSignal):Promise<RefusedTurn|null>{
     if(!homes||disposed||!claims||thread.providerId!==HOME_PROVIDER||thread.status!=='error'||thread.archivedAt!=null)return null;
-    const turn=await refusedTurn(bb,thread.id,homes.moves(),signal);
+    const turn=await refusedTurn(bb,thread.id,homes.moves(),signal,homes.refusedByPause(thread.id));
     return turn&&!REPEATS_ITSELF.has((turn.sender===undefined?thread.originPluginId:turn.sender)??'')?turn:null;
   }
   /** Refused too long ago, or the owner did not want it any more. */
@@ -229,6 +230,8 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   async function resumeRefused(thread:ChatState,requestId?:string,wanted:(accountId:string)=>boolean=()=>true):Promise<boolean>{
     const turn=await refusedOf(thread);
     if(!turn||(requestId&&turn.requestId!==requestId)){if(!turn)waitingTurns.delete(thread.id);return false;}
+    // Back into the queue at once: there the message shows how long the pause lasts, and goes out by itself.
+    if(turn.paused)return !leftAlone(thread.id,turn)&&repeatTurn(thread,turn,PAUSED_REASON,['ход пришёлся на паузу Antigravity','its turn met a pause of Antigravity']);
     const place=await homes!.find(thread.id),watched=waitingTurns.delete(thread.id),old=leftAlone(thread.id,turn);
     // Only what is still to be done moves a chat, not a turn that is history.
     if(!place||(place.autoMove?old&&place.closed:place.closed||!(watched||wanted(place.accountId))))return false;
@@ -248,7 +251,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     const theirs=waiting.filter(row=>row.payload.kind==='retry'&&isProviderRetryReason(row.payload.reason));
     // Someone repeats it already.
     if(waiting.length>theirs.length)return true;
-    if(!await addClaim({threadId:thread.id,requestId:turn.requestId,providerId:thread.providerId,originalRequestId:turn.originalRequestId,lost:now()}))return false;
+    if(!await addClaim({threadId:thread.id,requestId:turn.requestId,providerId:thread.providerId,originalRequestId:turn.originalRequestId,lost:now()},reason===PAUSED_REASON))return false;
     const chat=/^[a-zA-Z0-9_-]{1,160}$/.test(thread.id)?thread.id:'?';
     let asked=false;
     try{
@@ -337,17 +340,21 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     if(!disposed)await Promise.resolve(bb.experimental_hooks.recheck('message.dispatch')).catch(()=>{/* Every held message has a time of its own. */});
   }
   /** Null: the account of this chat takes its message. Automated clients with a key of their own never come here. */
-  async function holdForAccount(context:DispatchContext):Promise<{action:'wait';reason:string;sendAt:number}|null>{
+  async function holdForAccount(context:DispatchContext,sentAt:number):Promise<{action:'wait';reason:string;sendAt:number}|null>{
     const hostId=context.host?.id,threadId=context.thread.id;
     if(!homes||context.requestedExecution.providerId!==HOME_PROVIDER||!hostId)return null;
-    const scope={threadId,projectId:context.project.id,hostId,model:context.requestedExecution.model},found=await inTime(homes.place(scope).then(place=>({place})));
+    const scope={threadId,projectId:context.project.id,hostId,model:context.requestedExecution.model},
+      [found,pause]=await Promise.all([inTime(homes.place(scope).then(place=>({place}))),inTime(homes.pause(scope,sentAt).then(hold=>({hold})))]),hold=pause?.hold;
+    if(hold&&'until' in hold){heldAt=now();return {action:'wait',reason:pauseReason(hold.until),sendAt:Math.max(hold.until,now()+1_000)};}
     const failed=context.thread.status==='error',place=found?.place,next=place?.autoMove;
     // Its refused turn has waited for the same account and goes first.
     const behind=failed&&found!==null&&!next&&!place?.closed&&waitingTurns.has(threadId);
     if(behind)void look([{threadId}]);
-    if(found&&!next&&!place?.closed&&!moving.has(threadId)&&!(failed&&(listing||due.has(threadId))))return null;
+    const free=found&&pause&&!next&&!place?.closed&&!moving.has(threadId)&&!(failed&&(listing||due.has(threadId)));
+    if(free&&!hold)return null;
     heldAt=now();
-    if(!found)return {action:'wait',reason:UNSURE_REASON,sendAt:now()+10_000};
+    if(free)return {action:'wait',reason:ROOM_REASON,sendAt:now()+ROOM_RECHECK_MS};
+    if(!found||!pause)return {action:'wait',reason:UNSURE_REASON,sendAt:now()+10_000};
     if(moving.has(threadId))return {action:'wait',reason:MOVING_REASON,sendAt:now()+5_000};
     if(next){
       if(!next.to||next.at!==undefined)return {action:'wait',reason:moveReason(next),sendAt:moveRecheckAt(next,now())};
@@ -386,7 +393,12 @@ export async function registerNetworkRetry(bb:BbPluginApi,
    bb.experimental_hooks.on('message.dispatch',async context=>{
      if (context.attempt === 'start-turn' && releasing.has(context.thread.id))
        return { action: 'wait', reason: REPEATING, sendAt: now() + 2_000 };
-     const held = context.attempt === 'start-turn' ? await holdForAccount(context) : null;
+     // The pinned SDK (0.4.x) types only `queuedMessage`; newer hosts pass the
+     // whole dispatch group as `queuedMessages`. Read both, prefer the group.
+     const withGroup=context as typeof context&{queuedMessages?:readonly NonNullable<(typeof context)['queuedMessage']>[]};
+     const queued:readonly NonNullable<(typeof context)['queuedMessage']>[]=(withGroup.queuedMessages??[]).
+       length?withGroup.queuedMessages!:(context.queuedMessage?[context.queuedMessage]:[]);
+     const held = context.attempt === 'start-turn' ? await holdForAccount(context, queued[0]?.createdAt ?? now()) : null;
      if (held) return held;
      if (context.attempt === 'start-turn' && !await released(context.thread.id))
        return { action: 'wait', reason: MOVING_REASON, sendAt: now() + 5_000 };
@@ -398,11 +410,6 @@ export async function registerNetworkRetry(bb:BbPluginApi,
        }, { dispatch: true }).catch(() => false);
        if (!ready) return { action: 'reject', message: external.refusal() };
      }
-     // The pinned SDK (0.4.x) types only `queuedMessage`; newer hosts pass the
-     // whole dispatch group as `queuedMessages`. Read both, prefer the group.
-     const withGroup=context as typeof context&{queuedMessages?:readonly NonNullable<(typeof context)['queuedMessage']>[]};
-     const queued:readonly NonNullable<(typeof context)['queuedMessage']>[]=(withGroup.queuedMessages??[]).
-       length?withGroup.queuedMessages!:(context.queuedMessage?[context.queuedMessage]:[]);
     if(!queued.some(entry=>entry.payload.kind==='retry'))return await holdForQuota(context,queued[0]?.createdAt??now())??{action:'proceed'};
     if(queued.length!==1)return {action:'reject',message:'Automatic retry cancelled because its dispatch group includes other queued work.'};
     const entry=queued[0]!;
@@ -415,7 +422,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     if(!quotaRow&&!foreign&&payload.reason!==LOST_REASON&&!isRepeatReason(payload.reason)&&!CONNECTION_RETRY.test(payload.reason))return {action:'proceed'};
 
     if(homes&&context.requestedExecution.providerId===HOME_PROVIDER&&repeatsRefused(payload.reason)){
-      const refused=await inTime(refusedTurn(bb,context.thread.id,homes.moves()).then(turn=>({turn})));
+      const refused=await inTime(refusedTurn(bb,context.thread.id,homes.moves(),undefined,homes.refusedByPause(context.thread.id)).then(turn=>({turn})));
       if(!refused)return {action:'wait',reason:'Pooler retry verification unavailable',sendAt:now()+10_000};
       if(refused.turn&&leftAlone(context.thread.id,refused.turn))return {action:'reject',message:'Автоповтор отменён: аккаунт отклонил этот ход больше суток назад или чат перенесли без него / Automatic retry cancelled: the account refused this turn more than a day ago, or the chat was moved without it.'};
     }
@@ -621,7 +628,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
       return !claim||claim.queuedMessageId!==undefined;
     },
     async withoutRepeat(threadId,move){
-      const turn=await refusedTurn(bb,threadId,homes.moves());
+      const turn=await refusedTurn(bb,threadId,homes.moves(),undefined,homes.refusedByPause(threadId));
       if(!turn)return move();
       const undo=await decline(threadId,turn);
       try{return await move();}catch(error){await undo();throw error;}

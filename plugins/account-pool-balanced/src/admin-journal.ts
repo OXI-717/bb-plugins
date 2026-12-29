@@ -8,7 +8,7 @@ import {
 } from "./contracts.js";
 import { clientLimitsSchema } from "./client-limits.js";
 import { clientAccountScopeSchema } from "./client-scope.js";
-import { nativeMoveCauseSchema } from "./native-accounts.js";
+import { nativeMoveCauseSchema, nativePauseMinutesSchema } from "./native-accounts.js";
 import { nativeManagementAuditSchema, type NativeManagementActor, type NativeManagementAudit } from "./native-management-wire.js";
 
 /** Additive-only table so rollback to 0.4.171 leaves every existing table and migration intact. */
@@ -38,7 +38,7 @@ export const adminJournalActionSchema = z.enum([
   "maintenance.interrupt", "maintenance.release", "remote.codex-set", "remote.subscription-set", "remote.subscription-clear",
   "native.add-account", "native.update-account", "native.set-projects", "native.prefer", "native.configure", "native.mode",
   "native.work-gateway", "native.attest-stopped", "native.release-uncertain", "native.update-callers",
-  "native.update-priority-reserve", "native.set-egress", "native.move-thread", "native.executor-enabled", "native.executor-autopilot",
+  "native.update-priority-reserve", "native.set-egress", "native.move-thread", "native.executor-enabled", "native.executor-autopilot", "native.pause", "native.resume",
   "native.connect-machine", "native.login", "native.repair",
   "google-ultra.login", "google-ultra.logout", "google-ultra.project",
 ]);
@@ -97,6 +97,7 @@ const FIELD_SCHEMAS = {
   managed: z.boolean(), workGateway: cleanUrl.nullable(), leaseId: z.string().uuid(),
   releaseMode: z.enum(["verified", "emergency", "attested-stopped"]).nullable(),
   callerIds: z.array(accountRefSchema).max(32), catalogCallerIds: z.array(accountRefSchema).max(32),
+  pauseMinutes: nativePauseMinutesSchema,
   reservedSlots: z.number().int().min(0).max(24), priorityThreadIds: z.array(accountRefSchema).max(32),
 } as const;
 
