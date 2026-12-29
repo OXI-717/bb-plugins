@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.195
+
+**Model rules also hold for a request whose body Pooler cannot read.** Where the provider takes nothing but JSON (messages, token counting, responses, chat completions), a body that is no JSON object with a readable model gets 400 `POOL_BODY_JSON`, as a packed one already gets 415. This holds for all providers with model rules. Pictures, files and other calls pass on in any form.
+
 ## 0.4.194
 
 **A chat whose settings came too late goes on by itself.** BB waits five seconds for the settings of a turn. When they fail or take longer, it starts the agent without the pool, and the turn fails, for example with `Not logged in`. Pooler now remembers such a chat and repeats that turn once, by the rules that already hold for an update of the plugin: the agent that started without the settings is stopped first. Chats outside the pool, turns that a person has stopped and turns that were repeated before are left alone. This holds for all providers.

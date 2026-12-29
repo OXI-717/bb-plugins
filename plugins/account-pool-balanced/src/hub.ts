@@ -21,7 +21,7 @@ import {GuardRequiredError} from './network-errors.js';
 import { headerReadings, reserveRefusal, savedReadings } from "./account-remaining.js";
 import { isLimitedClient, type ClientLimitEvent, type ClientLimitReason } from "./client-limits.js";
 import type { ClientLease, ClientLimitRefusal, ClientUsage } from "./client-usage.js";
-import { cursorRpc, isCursorControl, isModelRequest, isTokenCount } from "./request-kind.js";
+import { cursorRpc, isCursorControl, isModelRequest, isTokenCount, requiresJson } from "./request-kind.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { EgressUnavailable, type AccountRoute, type AccountEgress } from "./account-egress.js";
 import { providerBudgetQuota, providerEvidenceFromUsage, PROVIDER_BUDGET_MAX_AGE_MS, NUMERIC_BUDGET_PROVIDERS } from './provider-budget.js';
@@ -1577,6 +1577,9 @@ export class AccountPoolHub {
       if (!reading.aborted) throw error;
       return this.errorResponse(adapter, request, 503, "Account Pooler stopped accepting requests.", {"x-bb-pool-error":"POOL_SHUTTING_DOWN","retry-after":"1"});
     } finally { unpacking.release(); readingOver(); }
+    if (parsed.model === undefined && modelRulesApply(adapter.provider) && requiresJson(request)) return this.errorResponse(adapter, request, 400,
+      "Тело запроса не читается как объект JSON с названием модели, поэтому правила для модели проверить нельзя / The body is no JSON object with a readable model, so the rules for its model cannot be checked.",
+      {"x-bb-pool-error":"POOL_BODY_JSON"});
     const refusal = adapter.guardRequest?.(request, parsed.wire);
     if (refusal) return refusal;
     const family = parsed.family;

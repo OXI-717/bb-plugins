@@ -25,7 +25,7 @@ const SESSION_COMPONENT =
   /(?:^|_)session_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
 
 export interface ParsedRequestBody {
-  /** Undefined: the body is no readable object. */
+  /** Undefined: the body is no readable object, or its model is no text. */
   model?: string | null;
   family: ModelFamily;
   affinityId: string | null;
@@ -146,7 +146,7 @@ export function parseCodexRequestBody(
           .map(affinityIdentifier)
           .find((value) => value !== null && value !== sessionId) ?? null);
   return {
-    model: outline === null ? undefined : texts.model ?? null,
+    model: outline === null || outline.oddModel ? undefined : texts.model ?? null,
     family: "other",
     affinityId:
       sessionId !== null
