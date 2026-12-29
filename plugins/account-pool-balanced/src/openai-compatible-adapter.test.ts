@@ -1,8 +1,8 @@
+import { parseRequestBody } from "./request-body.js";
 import { describe, expect, it } from "vitest";
 import { mountedUpstreamUrl } from "./provider-adapter.js";
 import {
   createOpenAiCompatibleAdapter,
-  isChatCompletionsBody,
   opencodeGoUpstreamPathSuffix,
   OPENCODE_GO_MOUNT_PREFIX,
   type OpenAiCompatibleAdapterOptions,
@@ -44,7 +44,7 @@ function mountedRequest(suffix: string, search = ""): Request {
 }
 
 function chatRewrite(path: string): string {
-  return opencodeGoUpstreamPathSuffix(path, CHAT_BODY);
+  return opencodeGoUpstreamPathSuffix(path, parseRequestBody(CHAT_BODY).chat!);
 }
 
 describe("opencode-go upstream path suffix normalization", () => {
@@ -111,20 +111,20 @@ describe("opencode-go upstream path suffix normalization", () => {
   });
 
   it("U7: a genuine Responses body keeps the native /responses wire", () => {
-    expect(opencodeGoUpstreamPathSuffix("responses", RESPONSES_BODY)).toBe("responses");
-    expect(opencodeGoUpstreamPathSuffix("responses", AMBIGUOUS_BOTH)).toBe("responses");
+    expect(opencodeGoUpstreamPathSuffix("responses", parseRequestBody(RESPONSES_BODY).chat!)).toBe("responses");
+    expect(opencodeGoUpstreamPathSuffix("responses", parseRequestBody(AMBIGUOUS_BOTH).chat!)).toBe("responses");
     const url = mountedUpstreamUrl(
       mountedRequest("responses"),
       "https://opencode.example/zen/go/v1",
       `${OPENCODE_GO_MOUNT_PREFIX}v1/`,
-      (path) => opencodeGoUpstreamPathSuffix(path, RESPONSES_BODY),
+      (path) => opencodeGoUpstreamPathSuffix(path, parseRequestBody(RESPONSES_BODY).chat!),
     );
     expect(url.toString()).toBe("https://opencode.example/zen/go/v1/responses");
   });
 
   it("U8: the messages wire passes through untouched", () => {
-    expect(opencodeGoUpstreamPathSuffix("messages", RESPONSES_BODY)).toBe("messages");
-    expect(opencodeGoUpstreamPathSuffix("messages", CHAT_BODY)).toBe("messages");
+    expect(opencodeGoUpstreamPathSuffix("messages", parseRequestBody(RESPONSES_BODY).chat!)).toBe("messages");
+    expect(opencodeGoUpstreamPathSuffix("messages", parseRequestBody(CHAT_BODY).chat!)).toBe("messages");
   });
 
   it("opencodeGoUpstreamPathSuffix is identity outside responses", () => {
@@ -135,22 +135,22 @@ describe("opencode-go upstream path suffix normalization", () => {
   });
 });
 
-describe("isChatCompletionsBody (fail closed)", () => {
+describe("a Chat Completions body (fail closed)", () => {
   it("U7: accepts a messages[] body", () => {
-    expect(isChatCompletionsBody(CHAT_BODY)).toBe(true);
+    expect(parseRequestBody(CHAT_BODY).chat).toBe(true);
   });
 
   it("U8: rejects a Responses body (input/instructions)", () => {
-    expect(isChatCompletionsBody(RESPONSES_BODY)).toBe(false);
+    expect(parseRequestBody(RESPONSES_BODY).chat).toBe(false);
   });
 
   it("U9: rejects an ambiguous body carrying both markers", () => {
-    expect(isChatCompletionsBody(AMBIGUOUS_BOTH)).toBe(false);
+    expect(parseRequestBody(AMBIGUOUS_BOTH).chat).toBe(false);
   });
 
   it("U10: rejects empty object and non-JSON", () => {
-    expect(isChatCompletionsBody(EMPTY_BODY)).toBe(false);
-    expect(isChatCompletionsBody(NON_JSON_BODY)).toBe(false);
+    expect(parseRequestBody(EMPTY_BODY).chat).toBe(false);
+    expect(parseRequestBody(NON_JSON_BODY).chat).toBe(false);
   });
 });
 
@@ -171,18 +171,18 @@ describe("opencode-go adapter wire routing", () => {
     };
     // Chat body on /responses is still corrected onto /chat/completions.
     expect(
-      adapter.upstreamUrl(mountedRequest("responses"), settings, CHAT_BODY).toString(),
+      adapter.upstreamUrl(mountedRequest("responses"), settings, adapter.parseRequest(CHAT_BODY, new Headers()).wire).toString(),
     ).toBe("https://opencode.example/zen/go/v1/chat/completions");
     // A genuine Responses body keeps the native /responses wire.
     expect(
-      adapter.upstreamUrl(mountedRequest("responses"), settings, RESPONSES_BODY).toString(),
+      adapter.upstreamUrl(mountedRequest("responses"), settings, adapter.parseRequest(RESPONSES_BODY, new Headers()).wire).toString(),
     ).toBe("https://opencode.example/zen/go/v1/responses");
     // Anthropic Messages wire passes through untouched.
     expect(
-      adapter.upstreamUrl(mountedRequest("messages"), settings, RESPONSES_BODY).toString(),
+      adapter.upstreamUrl(mountedRequest("messages"), settings, adapter.parseRequest(RESPONSES_BODY, new Headers()).wire).toString(),
     ).toBe("https://opencode.example/zen/go/v1/messages");
     expect(
-      adapter.upstreamUrl(mountedRequest("chat/completions"), settings, CHAT_BODY).toString(),
+      adapter.upstreamUrl(mountedRequest("chat/completions"), settings, adapter.parseRequest(CHAT_BODY, new Headers()).wire).toString(),
     ).toBe("https://opencode.example/zen/go/v1/chat/completions");
     void secret;
   });

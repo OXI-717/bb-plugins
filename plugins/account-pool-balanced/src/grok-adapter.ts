@@ -1,7 +1,7 @@
 import { forwardRequestHeaders } from "./forward-headers.js";
 import { poolErrorResponse } from "./pool-errors.js";
 import type { Account, AccountQuota, AccountSecret, PoolProvider } from "./contracts.js";
-import type { ProviderAdapter } from "./provider-adapter.js";
+import type { ProviderAdapter, RequestWire } from "./provider-adapter.js";
 import {
   mountedUpstreamUrl,
   oauthSecretDueForRefresh,
@@ -21,8 +21,8 @@ export function createGrokAdapter(): ProviderAdapter {
     async importAccount() {
       throw new Error("Use Grok sign-in from the Pool settings or add an xAI API key.");
     },
-    parseRequest(body) {
-      const parsed = parseRequestBody(body);
+    parseRequest(body, _headers, _request, outline) {
+      const parsed = parseRequestBody(body, outline);
       return {
         model: parsed.model,
         family: modelFamily(null),
@@ -31,7 +31,7 @@ export function createGrokAdapter(): ProviderAdapter {
         forAccount: () => body,
       };
     },
-    upstreamUrl(request, settings, _body?: Uint8Array, _account?: Account, secret?: AccountSecret) {
+    upstreamUrl(request, settings, _wire?: RequestWire, _account?: Account, secret?: AccountSecret) {
       const baseUrl = secret?.kind === "oauth"
         ? GROK_CHAT_PROXY_BASE_URL
         : settings.grokUpstreamBaseUrl;

@@ -363,8 +363,8 @@ export function createCodexAdapter(options: {
         },
       };
     },
-    parseRequest(body, headers) {
-      const parsed = parseCodexRequestBody(body, headers);
+    parseRequest(body, headers, _request, outline) {
+      const parsed = parseCodexRequestBody(body, headers, outline);
       return {
         model: parsed.model,
         family: parsed.family,

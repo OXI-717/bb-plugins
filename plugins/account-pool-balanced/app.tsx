@@ -1661,7 +1661,7 @@ function AccountPoolSettings() {
     setError(null);
   }
   const hubHosts =
-    status?.hosts.map((host) => host.hostName ?? host.hostId).join(", ") ||
+    status?.hosts.map((host) => host.project ? p.inProject(host.hostId, host.project.name) : host.hostName ?? host.hostId).join(", ") ||
     p.noMachines;
   const currentLabel = (provider: PoolProvider): string => {
     if (provider === "agy") {

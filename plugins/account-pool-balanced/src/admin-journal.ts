@@ -33,7 +33,7 @@ export const adminJournalActionSchema = z.enum([
   "account.drain", "account.autopilot", "account.email", "routing.set", "config.set", "config.vpn-only", "config.weekly-rule",
   "egress.configure", "egress.register-proxy", "egress.proxy", "egress.bind", "egress.retire", "egress.display-name",
   "egress.timezone", "egress.scope-accept", "egress.scope-revoke", "token.rotate", "bypass.set", "thread.switch-account",
-  "client.add", "client.revoke", "client.quota-policy", "client.scope-policy", "client.limits-policy",
+  "client.add", "client.revoke", "client.quota-policy", "client.scope-policy", "client.limits-policy", "client.project",
   "maintenance.acquire", "maintenance.acquire-graceful", "maintenance.acquire-upgrade", "maintenance.seal-upgrade",
   "maintenance.interrupt", "maintenance.release", "remote.codex-set", "remote.subscription-set", "remote.subscription-clear",
   "native.add-account", "native.update-account", "native.set-projects", "native.prefer", "native.configure", "native.mode",
@@ -231,6 +231,7 @@ export interface AdminJournalOptions {
   now?: () => number; maxRows?: number; maxBytes?: number; onWarning?: (message: string) => void;
   readLegacyNativeAudit?: () => Promise<NativeManagementAudit[]> | NativeManagementAudit[];
   getAccount?: (id: string) => Promise<Account | null>; isNativeAccount?: (id: string) => boolean; getConfig?: () => AccountPoolConfig;
+  getPluginProject?: (principal: string) => Promise<string | null>;
 }
 interface StoredRow {
   id: number; at: number; action: string; provider: string | null; target_id: string | null;
@@ -300,6 +301,7 @@ export class AdminJournal {
     const prevConfig = isConfig ? (this.options.getConfig?.() ?? null) : null;
     const before = isConfig
       ? (weeklyProvider ? { weeklyRule: prevConfig?.weeklyRules?.[weeklyProvider as "codex" | "claude" | "agy"] ?? null } : this.pickCfg(prevConfig, configKeys))
+      : action === "client.project" && targetId && this.options.getPluginProject ? { projectId: await this.options.getPluginProject(targetId) }
       : prevAccount && ACCOUNT_BEFORE[action] ? ACCOUNT_BEFORE[action]!(prevAccount) : null;
     return { prevAccount, before, nativeTarget: targetId !== null && this.options.isNativeAccount?.(targetId) === true };
   }

@@ -4,6 +4,7 @@ import type { ClientUsage } from "./client-usage.js";
 import fs from "node:fs/promises";
 import { z } from "zod";
 import { HubTokenStore } from "./store.js";
+import { isPluginPrincipal } from "./plugin-principal.js";
 
 /** What can stop a key before the provider does, in words for the operator who reads the answer. */
 function describeThresholds(policy: { enabled: boolean; source: "default" | "operator"; purpose: "autopilot" | null }, limits: ClientLimits | null) {
@@ -68,9 +69,16 @@ export function combinedTokens(hosts: HubTokenStore, clients: HubTokenStore): Pi
     validatesThread(token, host, project, thread) { return hosts.validatesThread(token, host, project, thread); },
     validatesCredential(token) { return hosts.validatesCredential(token) || clients.validatesCredential(token); },
     validatesAccountScope(token, scope) { return hosts.validatesAccountScope(token, scope) || clients.validatesAccountScope(token, scope); },
-    async inspectContext(token) { return await hosts.inspectContext(token) ?? await clients.inspectContext(token); },
+    // The key of a plugin is for model requests, where the hub also checks that the plugin is still on.
+    async inspectContext(token) {
+      const context = await hosts.inspectContext(token) ?? await clients.inspectContext(token);
+      return context && isPluginPrincipal(context.hostId) ? null : context;
+    },
     async authenticateContext(token) { return await hosts.authenticateContext(token) ?? await clients.authenticateContext(token); },
-    async authenticate(token) { return await hosts.authenticate(token) ?? await clients.authenticate(token); },
+    async authenticate(token) {
+      const hostId = await hosts.authenticate(token) ?? await clients.authenticate(token);
+      return hostId !== null && isPluginPrincipal(hostId) ? null : hostId;
+    },
     async projectForToken(token) { return await hosts.projectForToken(token) ?? await clients.projectForToken(token); },
     async list() { return [...await hosts.list(), ...await clients.list()]; },
   };

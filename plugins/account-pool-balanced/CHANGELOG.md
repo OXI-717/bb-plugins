@@ -11,6 +11,24 @@
 - A session that a restart of BB has cut off is checked right after the start and then every two seconds. If its machine shows that the process is gone, the place is free at once instead of after up to 90 seconds. A machine that connects later is asked again and does not hold up the others.
 - A live process, a silent machine or a session without a process to check changes nothing: the owner can take the place back until the term ends, also while the machine is being asked.
 
+## 0.4.192
+
+**The `bb harness` agent of BB 0.52.0 works with Claude and ChatGPT through the pool.** It looks for a plugin that offers `account-pool.v1.route`, and until now only the bundled Account Pooler did. Nothing has to be set up; keep the bundled `account-pool` plugin off.
+
+- Only a plugin gets an answer. BB itself states who calls, and a page, the `bb` command and an agent in a chat are refused.
+- Each plugin has one key of its own, shown as `plugin-<id>` next to the machines. The cleanup of machines leaves it alone. When the plugin is switched off or removed, its next request is refused and the key is deleted.
+- The rules are those of chats: VPN Guard, limits, priorities, failover, model rules, queue, journal and usage. A conversation stays with its account. The answer is `unavailable` while routing of the provider is off, its network is closed or no account can take a request. A key that was given before does not pass then either: the same is checked for every request, and again when it leaves the queue. With routing off or an external Codex pool the answer is 503 `POOL_ROUTING_DISABLED`.
+- A plugin does not tell its project, so it does not get an account that is limited to selected projects. If all of them are, give the plugin a project: `bb pool client project bb-harness --project <project-id>`. Its requests then follow the rules of that project. Without `--project` the command shows the project, `--off` takes it away. A change holds from the next request, is written to `bb pool journal` and is shown on the page. When a plugin gets nothing because of projects, the plugin log says so once, with this command.
+- See [other plugins of this BB](docs/external-clients.md#other-plugins-of-this-bb).
+
+**Model rules also hold for packed requests** (`zstd`, `gzip`, `br`, `deflate`) of every provider that has them: Claude, Codex, Z.ai, OpenCode Go, NeuralDeep and Grok. `bb harness` packs every Codex body.
+
+- Pooler unpacks a copy to read it, and the provider gets the bytes of the caller. That happens one body after another and keeps to the limits of memory for large requests. A body of more than 1 MiB or 20,000 JSON values is read in a thread of its own, so other chats do not wait for it. The thread ends with the request, after 10 seconds at the latest. A body that cannot be unpacked whole gets 415 `POOL_BODY_CODING`.
+- A packed request also keeps its conversation on one account and shows its model in the journal. OpenCode Go sends it to the right address, and NeuralDeep no longer refuses a packed chat.
+- The model of a request is read whatever form its `metadata` has.
+
+**A request may have up to 250,000 JSON values,** 1,000 levels of nesting and field names just under 16 KB, whatever its size. Reading more would hold up the other chats. A long conversation has some thousands of values. The answer to more is 413 `POOL_REQUEST_TOO_COMPLEX`, for packed and other requests of all providers that send JSON.
+
 ## 0.4.191
 
 **The Antigravity accounts of one machine can be paused for a short time, for example while its launcher is updated.** Until now the accounts had to be switched off for that, and a new chat that began meanwhile failed.
