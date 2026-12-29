@@ -21,6 +21,15 @@ export function isTokenCount(request: Request): boolean {
   return /\/v1\/messages\/count_tokens$/u.test(new URL(request.url).pathname);
 }
 
+/** Whether the provider takes nothing but JSON at this address. Pictures, files and other calls may come in any form. */
+export function requiresJson(request: Request): boolean {
+  if (request.method !== "POST") return false;
+  let { pathname } = new URL(request.url);
+  // A server reads an escaped letter in a path as the letter.
+  try { pathname = decodeURIComponent(pathname); } catch { /* No route has such a path. */ }
+  return /\/v1\/(?:messages(?:\/count_tokens)?|responses(?:\/compact)?|chat\/completions)$/u.test(pathname);
+}
+
 /** Whether a request may spend quota: everything not known to be a catalog, a token count or a control call. */
 export function isModelRequest(request: Request, provider: PoolProvider): boolean {
   if (provider === "cursor") return !isCursorControl(request);

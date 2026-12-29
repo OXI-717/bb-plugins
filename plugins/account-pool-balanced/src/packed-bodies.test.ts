@@ -56,6 +56,42 @@ describe.each(MODEL_RULE_PROVIDERS)("%s", provider => {
   });
 });
 
+/** Every address of these providers that takes nothing but JSON. */
+const JSON_ONLY: Record<Ruled, string[]> = { claude: ["v1/messages", "v1/messages/count_tokens"], codex: ["v1/responses", "v1/responses/compact"], zai: ["zai/v1/chat/completions", "zai/v1/responses"],
+  "opencode-go": ["opencode-go/v1/chat/completions", "opencode-go/v1/responses", "opencode-go/v1/messages"], neuraldeep: ["neuraldeep/v1/chat/completions"],
+  grok: ["grok/v1/chat/completions", "grok/v1/responses"] };
+const NOT_READABLE: Record<string, Uint8Array> = { empty: Buffer.alloc(0), text: Buffer.from("synthetic"), list: Buffer.from("[]"), "half an object": text("model-other").subarray(0, -1), "no JSON number": Buffer.from('{"model":"model-other","messages":[],"x":NaN}'),
+  "another encoding": Buffer.from(text("model-other").toString(), "utf16le"), "a model that is no text": Buffer.from('{"model":["model-other"],"messages":[]}') };
+
+it.each(Object.entries(JSON_ONLY) as [Ruled, string[]][])("%s: refuses a body that is not readable where only JSON is taken, whether it has rules or not", async (provider, paths) => {
+  for (const account of [{}, { modelRules: [{ pattern: "model-denied", mode: "deny" as const }] }]) {
+    const f = await hub(provider, account);
+    for (const path of [...paths, paths[0]!.replace(/s$/u, "%73")]) for (const [name, body] of Object.entries(NOT_READABLE))
+      expect(outcome(await f.send("machine", path, init(null, body))), `${path}: ${name}`).toEqual([400, "POOL_BODY_JSON"]);
+    expect(f.sent).toHaveLength(0);
+    for (const path of paths) {
+      const answer = await f.send("machine", path, init(null, text("model-other")));
+      expect(answer.status, path).toBe(200);
+      await answer.arrayBuffer();
+    }
+  }
+});
+
+it("passes pictures and other calls on in any form", async () => {
+  const f = await hub("codex", { modelRules: [{ pattern: "model-denied", mode: "deny" }] });
+  const form = new FormData();
+  form.set("model", "model-other");
+  form.set("image", new Blob([new Uint8Array([0, 255, 1])]), "synthetic.png");
+  const picture = new Request("http://localhost", { method: "POST", body: form }), body = Buffer.from(await picture.arrayBuffer());
+  for (const path of ["v1/images/edits", "v1/images/generations", "v1/alpha/search"]) {
+    const answer = await f.send("machine", path, { body, headers: { "content-type": picture.headers.get("content-type")! } });
+    expect(answer.status, path).toBe(200);
+    await answer.arrayBuffer();
+    expect(bytes(f.sent.splice(0)[0]!.init.body).equals(body), path).toBe(true);
+  }
+  expect((await f.send("machine", "v1/models?client_version=1.0.0", { method: "GET" })).headers.get("x-bb-pool-error")).not.toBe("POOL_BODY_JSON");
+});
+
 it("leaves a packed body alone where model rules do not apply", async () => {
   for (const [provider, path] of [["kimi", "kimi/v1/messages"], ["cursor", "cursor/agent.v1.AgentService/Run"]] as const) {
     const f = await hub(provider), body = Buffer.from("no such coding");

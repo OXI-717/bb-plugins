@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.195
+
+**Model rules also hold for a request whose body Pooler cannot read.** Where the provider takes nothing but JSON (messages, token counting, responses, chat completions), a body that is no JSON object with a readable model gets 400 `POOL_BODY_JSON`, as a packed one already gets 415. This holds for all providers with model rules. Pictures, files and other calls pass on in any form.
+
+The documentation names the plugin of `bb harness` as BB does, `bb--harness`, and the sign-in that it needs once.
+
 ## 0.4.194
 
 **A chat whose settings came too late goes on by itself.** BB waits five seconds for the settings of a turn. When they fail or take longer, it starts the agent without the pool, and the turn fails, for example with `Not logged in`. Pooler now remembers such a chat and repeats that turn once, by the rules that already hold for an update of the plugin: the agent that started without the settings is stopped first. Chats outside the pool, turns that a person has stopped and turns that were repeated before are left alone. This holds for all providers.
@@ -24,12 +30,12 @@
 
 ## 0.4.192
 
-**The `bb harness` agent of BB 0.52.0 works with Claude and ChatGPT through the pool.** It looks for a plugin that offers `account-pool.v1.route`, and until now only the bundled Account Pooler did. Nothing has to be set up; keep the bundled `account-pool` plugin off.
+**The `bb harness` agent of BB 0.52.0 works with Claude and ChatGPT through the pool.** It looks for a plugin that offers `account-pool.v1.route`, and until now only the bundled Account Pooler did. Press **Sign in** once in the settings of `bb harness`, at **Claude through Account Pooler** and at **ChatGPT through Account Pooler**. Keep the bundled `account-pool` plugin off.
 
 - Only a plugin gets an answer. BB itself states who calls, and a page, the `bb` command and an agent in a chat are refused.
 - Each plugin has one key of its own, shown as `plugin-<id>` next to the machines. The cleanup of machines leaves it alone. When the plugin is switched off or removed, its next request is refused and the key is deleted.
 - The rules are those of chats: VPN Guard, limits, priorities, failover, model rules, queue, journal and usage. A conversation stays with its account. The answer is `unavailable` while routing of the provider is off, its network is closed or no account can take a request. A key that was given before does not pass then either: the same is checked for every request, and again when it leaves the queue. With routing off or an external Codex pool the answer is 503 `POOL_ROUTING_DISABLED`.
-- A plugin does not tell its project, so it does not get an account that is limited to selected projects. If all of them are, give the plugin a project: `bb pool client project bb-harness --project <project-id>`. Its requests then follow the rules of that project. Without `--project` the command shows the project, `--off` takes it away. A change holds from the next request, is written to `bb pool journal` and is shown on the page. When a plugin gets nothing because of projects, the plugin log says so once, with this command.
+- A plugin does not tell its project, so it does not get an account that is limited to selected projects. If all of them are, give the plugin a project: `bb pool client project bb--harness --project <project-id>`. Its requests then follow the rules of that project. Without `--project` the command shows the project, `--off` takes it away. A change holds from the next request, is written to `bb pool journal` and is shown on the page. When a plugin gets nothing because of projects, the plugin log says so once, with this command.
 - See [other plugins of this BB](docs/external-clients.md#other-plugins-of-this-bb).
 
 **Model rules also hold for packed requests** (`zstd`, `gzip`, `br`, `deflate`) of every provider that has them: Claude, Codex, Z.ai, OpenCode Go, NeuralDeep and Grok. `bb harness` packs every Codex body.
