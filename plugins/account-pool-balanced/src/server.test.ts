@@ -4451,16 +4451,19 @@ describe("Account Pool plugin", () => {
         },
       }),
       '{ "model": "claude-fable-5", "messages": [] }',
-      "not-json-at-all",
     ];
-    for (const body of inputs) {
+    const answers: number[] = [];
+    for (const body of [...inputs, "not-json-at-all"]) {
       const response = await fixture.host.harness.behavior.fetchHttp(
         "POST",
         "/v1/messages",
         { headers: authHeaders(fixture.key), body },
       );
       await response.text();
+      answers.push(response.status);
     }
+    // Without a model its rules could not be checked, so the last one is not sent.
+    expect(answers).toEqual([200, 200, 400]);
     expect(bodies.map((body) => body.toString())).toEqual(inputs);
   });
 
