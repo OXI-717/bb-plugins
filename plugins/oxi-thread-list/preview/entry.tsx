@@ -63,8 +63,6 @@ const { toThreadActionTarget } = await import("../app/rows/threadActionTarget.js
 const List = app.threadLists[0]!.component;
 const header = app.threadActions.find(action => action.placement === "header")!;
 const foldedHeader = compact || new URLSearchParams(location.search).get("split") === "narrow";
-const admission = app.threadActions.find(action => action.id === "check-executor-admission")!;
-const Report = app.appOverlays.find(overlay => overlay.id === "executor-admission")!.component;
 const restart = app.threadActions.find(action => action.id === "restart-session")!;
 const RestartDialog = app.appOverlays.find(overlay => overlay.id === "restart-session")!.component;
 // A short synthetic delay keeps the dialog's busy state visible in the preview.
@@ -76,12 +74,9 @@ function Preview() {
   const selected = { ...toThreadActionTarget(threads[1]), environment: null };
   const headerData = header.useData!(actionData([selected]));
   const action = header.item({ ...common, data: headerData, thread: selected });
-  const admissionData = admission.useData!(actionData([selected]));
-  const check = admission.item({ ...common, data: admissionData, thread: selected });
   const restartData = restart.useData!(actionData([selected]));
   const restartItem = restart.item({ ...common, data: restartData, thread: selected });
   return <>
-    <Report />
     <RestartDialog />
     <Toaster theme={document.documentElement.classList.contains("dark") ? "dark" : "light"} position="bottom-center" />
     <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b p-2">
@@ -96,7 +91,6 @@ function Preview() {
         trigger={props => <button {...props} aria-label="Действия треда">⋯</button>}
         inline={[
           ...(foldedHeader && action ? [{ key: header.id, group: header.group, action }] : []),
-          ...(check ? [{ key: admission.id, group: admission.group, action: check }] : []),
           ...(restartItem ? [{ key: restart.id, group: restart.group, action: restartItem }] : []),
         ]}
       />
@@ -106,13 +100,9 @@ function Preview() {
 }
 renderSlot({ component: Preview }, {}, {
   sdk: {
-    plugins: { callRpc: async ({ method, outputSchema }) => {
-      if (method === "native.threadRecovery") return outputSchema.parse({ state: "uncertain", leaseId: "11111111-2222-4333-8444-555555555555" });
-      if (method === "native.checkThreadStopped") return outputSchema.parse({ state: "released" });
-      return outputSchema.parse({ config: { enabled: true,
-        hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } },
-      } });
-    } },
+    plugins: { callRpc: async ({ outputSchema }) => outputSchema.parse({ config: { enabled: true,
+      hosts: { host_laptop: { kind: "local" }, host_server: { kind: "primary" } },
+    } }) },
     threads: {
       events: { list: async ({ threadId }) => threadId === "thr_build"
         ? sdkResult([{ type: "system/thread/interrupted", data: { reason: "manual-stop" } }])() : [] },
