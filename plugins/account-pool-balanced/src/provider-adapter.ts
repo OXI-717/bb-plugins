@@ -7,6 +7,7 @@ import type {
   ModelFamily,
   PoolProvider,
 } from "./contracts.js";
+import type { BodyOutline } from "./body-outline.js";
 import type { CodexLabels } from "./codex-usage.js";
 import type { CodexReplay } from "./codex-sse-prefix.js";
 import { retryAfterMilliseconds } from "./quota.js";
@@ -118,6 +119,8 @@ export interface ProviderAdapter {
     body: Uint8Array,
     headers: Headers,
     request?: Request,
+    /** What has been read from a packed body. The provider gets the body itself. */
+    outline?: BodyOutline,
   ): {
     /** Undefined: the adapter could not read the body. */
     model?: string | null;

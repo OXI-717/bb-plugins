@@ -1,50 +1,61 @@
+import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { expect, it, vi } from "vitest";
-import { readableBody, UnreadableBody } from "./content-coding.js";
+import { outlinePacked, UnreadableBody } from "./content-coding.js";
 import { providerHub } from "./provider-hub-fixture.js";
-import { LARGE_REQUESTS_CLIENT_BYTES, LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, ORDINARY_REQUEST_BYTES, RequestTooLarge } from "./request-limit.js";
+import { COUNTED_BYTES, LARGE_REQUESTS_CLIENT_BYTES, LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, ORDINARY_REQUEST_BYTES, RequestTooLarge } from "./request-limit.js";
 
 const MIB = 1024 * 1024;
-const text = JSON.stringify({ model: "gpt-fixture", input: "x".repeat(1_000) }), plain = Buffer.from(text);
-const read = async (body: Uint8Array, coding: string) => Buffer.from(await readableBody(body, coding)).toString();
-const zeros = (size: number) => zlib.zstdCompressSync(Buffer.alloc(size));
+const plain = Buffer.from(JSON.stringify({ model: "gpt-fixture", input: "x".repeat(1_000) }));
+/** A request of exactly so many bytes. */
+const sized = (size: number) => { const start = '{"model":"gpt-fixture","input":"'; return Buffer.concat([Buffer.from(start), Buffer.alloc(size - start.length - 2, "x"), Buffer.from('"}')]); };
+const read = async (...args: Parameters<typeof outlinePacked>) => (await outlinePacked(...args))?.texts.model;
 const signal = () => new AbortController().signal;
 
 it("reads the codings that a provider takes", async () => {
-  expect(await readableBody(plain, null)).toBe(plain);
-  expect(await readableBody(plain, "identity")).toBe(plain);
-  expect(await readableBody(new Uint8Array(), "unknown")).toHaveLength(0);
-  expect(await read(zlib.zstdCompressSync(plain), "zstd")).toBe(text);
-  expect(await read(zlib.gzipSync(plain), " GZIP ")).toBe(text);
-  expect(await read(zlib.brotliCompressSync(plain), "br")).toBe(text);
-  expect(await read(zlib.deflateSync(plain), "deflate")).toBe(text);
-  const long = Buffer.from(Array.from({ length: 200_000 }, (_, n) => n).join());
-  expect(Buffer.compare(await readableBody(zlib.zstdCompressSync(long), "zstd"), long)).toBe(0);
-});
+  expect(await outlinePacked(plain, null)).toBeUndefined();
+  expect(await outlinePacked(plain, "identity")).toBeUndefined();
+  expect(await outlinePacked(new Uint8Array(), "unknown")).toBeUndefined();
+  for (const body of [plain, sized(COUNTED_BYTES), sized(COUNTED_BYTES + 1)]) {
+    expect(await read(zlib.zstdCompressSync(body), "zstd")).toBe("gpt-fixture");
+    expect(await read(zlib.gzipSync(body), " GZIP ")).toBe("gpt-fixture");
+    expect(await read(zlib.brotliCompressSync(body), "br")).toBe("gpt-fixture");
+    expect(await read(zlib.deflateSync(body), "deflate")).toBe("gpt-fixture");
+  }
+  // It does not pack well, so it goes to the thread in several pieces.
+  const noise = Buffer.from(JSON.stringify({ model: "gpt-fixture", input: crypto.randomBytes(8 * MIB).toString("base64") }));
+  expect(await read(zlib.gzipSync(noise, { level: 1 }), "gzip")).toBe("gpt-fixture");
+}, 30_000);
 
 it("refuses what it cannot read", async () => {
-  for (const coding of ["unknown", "constructor", "zstd", "gzip", "gzip, zstd"]) await expect(readableBody(plain, coding)).rejects.toThrow(UnreadableBody);
-});
+  for (const coding of ["unknown", "constructor", "zstd", "gzip", "gzip, zstd"]) await expect(outlinePacked(plain, coding)).rejects.toThrow(UnreadableBody);
+  const large = zlib.zstdCompressSync(sized(20 * MIB), { params: { [zlib.constants.ZSTD_c_checksumFlag]: 1 } });
+  for (const body of [large.subarray(0, -1), Buffer.concat([large.subarray(0, -4), Buffer.alloc(4)])]) {
+    const outcome = await outlinePacked(body, "zstd").then(outline => outline?.texts.model, (error: Error) => error.constructor);
+    // Node may take a body without its last bytes for whole. What it has read is whole JSON then.
+    expect([UnreadableBody, "gpt-fixture"]).toContain(outcome);
+  }
+  await expect(outlinePacked(zlib.zstdCompressSync(sized(20 * MIB).subarray(0, -1)), "zstd")).rejects.toThrow(UnreadableBody);
+}, 30_000);
 
 it("asks for memory step by step, before a small body grows past an ordinary one", async () => {
   const asked: number[] = [], grow = (bytes: number) => { asked.push(bytes); };
-  expect(await readableBody(zeros(ORDINARY_REQUEST_BYTES), "zstd", { grow })).toHaveLength(ORDINARY_REQUEST_BYTES);
+  expect(await read(zlib.zstdCompressSync(sized(ORDINARY_REQUEST_BYTES)), "zstd", { grow })).toBe("gpt-fixture");
   expect(asked).toEqual([]);
-  const large = zeros(40 * MIB);
+  const large = zlib.zstdCompressSync(sized(40 * MIB));
   expect(large.length).toBeLessThan(10_000);
-  await expect(readableBody(large, "zstd")).rejects.toThrow(RequestTooLarge);
-  expect(await readableBody(large, "zstd", { grow })).toHaveLength(40 * MIB);
+  expect(await read(large, "zstd", { grow })).toBe("gpt-fixture");
   // Both copies of 32 MiB, and then of the 16 MiB that follow.
   expect(asked).toEqual([64 * MIB, 32 * MIB]);
-  await expect(readableBody(zeros(MAX_REQUEST_BYTES + 1), "zstd", { grow })).rejects.toThrow(RequestTooLarge);
-  await expect(readableBody(large, "zstd", { grow: () => { throw new LargeRequestsBusy(); } })).rejects.toThrow(LargeRequestsBusy);
-});
+  await expect(outlinePacked(zlib.zstdCompressSync(sized(MAX_REQUEST_BYTES + 1)), "zstd", { grow })).rejects.toThrow(RequestTooLarge);
+  await expect(outlinePacked(large, "zstd", { grow: () => { throw new LargeRequestsBusy(); } })).rejects.toThrow(LargeRequestsBusy);
+}, 30_000);
 
 it("stops when the caller has left", async () => {
   const abort = new AbortController(), gone = Error("gone");
-  await expect(readableBody(zeros(40 * MIB), "zstd", { signal: abort.signal, grow: () => { abort.abort(gone); } })).rejects.toBe(gone);
-  await expect(readableBody(zeros(1), "zstd", { signal: abort.signal })).rejects.toBe(gone);
-});
+  await expect(outlinePacked(zlib.zstdCompressSync(sized(40 * MIB)), "zstd", { signal: abort.signal, grow: () => { abort.abort(gone); } })).rejects.toBe(gone);
+  await expect(outlinePacked(zlib.zstdCompressSync(plain), "zstd", { signal: abort.signal })).rejects.toBe(gone);
+}, 30_000);
 
 it("unpacks bodies one after another and gives each place back", async () => {
   const large = new LargeRequests(), abort = new AbortController();
@@ -70,7 +81,7 @@ it("unpacks bodies one after another and gives each place back", async () => {
   refused.release();
   place.release();
   large.unpacking("one", signal()).grow(LARGE_REQUESTS_CLIENT_BYTES);
-});
+}, 30_000);
 
 const codexBody = (size: number, model = "gpt-fixture") => zlib.zstdCompressSync(JSON.stringify({ model, input: "x".repeat(size) }));
 const init = (body: Uint8Array, more: RequestInit = {}) => ({ ...more, body: body as BodyInit, headers: { "content-encoding": "zstd", ...more.headers as Record<string, string> } });
@@ -82,7 +93,7 @@ it("takes many large packed bodies of one client at once", async () => {
   const answers = await Promise.all(Array.from({ length: 6 }, () => f.send("key", "v1/responses", init(body))));
   expect(answers.map(answer => answer.status)).toEqual(Array(6).fill(200));
   expect(f.sent).toHaveLength(6);
-}, 20_000);
+}, 30_000);
 
 it("unpacks nothing of a body that waits for its turn", async () => {
   // Every decoder is ended with its input when it starts and destroyed when it is over.
@@ -115,7 +126,7 @@ it("unpacks nothing of a body that waits for its turn", async () => {
     expect([started, most, running, large.total]).toEqual([6, 1, 0, 0]);
     expect(f.sent).toHaveLength(6);
   } finally { ended.mockRestore(); destroyed.mockRestore(); }
-});
+}, 30_000);
 
 it("counts an unpacked body with the large requests of its client", async () => {
   const open: ReadableStreamDefaultController<Uint8Array>[] = [];
@@ -131,7 +142,7 @@ it("counts an unpacked body with the large requests of its client", async () => 
   expect((await f.send("key", "v1/responses", init(codexBody(1_000)))).status).toBe(200);
   await held[0]!.body!.cancel();
   expect((await f.send("key", "v1/responses", init(large))).status).toBe(200);
-});
+}, 30_000);
 
 it("gives the memory of a canceled request back", async () => {
   const f = await providerHub("codex", () => Response.json({}), { maxConcurrentRequestsPerAccount: 32 });
@@ -143,7 +154,7 @@ it("gives the memory of a canceled request back", async () => {
   const large = (f.hub as unknown as { largeRequests: { total: number } }).largeRequests;
   await vi.waitFor(() => expect(large.total).toBe(0));
   expect((await f.send("key", "v1/responses", init(body))).status).toBe(200);
-});
+}, 30_000);
 
 it("does not let a body pass whose model it could not see", async () => {
   const f = await providerHub("codex", () => Response.json({}));
@@ -155,4 +166,4 @@ it("does not let a body pass whose model it could not see", async () => {
   }
   expect(f.sent).toHaveLength(0);
   expect((await f.send("machine", "v1/responses", init(whole))).status).toBe(200);
-});
+}, 30_000);

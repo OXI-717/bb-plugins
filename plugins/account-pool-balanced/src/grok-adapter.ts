@@ -21,8 +21,8 @@ export function createGrokAdapter(): ProviderAdapter {
     async importAccount() {
       throw new Error("Use Grok sign-in from the Pool settings or add an xAI API key.");
     },
-    parseRequest(body) {
-      const parsed = parseRequestBody(body);
+    parseRequest(body, _headers, _request, outline) {
+      const parsed = parseRequestBody(body, outline);
       return {
         model: parsed.model,
         family: modelFamily(null),

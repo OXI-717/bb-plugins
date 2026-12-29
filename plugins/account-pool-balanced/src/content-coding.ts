@@ -1,43 +1,24 @@
 import zlib from "node:zlib";
-import { COPIES, MAX_REQUEST_BYTES, ORDINARY_REQUEST_BYTES, RequestTooLarge } from "./request-limit.js";
+import { CHUNK_BYTES, outlineBody, outlineInThread, type BodyOutline, type Decoder } from "./body-outline.js";
+import { COUNTED_BYTES } from "./request-limit.js";
 
 /** The body has a coding that Pooler cannot undo, so the rules for its model cannot be checked. */
 export class UnreadableBody extends Error {}
 
-const CHUNK_BYTES = 256 * 1024;
-const DECODERS: Readonly<Record<string, ((options: { chunkSize: number }) => zlib.Gunzip | zlib.BrotliDecompress | zlib.Inflate) | undefined>> = {
-  // Only Node 22.15 and later have it.
-  zstd: zlib.createZstdDecompress, gzip: zlib.createGunzip, "x-gzip": zlib.createGunzip, br: zlib.createBrotliDecompress, deflate: zlib.createInflate,
-};
+const DECODERS: Readonly<Record<string, Decoder>> = { zstd: "createZstdDecompress", gzip: "createGunzip", "x-gzip": "createGunzip", br: "createBrotliDecompress", deflate: "createInflate" };
 
-/**
- * What the caller wrote before it packed the body. For reading only: the provider gets the original bytes.
- * It is unpacked outside the event loop, and not before its `turn`. A few packed bytes can stand for very many, so `grow` is
- * asked for memory, as much as is needed next, before more than an ordinary body is unpacked. Without `grow` only an ordinary one is.
- */
-export async function readableBody(body: Uint8Array, contentEncoding: string | null,
-  { turn, grow, signal }: { turn?: () => Promise<void>; grow?: (bytes: number) => void; signal?: AbortSignal } = {}): Promise<Uint8Array> {
-  const coding = (contentEncoding ?? "").trim().toLowerCase();
-  if (!body.length || !coding || coding === "identity") return body;
-  const create = Object.hasOwn(DECODERS, coding) ? DECODERS[coding] : undefined;
-  if (!create) throw new UnreadableBody();
-  await turn?.();
-  signal?.throwIfAborted();
-  const decoder = create({ chunkSize: CHUNK_BYTES });
+/** What the caller wrote before it packed the body, or null when that is more than is read in the event loop. */
+async function unpackSmall(body: Uint8Array, name: Decoder, signal?: AbortSignal): Promise<Uint8Array | null> {
+  const decoder = zlib[name]({ chunkSize: CHUNK_BYTES });
   const stop = () => { decoder.destroy(); };
   signal?.addEventListener("abort", stop, { once: true });
   const chunks: Uint8Array[] = [];
-  let size = 0, room = ORDINARY_REQUEST_BYTES, taken = 0;
+  let size = 0;
   try {
     decoder.end(body);
     for await (const chunk of decoder as AsyncIterable<Uint8Array>) {
       size += chunk.length;
-      if (size > MAX_REQUEST_BYTES || size > room && !grow) throw new RequestTooLarge();
-      if (size > room) {
-        room = Math.min(room + ORDINARY_REQUEST_BYTES, MAX_REQUEST_BYTES);
-        grow!(COPIES * (room - taken));
-        taken = room;
-      }
+      if (size > COUNTED_BYTES) return null;
       chunks.push(chunk);
     }
   } catch (error) {
@@ -49,5 +30,27 @@ export async function readableBody(body: Uint8Array, contentEncoding: string | n
     decoder.destroy();
   }
   signal?.throwIfAborted();
-  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
+  return Buffer.concat(chunks, size);
+}
+
+/**
+ * What Pooler reads from a packed body; undefined when it is not packed. For reading only: the provider
+ * gets the original bytes. Nothing is unpacked before its `turn`. What turns out to be large is unpacked
+ * and read in a thread, which asks `grow` for memory.
+ */
+export async function outlinePacked(body: Uint8Array, contentEncoding: string | null,
+  { turn, grow, signal }: { turn?: () => Promise<void>; grow?: (bytes: number) => void; signal?: AbortSignal } = {}): Promise<BodyOutline | undefined> {
+  const coding = (contentEncoding ?? "").trim().toLowerCase();
+  if (!body.length || !coding || coding === "identity") return undefined;
+  const decoder = Object.hasOwn(DECODERS, coding) ? DECODERS[coding]! : undefined;
+  // Only Node 22.15 and later have zstd.
+  if (!decoder || !zlib[decoder]) throw new UnreadableBody();
+  await turn?.();
+  signal?.throwIfAborted();
+  const small = await unpackSmall(body, decoder, signal);
+  const outline = small === null ? await outlineInThread(body, decoder, { grow, signal }) : outlineBody(small);
+  // Node reads only the first frame of zstd and takes a broken one for its beginning. The provider
+  // may read more than that, so what is no whole object must not pass as a body without a model.
+  if (outline === null || outline.oddModel) throw new UnreadableBody();
+  return { ...outline, request: undefined };
 }

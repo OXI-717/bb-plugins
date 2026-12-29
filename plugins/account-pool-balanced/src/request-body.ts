@@ -1,24 +1,15 @@
-import { isUtf8 } from "node:buffer";
 import { z } from "zod";
 import type { ModelFamily } from "./contracts.js";
-import { assertFewValues, COUNTED_BYTES } from "./request-limit.js";
+import { outlineBody, type BodyOutline } from "./body-outline.js";
 import { codexLabels, type CodexLabels } from "./codex-usage.js";
-import { codexReplay, type CodexReplay } from "./codex-sse-prefix.js";
+import type { CodexReplay } from "./codex-sse-prefix.js";
 import { modelFamily } from "./quota.js";
 
-/** White space and the byte order mark. */
-const BEFORE_JSON: ReadonlySet<number> = new Set([0x20, 0x09, 0x0a, 0x0d, 0xef, 0xbb, 0xbf]);
-
-/** The JSON object that a caller wrote, or null. No other code parses the JSON of a request to a provider, so the limit for its values holds for all of it. */
-function readObject(source: Uint8Array | string): Record<string, unknown> | null {
-  if (source.length > COUNTED_BYTES) {
-    const bytes = typeof source === "string" ? Buffer.from(source) : source;
-    // Packed and binary bodies are no objects, and their bytes mean nothing here.
-    if (bytes[bytes.findIndex(byte => !BEFORE_JSON.has(byte))] !== 0x7b) return null;
-    assertFewValues(bytes);
-  }
+/** The JSON object in a text inside of a request or its headers. An outline has only short ones. */
+function readObject(text: string | undefined | null): Record<string, unknown> | null {
+  if (text === undefined || text === null) return null;
   try {
-    const value: unknown = JSON.parse(typeof source === "string" ? source : new TextDecoder().decode(source));
+    const value: unknown = JSON.parse(text);
     return isObject(value) ? value : null;
   } catch {
     return null;
@@ -101,25 +92,23 @@ function parseUserId(userId: string): {
   };
 }
 
-export function parseRequestBody(body: Uint8Array): ParsedRequestBody {
-  const request = readObject(body);
-  const chat = request !== null && Array.isArray(request.messages) && !("input" in request) && !("instructions" in request);
-  const model = request?.model ?? null;
-  if (request === null || (model !== null && typeof model !== "string"))
-    return { family: "other", affinityId: null, parentAffinityId: null, chat, forAccount: () => body };
-  // Any other metadata names no conversation. The model still counts.
-  const metadata = isObject(request.metadata) ? request.metadata : {};
-  const user = typeof metadata.user_id === "string" ? parseUserId(metadata.user_id) : null;
+/** `outline`: of a packed body, which goes to the provider as it came. */
+export function parseRequestBody(body: Uint8Array, outline: BodyOutline | null = outlineBody(body)): ParsedRequestBody {
+  if (outline === null || outline.oddModel)
+    return { family: "other", affinityId: null, parentAffinityId: null, chat: outline?.chat ?? false, forAccount: () => body };
+  const { texts, request } = outline;
+  const model = texts.model ?? null;
+  const user = texts["metadata.user_id"] === undefined ? null : parseUserId(texts["metadata.user_id"]);
   return {
     model,
     family: modelFamily(model),
     affinityId: user === null || user.sessionId === null ? null : `session:${user.sessionId}`,
     parentAffinityId: user === null || user.parentSessionId === null ? null : `session:${user.parentSessionId}`,
-    chat,
+    chat: outline.chat,
     forAccount(accountUuid) {
-      const rewritten = accountUuid === null ? null : user?.forAccount(accountUuid) ?? null;
+      const rewritten = accountUuid === null || request === undefined ? null : user?.forAccount(accountUuid) ?? null;
       return rewritten === null ? body
-        : new TextEncoder().encode(JSON.stringify({ ...request, metadata: { ...metadata, user_id: rewritten } }));
+        : new TextEncoder().encode(JSON.stringify({ ...request, metadata: { ...request!.metadata as object, user_id: rewritten } }));
     },
   };
 }
@@ -127,23 +116,22 @@ export function parseRequestBody(body: Uint8Array): ParsedRequestBody {
 export function parseCodexRequestBody(
   body: Uint8Array,
   headers: Headers,
+  outline: BodyOutline | null = outlineBody(body),
 ): ParsedRequestBody {
-  const request = readObject(body);
-  const client = isObject(request?.client_metadata) ? request.client_metadata : null;
-  const readTurn = (value: unknown) => typeof value === "string" ? readObject(value) : null;
-  const headerTurn = readTurn(headers.get("x-codex-turn-metadata"));
-  const bodyTurn = readTurn(client?.["x-codex-turn-metadata"]);
+  const texts = outline?.texts ?? {};
+  const headerTurn = readObject(headers.get("x-codex-turn-metadata"));
+  const bodyTurn = readObject(texts["client_metadata.x-codex-turn-metadata"]);
   const sessionId =
     affinityIdentifier(headers.get("thread-id")) ??
     affinityIdentifier(headerTurn?.thread_id) ??
-    affinityIdentifier(client?.thread_id) ??
+    affinityIdentifier(texts["client_metadata.thread_id"]) ??
     affinityIdentifier(bodyTurn?.thread_id) ??
     affinityIdentifier(headers.get("session-id")) ??
     affinityIdentifier(headers.get("session_id")) ??
     affinityIdentifier(headerTurn?.session_id) ??
-    affinityIdentifier(client?.session_id) ??
+    affinityIdentifier(texts["client_metadata.session_id"]) ??
     affinityIdentifier(bodyTurn?.session_id);
-  const cacheKey = affinityIdentifier(request?.prompt_cache_key);
+  const cacheKey = affinityIdentifier(texts.prompt_cache_key);
   const parentSessionId =
     sessionId === null
       ? null
@@ -152,13 +140,13 @@ export function parseCodexRequestBody(
           bodyTurn?.forked_from_thread_id,
           headers.get("x-codex-parent-thread-id"),
           headerTurn?.parent_thread_id,
-          client?.["x-codex-parent-thread-id"],
+          texts["client_metadata.x-codex-parent-thread-id"],
           bodyTurn?.parent_thread_id,
         ]
           .map(affinityIdentifier)
           .find((value) => value !== null && value !== sessionId) ?? null);
   return {
-    model: request === null ? undefined : typeof request.model === "string" ? request.model : null,
+    model: outline === null ? undefined : texts.model ?? null,
     family: "other",
     affinityId:
       sessionId !== null
@@ -168,8 +156,8 @@ export function parseCodexRequestBody(
           : null,
     parentAffinityId:
       parentSessionId === null ? null : `session:${parentSessionId}`,
-    codex: codexLabels(request),
-    codexReplay: codexReplay(isUtf8(body) ? request : null),
+    codex: codexLabels({ model: texts.model, reasoning: { effort: texts["reasoning.effort"] }, service_tier: texts.service_tier }),
+    codexReplay: outline?.replay ?? { sameRoute: false, otherAccount: false },
     forAccount: () => body,
   };
 }

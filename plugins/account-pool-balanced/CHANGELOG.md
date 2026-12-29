@@ -12,7 +12,7 @@
 
 **Model rules also hold for packed requests** (`zstd`, `gzip`, `br`, `deflate`) of every provider that has them: Claude, Codex, Z.ai, OpenCode Go, NeuralDeep and Grok. `bb harness` packs every Codex body.
 
-- Pooler unpacks a copy to read it, and the provider gets the bytes of the caller. Unpacking runs outside the event loop, one body after another, and keeps to the limits of memory for large requests. A body that cannot be unpacked whole gets 415 `POOL_BODY_CODING`.
+- Pooler unpacks a copy to read it, and the provider gets the bytes of the caller. That happens one body after another and keeps to the limits of memory for large requests. A body of more than 1 MiB is unpacked and read in a thread of its own, so other chats do not wait for it. The thread ends with the request, after 10 seconds at the latest. A body that cannot be unpacked whole gets 415 `POOL_BODY_CODING`.
 - A packed request also keeps its conversation on one account and shows its model in the journal. OpenCode Go sends it to the right address, and NeuralDeep no longer refuses a packed chat.
 - The model of a request is read whatever form its `metadata` has.
 

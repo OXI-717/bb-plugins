@@ -37,10 +37,14 @@ it("takes as many values as the limit says", () => {
   expect(() => parseRequestBody(body(list("1", at + 1), padding))).toThrow(RequestTooComplex);
 });
 
-it("holds for JSON inside of a string as well", () => {
-  const inside = JSON.stringify(`{"x":${list("[]", many)}}`);
-  expect(() => parseRequestBody(Buffer.from(`{"model":"model-one","metadata":{"user_id":${inside}}}`))).toThrow(RequestTooComplex);
-  expect(() => parseCodexRequestBody(Buffer.from(`{"model":"model-one","client_metadata":{"x-codex-turn-metadata":${inside}}}`), new Headers())).toThrow(RequestTooComplex);
+it("does not read JSON inside of a string that is too long to name a conversation", () => {
+  const inside = (count: number) => JSON.stringify(`{"session_id":"s-1","thread_id":"s-1","x":${list("[]", count)}}`);
+  const user = (count: number) => parseRequestBody(Buffer.from(`{"model":"model-one","metadata":{"user_id":${inside(count)}}}`));
+  const turn = (count: number) => parseCodexRequestBody(Buffer.from(`{"model":"model-one","client_metadata":{"x-codex-turn-metadata":${inside(count)}}}`), new Headers());
+  for (const parse of [user, turn]) {
+    expect(parse(10)).toMatchObject({ model: "model-one", affinityId: "session:s-1" });
+    expect(parse(many)).toMatchObject({ model: "model-one", affinityId: null });
+  }
 });
 
 const PATH: Record<typeof MODEL_RULE_PROVIDERS[number] | "kimi", string> = { claude: "claude/v1/messages", codex: "v1/responses", zai: "zai/v1/chat/completions",

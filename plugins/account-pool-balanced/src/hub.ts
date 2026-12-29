@@ -4,7 +4,7 @@ import { acceptsCatalogGzip, acceptsPlainCatalog, CATALOG_FILLS, CATALOG_READERS
 import { catalogKind, MEMORY_FRESH_MS, MEMORY_REFRESH_MS, MEMORY_WAIT_MS, type CatalogMemory } from './catalog-memory.js';
 import { anonymousAnswer, profileRule } from './profile-answers.js';
 import { releaseBody } from './sent-body.js';
-import { readableBody, UnreadableBody } from './content-coding.js';
+import { outlinePacked, UnreadableBody } from './content-coding.js';
 import { isPluginPrincipal, servesPlugins } from './plugin-principal.js';
 import { PluginCheckUnavailable } from './plugin-clients.js';
 import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, MAX_REQUEST_VALUES, readRequestBody, releaseAfter, RequestTooComplex, RequestTooLarge } from './request-limit.js';
@@ -853,7 +853,7 @@ export class AccountPoolHub {
         "Pooler не может распаковать запрос и проверить правила для модели / Pooler cannot unpack the request to check the rules for its model.",
         {"x-bb-pool-error":"POOL_BODY_CODING"});
       if (error instanceof RequestTooComplex) return this.errorResponse(adapter, request, 413,
-        `В запросе больше ${MAX_REQUEST_VALUES} значений JSON, Pooler его не принимает / The request has more than ${MAX_REQUEST_VALUES} JSON values, the most that Pooler takes.`,
+        `Запрос слишком сложный: в нём больше ${MAX_REQUEST_VALUES} значений JSON, или его чтение заняло слишком много времени / The request is too complex: it has more than ${MAX_REQUEST_VALUES} JSON values, or reading it took too long.`,
         {"x-bb-pool-error":"POOL_REQUEST_TOO_COMPLEX"});
       if (!(error instanceof RequestTooLarge)) throw error;
       const limit = MAX_REQUEST_BYTES / 1024 / 1024;
@@ -1541,23 +1541,19 @@ export class AccountPoolHub {
     const affinityHost = affinityHostOf(hostId, projectId, purpose, accountScope);
     const audience: Audience = isExternalClient(hostId) || isPluginPrincipal(hostId) ? "key" : "bb";
     // What is unpacked here is gone once it has been read.
-    const unpacking = this.largeRequests.unpacking(hostId, request.signal);
+    const { signal: reading, release: readingOver } = linkSignals(request.signal, this.stopped.signal);
+    const unpacking = this.largeRequests.unpacking(hostId, reading);
     let parsed;
     try {
-      const unpacked = modelRulesApply(adapter.provider)
-        ? await readableBody(body, request.headers.get("content-encoding"), { ...unpacking, signal: request.signal }) : body;
-      parsed = adapter.parseRequest(unpacked, request.headers, request);
-      if (unpacked !== body) {
-        // Node reads only the first frame of zstd and takes a broken one for its beginning. The provider
-        // may read more than that, so what is no whole object must not pass as a body without a model.
-        if (parsed.model === undefined) throw new UnreadableBody();
-        // The provider gets what the caller packed.
-        parsed = { ...parsed, forAccount: () => body };
-      }
+      const outline = modelRulesApply(adapter.provider)
+        ? await outlinePacked(body, request.headers.get("content-encoding"), { ...unpacking, signal: reading }) : undefined;
+      parsed = adapter.parseRequest(body, request.headers, request, outline);
     } catch (error) {
-      if (!request.signal.aborted) throw error;
-      return this.errorResponse(adapter, request, 499, "Account Pooler request was canceled.", {"x-bb-pool-error":"POOL_REQUEST_CANCELED"});
-    } finally { unpacking.release(); }
+      if (request.signal.aborted)
+        return this.errorResponse(adapter, request, 499, "Account Pooler request was canceled.", {"x-bb-pool-error":"POOL_REQUEST_CANCELED"});
+      if (!reading.aborted) throw error;
+      return this.errorResponse(adapter, request, 503, "Account Pooler stopped accepting requests.", {"x-bb-pool-error":"POOL_SHUTTING_DOWN","retry-after":"1"});
+    } finally { unpacking.release(); readingOver(); }
     const refusal = adapter.guardRequest?.(request, parsed.wire);
     if (refusal) return refusal;
     const family = parsed.family;
