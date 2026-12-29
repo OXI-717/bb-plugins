@@ -37,6 +37,8 @@ export type PoolAccount = AccountSummary & {
   closedChats?: { open: number; lasting: number };
   /** Sessions whose end nobody confirmed. */
   stuckSessions?: number;
+  /** Unconfirmed sessions leave no place for others. */
+  stuckAll?: boolean;
   /** The account was prepared here and has never worked. */
   awaitsSignIn?: boolean;
 };
@@ -79,12 +81,14 @@ function buildNativeSummary(native: NativeAccount, resolved: Copy): PoolAccount 
     inFlight: native.active, queuedRequests: native.queued, concurrencyLimit: native.maxConcurrentSessions ?? 1,
     status: "ready", eligible: false,
   };
+  // An unconfirmed session holds its own place only. The account stands still once none is left, or where the server says so.
+  const stopped = native.uncertain >= summary.concurrencyLimit || native.heldByStop === true;
   return {
     ...summary, native,
     // The server names an account without a name in Russian.
     label: native.label ?? defaultName,
     // As for every provider, an account whose places are all taken works: the others wait in its queue.
-    eligible: summary.eligible || (summary.enabled && native.admission?.state === "slots-full" && !native.uncertain),
+    eligible: summary.eligible || (summary.enabled && native.admission?.state === "slots-full" && !stopped),
     ...(failed && !fiveHour && !weekly ? { quotaCollection: "error" as const } : {}),
     quotaStale: { fiveHour: !!fiveHour && (failed || fiveHour.stale), weekly: !!weekly && (failed || weekly.stale) },
     limits: { other: 1, fiveHour: fiveHour?.limit ?? 1, weekly: weekly?.limit ?? 1 },
@@ -97,7 +101,7 @@ function buildNativeSummary(native: NativeAccount, resolved: Copy): PoolAccount 
     opensAt: native.admission?.opensAt ?? null, capsBothWindows: true,
     ...(native.uncertain ? { notice: resolved.nativeView.uncertainNotice(native.uncertain) } : {}),
     ...(native.quotaStatus?.error ? { quotaReason: quotaReason(native.quotaStatus, resolved) } : {}),
-    stuckSessions: native.uncertain, manualEmail: true, exitScope: "account",
+    stuckSessions: native.uncertain, stuckAll: native.uncertain > 0 && stopped, manualEmail: true, exitScope: "account",
     awaitsSignIn: !summary.enabled && observedAt === null && summary.lastUsedAt === null,
   };
 }

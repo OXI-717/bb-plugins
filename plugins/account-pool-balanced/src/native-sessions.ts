@@ -103,13 +103,25 @@ function externalTaskScope(caller:NativeCaller,executor:Executor){
   // Their launch claim is checked on the executor host, never trusted as sent.
   return caller.threadId===undefined&&caller.projectId!==null&&caller.hostId.startsWith('external_')&&!executor.execution&&!executor.unlock;
 }
+const unlockUnfinished=({unlock}:Pick<Lease,'unlock'>)=>unlock!==undefined&&unlock.state!=='completed';
+const sameChat=(a:Pick<Lease,'caller'>,b:Pick<Lease,'caller'>)=>a.caller.threadId!==undefined&&a.caller.threadId===b.caller.threadId;
+/** What the rules of a lane need to know about a lease. */
+type Held=Pick<Lease,'kind'|'executor'|'caller'|'state'|'unlock'>;
+/** Who holds the whole account against this lease. An unconfirmed task holds only its own place, unless its
+ * unlock has not ended. Diagnostics and unlocks run alone, so for them any unconfirmed stop is in the way. */
+function exclusiveHold(lease:Pick<Lease,'kind'|'executor'>,account:readonly Held[]):'uncertain'|'diagnostic'|undefined{
+  const alone=lease.kind==='diagnostic'||lease.executor.unlock!==undefined;
+  if(account.some(l=>l.state==='uncertain'&&(l.kind==='catalog'?lease.kind!=='task':alone||l.kind==='diagnostic'||unlockUnfinished(l))))return 'uncertain';
+  return account.some(l=>l.kind==='diagnostic'&&l.state==='active')?'diagnostic':undefined;
+}
 /** Same value the launcher writes into its receipt: one hash of the executor identity. */
 function poolScope(executor:Executor){
   return createHash('sha256').update(JSON.stringify([executor.hostId,executor.id,executor.accountId])).digest('hex');
 }
-function reconcileBinding(lease:Lease,now:number):{binding:NativeTaskProcess;external:boolean}|undefined{
+/** `interrupted`: only a restart made the session unconfirmed. Its process is asked about before the term of its owner ends. */
+function reconcileBinding(lease:Lease,now:number,interrupted=false):{binding:NativeTaskProcess;external:boolean}|undefined{
   if(lease.kind==='catalog')return lease.catalogProcess?{binding:lease.catalogProcess,external:false}:undefined;
-  if(lease.kind!=='task'||lease.deadline>now||(lease.unlock&&lease.unlock.state!=='completed'))return undefined;
+  if(lease.kind!=='task'||(lease.deadline>now&&!interrupted)||unlockUnfinished(lease))return undefined;
   // The two bindings never substitute for each other: a stored thread binding
   // under an external caller stays unverifiable, as it always was.
   if(lease.externalTaskProcess)return externalTaskScope(lease.caller,lease.executor)?{binding:lease.externalTaskProcess,external:true}:undefined;
@@ -1395,12 +1407,12 @@ export class NativeSessions {
     const now=this.now(),accountId=executor.accountId;
     const lane=this.state.leases.filter(l=>l.executor.accountId===accountId&&l.kind!=='catalog'&&(l.state!=='queued'||l.deadline>now))
       .map(l=>({...l,state:this.effectiveState(l,now)}));
-    if(lane.some(l=>l.state==='uncertain'||(l.kind==='diagnostic'&&l.state==='active')))return false;
-    const {active,capacity}=this.occupancy({kind:'task',executor,caller},lane);
-    if(!ahead)return active<capacity;
+    if(exclusiveHold({kind:'task',executor},lane))return false;
+    const {used,capacity}=this.occupancy({kind:'task',executor,caller},lane);
+    if(!ahead)return used<capacity;
     const planned=[...this.plans.values()].filter(plan=>plan.accountId===accountId&&plan.until>now&&plan.threadId!==caller.threadId&&
       !lane.some(l=>l.caller.threadId===plan.threadId)).length;
-    return active+lane.filter(l=>l.state==='queued').length+planned<capacity;
+    return used+lane.filter(l=>l.state==='queued'&&!exclusiveHold(l,lane)).length+planned<capacity;
   }
   /** One answer for an ordinary session, for the owner and the interface. */
   private accountAdmission(executor:Executor,chat?:{projectId:string|null;begun:boolean},group?:NativeModelGroup|null):NativeAccountAdmission{
@@ -1411,7 +1423,7 @@ export class NativeSessions {
     const best=group!==undefined||!('groups' in groups)?undefined:each.reduce((a,b)=>closedRank(b.verdict)<closedRank(a.verdict)?b:a);
     const {state,opensAt,closedBy}=best?.verdict??judge(group),models={...(group&&each.length?{group}:{}),...groups};
     if(state==='exhausted'||state==='reserve-only'||state==='schedule')return {state,opensAt,closedBy,...models};
-    // An unconfirmed stop holds the whole account and counts as a full one.
+    // An unconfirmed diagnostic holds the whole account and counts as a full one.
     if(!this.hasRoom(executor,{hostId:executor.hostId,projectId:null},false))return {state:'slots-full',opensAt:null,closedBy:null,...models};
     return {state,opensAt:null,closedBy:null,...models};
   }
@@ -1803,15 +1815,17 @@ export class NativeSessions {
   }
   /** The limit this lease meets in its lane: the whole account for a priority
    * thread, otherwise the share without the reserve. Ordinary leases never grow past
-   * that share, so active priority leases and free slots together are at least the
-   * reserve: while fewer priority leases than that are active, the next one finds a slot. */
-  private occupancy(lease:Pick<Lease,'kind'|'executor'|'caller'>,lane:ReadonlyArray<Pick<Lease,'kind'|'executor'|'caller'|'state'>>){
-    const active=lane.filter(l=>l.state==='active');
-    if(lease.kind==='catalog')return {active:active.length,capacity:1};
+   * that share, so priority leases that hold a slot and free slots together are at least the
+   * reserve: while fewer priority leases than that hold one, the next one finds a slot.
+   * `used` counts an unconfirmed session too: nobody knows that its process has ended. */
+  private occupancy(lease:Pick<Lease,'kind'|'executor'|'caller'>,lane:readonly Held[]){
+    const holding=lane.filter(l=>l.state!=='queued');
+    const count=(leases:readonly Held[],capacity:number)=>({used:leases.length,active:leases.filter(l=>l.state==='active').length,capacity});
+    if(lease.kind==='catalog')return count(holding,1);
     const {accountId}=lease.executor;
     const total=this.accountCapacity(accountId),reserved=this.reservedSlots(accountId);
-    if(!reserved||active.length>=total||this.isPriority(lease))return {active:active.length,capacity:total};
-    return {active:active.filter(l=>!this.isPriority(l)).length,capacity:total-reserved};
+    if(!reserved||holding.length>=total||this.isPriority(lease))return count(holding,total);
+    return count(holding.filter(l=>!this.isPriority(l)),total-reserved);
   }
   /** Places in the lease table kept for reserved slots that priority threads can
    * still claim, one per thread: a full queue of ordinary waiters must not turn them away. */
@@ -1825,18 +1839,17 @@ export class NativeSessions {
   }
   /** Bounded, classification-only view of why a lease is not active.
    * Mirrors the admission lane logic; never includes host, thread or caller data. */
-  private queueView(lease:Pick<Lease,'kind'|'executor'|'caller'>&Partial<Pick<Lease,'state'|'createdAt'>>,leases:ReadonlyArray<Pick<Lease,'kind'|'executor'|'caller'|'state'>>=this.state.leases):NativeAdmissionView{
+  private queueView(lease:Pick<Lease,'kind'|'executor'|'caller'>&Partial<Pick<Lease,'state'|'createdAt'>>,leases:readonly Held[]=this.state.leases):NativeAdmissionView{
     const same=leases.filter(l=>l.executor.accountId===lease.executor.accountId);
     const catalog=lease.kind==='catalog';
     const lane=same.filter(l=>(l.kind==='catalog')===catalog);
-    const {active,capacity}=this.occupancy(lease,lane);
+    const {used,active,capacity}=this.occupancy(lease,lane);
     const uncertain=same.filter(l=>l.state==='uncertain').length;
     const diagnostic=same.filter(l=>l.kind==='diagnostic'&&l.state==='active').length;
-    // Uncertain and diagnostic holds block even with free capacity; a full lane
-    // blocks before queue order matters.
-    const blockedUncertain=same.some(l=>l.state==='uncertain'&&(l.kind!=='catalog'||catalog));
-    const reason:NativeWaitReason=blockedUncertain?'uncertain':diagnostic>0?'diagnostic':
-      active>=capacity?'account-capacity':'queued-ahead';
+    // An exclusive hold blocks even with free capacity; a full lane blocks before queue
+    // order matters. Without a running session in it, only a confirmed stop makes room.
+    const stopUnconfirmed=lease.state==='uncertain'||lane.some(l=>l.state==='uncertain'&&sameChat(l,lease))||(used>=capacity&&active===0);
+    const reason:NativeWaitReason=exclusiveHold(lease,same)??(stopUnconfirmed?'uncertain':used>=capacity?'account-capacity':'queued-ahead');
     const {state,createdAt}=lease,pause=state!==undefined&&createdAt!==undefined&&this.pausedLease({...lease,state,createdAt})?this.pauses.active(lease.executor.hostId):null;
     return {reason:pause?'paused':reason,active,capacity,uncertain,diagnostic,...(pause?{pausedUntil:pause.until}:{})};
   }
@@ -1864,7 +1877,7 @@ export class NativeSessions {
       .filter(lease=>lease.state!=='queued'||lease.deadline>now)
       .map(lease=>({id:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,kind:lease.kind,
         state:lease.state==='active'&&lease.deadline<=now?'uncertain' as const:lease.state,
-        createdAt:lease.createdAt,executor:lease.executor,caller:lease.caller}));
+        createdAt:lease.createdAt,executor:lease.executor,caller:lease.caller,unlock:lease.unlock}));
     // Only a reason may reflect shared blockers. Never count or serialize
     // the other projects' leases, even when they occupy the same account.
     const leases=projectId===undefined?projected:projected.filter(l=>
@@ -1877,13 +1890,20 @@ export class NativeSessions {
         ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
     },()=>now);
     const accounts=view.accounts.map(account=>{
-      const row={...account,...this.budgetView(account.accountId,undefined,projectId)},{accountId}=account;
+      const {accountId}=account,held=projectId===undefined&&this.heldByStop(accountId,projected);
+      const row={...account,...(held?{heldByStop:true as const}:{}),...this.budgetView(accountId,undefined,projectId)};
       return {...row,summary:{...projectId===undefined?this.closedChats(accountId):{},...nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
         proxy:this.poolHost!==null&&!this.hasOwnExit(accountId)&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})}};
     });
     markReserves(accounts.map(({summary})=>summary),now);
     const pauses=projectId===undefined?this.pausedMachines():[];
     return {...view,accounts,...(pauses.length?{pauses}:{}),selectionRevision:this.selectionRevision()};
+  }
+  /** An unconfirmed diagnostic or unlock is in the way of every new chat. On a machine that unlocks by itself, any
+   * unconfirmed session is, so the account stands still when all its machines are of that kind. */
+  private heldByStop(accountId:string,leases:readonly Held[]){
+    const own=this.state.executors.filter(e=>e.accountId===accountId),on=own.filter(e=>e.enabled),same=leases.filter(l=>l.executor.accountId===accountId);
+    return (on.length?on:own).every(executor=>exclusiveHold({kind:'task',executor},same)==='uncertain');
   }
   /** With a project: as a new chat of that project meets the account, on the machine where it has the better role. */
   private budgetView(accountId:string,group?:NativeModelGroup|null,projectId?:string){
@@ -2234,7 +2254,27 @@ export class NativeSessions {
     return {state:(await this.checkStopped(leaseId, verify, scope)).state};
   }
 
+  /** A restart cut these sessions off and nobody has claimed them since: the machines that can tell about them. */
+  private unclaimed(lease:Lease){return this.awaitsOwner(lease)&&!this.contact.has(lease.id);}
+  /** Asks each machine about the sessions that the restart interrupted, without waiting for their terms to end.
+   * A machine that has not answered yet is not asked twice, and holds up none of the others.
+   * Resolves to the number of released places; `left` is false once nothing is to be asked any more. */
+  checkInterrupted(verify:NativeStopVerifier):{left:boolean;done:Promise<number>}{
+    const now=this.now();
+    const hosts=new Set(this.state.leases.filter(l=>this.unclaimed(l)&&reconcileBinding(l,now,true)).map(l=>l.executor.hostId));
+    if(this.reconcileClosed||!hosts.size)return {left:false,done:Promise.resolve(0)};
+    const asked=[...hosts].filter(hostId=>!this.askingHosts.has(hostId)).map(async hostId=>{
+      this.askingHosts.add(hostId);
+      try{return await this.reconcile(verify,lease=>lease.executor.hostId===hostId&&this.unclaimed(lease));}
+      finally{this.askingHosts.delete(hostId);}
+    });
+    return {left:true,done:Promise.all(asked).then(counts=>counts.reduce((sum,count)=>sum+count,0))};
+  }
+  private askingHosts=new Set<string>();
   async reconcileNativeProcesses(verify:NativeStopVerifier,leaseId?:string,scope?:NativeThreadScope){
+    return this.reconcile(verify,lease=>leaseId===undefined||lease.id===leaseId,leaseId,scope);
+  }
+  private async reconcile(verify:NativeStopVerifier,wanted:(lease:Lease)=>boolean,leaseId?:string,scope?:NativeThreadScope){
     const scopeMatches = () => {
       if (!scope) return true;
       const current = this.inspectThread(scope);
@@ -2243,8 +2283,8 @@ export class NativeSessions {
     const needsCheck=await this.enqueue(async()=>{
       const now=this.now();
       return scopeMatches() && this.state.leases.some(lease=>
-        (leaseId===undefined||lease.id===leaseId)&&
-        (lease.state==='uncertain'||(lease.state==='active'&&lease.deadline<=now))&&reconcileBinding(lease,now));
+        wanted(lease)&&
+        (lease.state==='uncertain'||(lease.state==='active'&&lease.deadline<=now))&&reconcileBinding(lease,now,this.unclaimed(lease)));
     });
     if(!needsCheck||this.reconcileClosed)return 0;
     // Persist the expiry transition before taking evidence from the assigned host.
@@ -2252,8 +2292,9 @@ export class NativeSessions {
       if (!scopeMatches()) return [];
       const now=this.now();
       return this.state.leases.flatMap(lease=>{
-        const target=lease.state==='uncertain'&&(leaseId===undefined||lease.id===leaseId)?reconcileBinding(lease,now):undefined;
-        return target?[{id:lease.id,kind:lease.kind,sessionId:lease.sessionId,deadline:lease.deadline,
+        const early=this.unclaimed(lease);
+        const target=lease.state==='uncertain'&&wanted(lease)?reconcileBinding(lease,now,early):undefined;
+        return target?[{id:lease.id,early,kind:lease.kind,sessionId:lease.sessionId,deadline:lease.deadline,
           hostId:lease.executor.hostId,binding:structuredClone(target.binding),external:target.external,
           caller:structuredClone(lease.caller),poolScope:poolScope(lease.executor)}]:[];
       });
@@ -2284,8 +2325,11 @@ export class NativeSessions {
           const outcome=outcomes.get(lease.id);
           if(!outcome)continue;
           const {candidate:evidence,reason}=outcome;
+          // Before the end of its term only a proven stop counts, and only while the owner stays silent: any other
+          // answer changes nothing. A claim need not move the deadline, so the deadline alone would not show it.
+          if(evidence.early&&(reason!==null||this.contact.has(lease.id)))continue;
           // The lease must still be the one the host was asked about.
-          const target=reconcileBinding(lease,now);
+          const target=reconcileBinding(lease,now,evidence.early);
           if(lease.state!=='uncertain'||lease.kind!==evidence.kind||lease.sessionId!==evidence.sessionId||
             lease.deadline!==evidence.deadline||lease.executor.hostId!==evidence.hostId||!sameCaller(lease.caller,evidence.caller)||
             poolScope(lease.executor)!==evidence.poolScope||!target||target.external!==evidence.external||
@@ -2457,8 +2501,7 @@ export class NativeSessions {
         if(!reservation||reservation.sessionId||executor.id!==reservation.input.executorId||executor.accountId!==reservation.input.accountId||executor.hostId!==reservation.input.hostId)
           throw new NativeSessionError(403,'native-diagnostic-consumed');
         if(this.state.leases.some(l=>l.executor.accountId===executor.accountId)){
-          const blocker=this.state.leases.find(l=>l.executor.accountId===executor.accountId);
-          throw new NativeSessionError(409,'native-diagnostic-busy',blocker?{admission:this.queueView(blocker)}:undefined);
+          throw new NativeSessionError(409,'native-diagnostic-busy',{admission:this.queueView({kind:'diagnostic',executor,caller})});
         }
         reservation.sessionId=input.sessionId;
       }
@@ -2531,15 +2574,15 @@ export class NativeSessions {
     const same=this.state.leases.filter(l=>l.executor.accountId===lease.executor.accountId);
     const catalog=lease.kind==='catalog';
     const lane=same.filter(l=>(l.kind==='catalog')===catalog);
-    const {active,capacity}=this.occupancy(lease,lane);
-    // An unconfirmed catalog process must not block model work. Keep discovery
-    // quarantined until it is stopped and preserve account-wide task/diagnostic holds.
-    const exclusive=same.some(l=>(l.state==='uncertain'&&(l.kind!=='catalog'||catalog))||
-      (l.kind==='diagnostic'&&l.state==='active'));
-    // Waiters created at capacity 1 may already share a thread with an active task.
-    const ready=lane.filter(l=>l.state==='queued'&&!this.guardWaiting.has(l.id)&&!this.pausedLease(l)&&!this.quotaRefusal(l)&&(
+    const {used,capacity}=this.occupancy(lease,lane);
+    // An unconfirmed catalog process must not block model work, nor an unconfirmed task
+    // the other places. Its own place stays taken, and discovery waits for its own stop.
+    const exclusive=exclusiveHold(lease,same)!==undefined;
+    // Waiters created at capacity 1 may already share a thread with a task that holds a place.
+    // One that must run alone keeps nobody behind it while an unconfirmed stop is in its way.
+    const ready=lane.filter(l=>l.state==='queued'&&!exclusiveHold(l,same)&&!this.guardWaiting.has(l.id)&&!this.pausedLease(l)&&!this.quotaRefusal(l)&&(
       l.kind!=='task'||l.caller.threadId===undefined||
-      !lane.some(task=>task.state==='active'&&task.kind==='task'&&task.caller.threadId===l.caller.threadId)
+      !lane.some(task=>task.state!=='queued'&&task.kind==='task'&&sameChat(task,l))
     ));
     // Priority threads go first, in their own order. Without any this is plain FIFO.
     const next=ready.find(l=>this.isPriority(l))??ready[0];
@@ -2548,7 +2591,7 @@ export class NativeSessions {
     // leaves without a lease to release. A poll proves that the client knows the lease.
     // Until then nothing may start, and the waiter lapses like any other.
     const confirmed=lease.kind!=='catalog'||lease.catalogProcess!==undefined||input.action==='poll';
-    if(lease.state==='queued'&&confirmed&&!guardPending&&!exclusive&&active<capacity&&next===lease){
+    if(lease.state==='queued'&&confirmed&&!guardPending&&!exclusive&&used<capacity&&next===lease){
       lease.state='active';this.event(lease,'active');this.used(lease);
     }
     if(lease.state==='active'&&caller.threadId!==undefined){this.passed.delete(caller.threadId);this.pauses.forget(caller.threadId);}
@@ -2591,19 +2634,19 @@ export class NativeSessions {
   private waitingForRoom(accountId:string){
     const now=this.now();
     const same=this.state.leases.filter(l=>l.executor.accountId===accountId);
-    // An unconfirmed stop or a probe holds the whole account: another free slot would not help.
-    if(same.some(l=>l.kind!=='catalog'&&(this.effectiveState(l,now)==='uncertain'||(l.kind==='diagnostic'&&l.state==='active'))))return 0;
-    const lane=same.filter(l=>l.kind!=='catalog');
+    const lane=same.filter(l=>l.kind!=='catalog').map(l=>({...l,state:this.effectiveState(l,now)}));
     const held=[...this.heldForRoom.values()].filter(entry=>entry.executor.accountId===accountId&&!this.paused(entry.executor)&&this.stillHeld(entry)).filter(({executor})=>{
-      const {active,capacity}=this.occupancy({kind:'task',executor,caller:{hostId:executor.hostId,projectId:null}},lane);
-      return active>=capacity;
+      // Where something holds the whole account, another free slot would not help.
+      if(exclusiveHold({kind:'task',executor},lane))return false;
+      const {used,capacity}=this.occupancy({kind:'task',executor,caller:{hostId:executor.hostId,projectId:null}},lane);
+      return used>=capacity;
     }).length;
     return held+lane.filter(l=>{
       if(l.state!=='queued'||l.kind!=='task'||l.deadline<=now||this.guardWaiting.has(l.id)||this.pausedLease(l)||this.quotaRefusal(l))return false;
       // Another session of the same chat is in its way, not a missing slot.
-      if(l.caller.threadId!==undefined&&lane.some(o=>o!==l&&o.state==='active'&&o.caller.threadId===l.caller.threadId))return false;
-      const {active,capacity}=this.occupancy(l,lane);
-      return active>=capacity;
+      if(exclusiveHold(l,lane)||lane.some(o=>o!==l&&o.state!=='queued'&&sameChat(o,l)))return false;
+      const {used,capacity}=this.occupancy(l,lane);
+      return used>=capacity;
     }).length;
   }
   /** Can this session be asked at all? Never without a BB turn to ask about, never one whose launcher
@@ -2691,6 +2734,8 @@ export class NativeSessions {
         throw new NativeSessionError(403,'native-unlock-denied');
       this.validateExecution(executor);
       if(lease.unlock)throw new NativeSessionError(409,'native-unlock-already-issued');
+      if(exclusiveHold(lease,this.state.leases.filter(l=>l!==lease&&l.executor.accountId===lease.executor.accountId)))
+        throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
       lease.unlock={requestId:randomUUID(),deadline:Math.min(lease.deadline,this.now()+25_000),state:'issued'};
       return structuredClone(lease.unlock);
     });
@@ -2772,10 +2817,8 @@ export class NativeSessions {
       // This implementation supports the fixed Linux host profile only. Prepared
       // Secret Service bindings must never be silently downgraded to this path.
       this.validateDiagnosticRuntime(executor);
-      if(this.state.leases.some(l=>l.executor.accountId===input.accountId)){
-        const blocker=this.state.leases.find(l=>l.executor.accountId===input.accountId);
-        throw new NativeSessionError(409,'native-diagnostic-busy',blocker?{admission:this.queueView(blocker)}:undefined);
-      }
+      if(this.state.leases.some(l=>l.executor.accountId===input.accountId))
+        throw new NativeSessionError(409,'native-diagnostic-busy',{admission:this.queueView({kind:'diagnostic',executor,caller})});
     };
     if(this.diagnostics.size>=32)return result('not-started');
     try{await this.serial(check);}catch(error){if(error instanceof NativeSessionError&&error.code==='native-diagnostic-runtime-unavailable')return result('runtime-unavailable');throw error;}

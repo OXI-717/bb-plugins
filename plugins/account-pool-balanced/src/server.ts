@@ -34,6 +34,7 @@ import { EgressDecisions, conversationScope } from "./egress-decisions.js";
 import type { HttpScopeEnforcementSource } from './http-scope-acceptance.js';
 import { ADDITIONAL_BUDGET_PROVIDERS } from './provider-budget.js';
 import {nativeReadiness} from './native-readiness.js';
+import {watchInterrupted} from './native-interrupted.js';
 import {NativeSessions,NativeSessionError,NATIVE_POLL_MS,NATIVE_REQUEST_MS,nativeHttp} from './native-sessions.js';
 import { RequestJournal } from "./request-journal.js";
 import { configVpnOnly, parseVpnOnly, separateVpnOnly, VPN_ONLY_KEY } from "./vpn-only-store.js";
@@ -544,12 +545,16 @@ export function createAccountPoolPlugin(
       })};
     };
     const nativeSummaries=async()=>(await nativeAccountsWithQuota()).accounts.flatMap(({summary})=>summary?[summary]:[]);
+    const reconciled=(count:number)=>bb.log.info('Account Pooler reconciled stopped native leases '+JSON.stringify({count}));
+    const reconcileFailed=()=>bb.log.warn('Account Pooler native reconciliation unavailable.');
+    // Sessions that the last restart cut off do not wait for the timer below.
+    bb.onDispose(watchInterrupted(()=>nativeSessions.checkInterrupted(verifyNativeStopped),reconciled,reconcileFailed));
     let nativeReconcileInFlight:Promise<void>|null=null;
     const nativeReconcileTimer=setInterval(()=>{
       if(nativeReconcileInFlight)return;
       nativeReconcileInFlight=nativeSessions.reconcileNativeProcesses(verifyNativeStopped).then(count=>{
-        if(count)bb.log.info('Account Pooler reconciled stopped native leases '+JSON.stringify({count}));
-      }).catch(()=>bb.log.warn('Account Pooler native reconciliation unavailable.'))
+        if(count)reconciled(count);
+      }).catch(reconcileFailed)
         .finally(()=>{nativeReconcileInFlight=null;});
     },15_000);
     nativeReconcileTimer.unref();

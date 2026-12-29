@@ -101,7 +101,7 @@ describe('external task leases',()=>{
     expect(await sessions.reconcileNativeProcesses(local)).toBe(0);
     expect(await sessions.checkStopped(leaseId,local)).toEqual({state:'kept',reason});
     expect(await sessions.uncertainLeases()).toMatchObject([{leaseId,reason}]);
-    // The whole account stays blocked while the stop is unconfirmed.
+    // Its place, here the only one, stays taken while the stop is unconfirmed.
     const waiting=await (await post(sessions,acquire(),external)).json();
     expect(waiting).toMatchObject({state:'queued',wait:{reason:'uncertain',uncertain:1}});
   });
@@ -269,8 +269,10 @@ describe('external task leases',()=>{
     const restarted=await restart();
     const verify=verdict({verdict:'kept',reason:'unit-active'});
     restarted.verifyExternalTask=verify;
+    // Its machine is asked, but only a stop would count before the end of the term.
     expect(await restarted.checkStopped(leaseId,local)).toEqual({state:'kept',reason:'lease-not-expired'});
-    expect(verify).not.toHaveBeenCalled();
+    expect(verify).toHaveBeenCalledOnce();
+    verify.mockClear();
     // A restarted controller cannot rebind the session to a new process.
     for(const changed of [{...launch,controllerPid:23457},{...launch,unit:launch.unit.replace('0123','4567')},
       {...launch,bootId:'7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5'},{...launch,pidNamespace:'pid:[4026531999]'}]){

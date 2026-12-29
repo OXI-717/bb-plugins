@@ -373,7 +373,7 @@ function statusPresentation(
       dot: "bg-warning",
     };
   }
-  if (account.status === "ready" && account.stuckSessions) return { label: t.error, dot: "bg-destructive" };
+  if (account.status === "ready" && account.stuckAll) return { label: t.error, dot: "bg-destructive" };
   if (account.status === "ready" && !account.eligible)
     return {
       label:
@@ -1713,7 +1713,12 @@ function AccountPoolSettings() {
   const stuck = status?.uncertainNativeLeases ?? [];
   const ownsLease = (account: PoolAccount, lease: (typeof stuck)[number]) =>
     !!account.native?.executors.some(executor => executor.id === lease.executorId);
-  const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} checking={leaseCheck}
+  const executorHosts = new Map(nativeAccounts?.accounts.flatMap(({ executors }) => executors.map(({ id, hostId }) => [id, hostId])));
+  const leaseMachine = (executorId: string) => {
+    const hostId = executorHosts.get(executorId);
+    return hostId && (status?.hosts.find(host => host.hostId === hostId)?.hostName ?? hostId);
+  };
+  const stuckPlaces = (leases: typeof stuck) => <NativeStuckPlaces leases={leases} machine={leaseMachine} checking={leaseCheck}
     check={leaseId => void checkNativeStopped(leaseId)}
     release={leaseId => { setLeaseNotice(null); setLeaseRelease(leaseId); }} />;
   const chatsChanged = nativeChatsRevision(nativeAccounts);
