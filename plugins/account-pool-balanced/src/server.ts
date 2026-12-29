@@ -99,7 +99,7 @@ import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
 import { closedByProjectsText, registerPluginRoute } from "./plugin-route.js";
-import { PluginClients } from "./plugin-clients.js";
+import { PluginClients, type PluginAccess } from "./plugin-clients.js";
 import { isPluginPrincipal } from "./plugin-principal.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { BrowserExitHost } from "./browser-exit-host.js";
@@ -699,7 +699,7 @@ export function createAccountPoolPlugin(
       catalogMemory: new CatalogMemory(now),
       onClientLimit: event => bb.log.info('Account Pooler client limit ' + JSON.stringify(event)),
       isMachineToken: token => hubTokens.isMachineCredential(token),
-      admitPlugin: principal => pluginClients.admit(principal),
+      admitPlugin: (principal, provider) => pluginAccess(principal, provider),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
       getSettings: () => currentSettings,
       upstreamHosts,
@@ -815,6 +815,13 @@ export function createAccountPoolPlugin(
     }
     /** The external pool that serves Codex here now: pinned, or connected on the settings page. */
     const externalCodex = () => remote ?? (subscription?.engaged() ? subscription : null);
+    // Decides for a route and for every request with the key of a plugin. The other reasons for which a route
+    // is unavailable (no account, limits, network, a pause) the hub checks itself, for a plugin as for a chat.
+    const pluginAccess = async (principal: string, provider: PoolProvider): Promise<PluginAccess | null> => {
+      const [plugin, routed] = await Promise.all([pluginClients.admit(principal), operations.isRoutingEnabled(provider)]);
+      // With an external pool the local Codex accounts serve nobody, and a plugin has no way to the other pool.
+      return plugin && { ...plugin, closed: provider === "codex" && externalCodex() ? "external-pool" : routed ? null : "routing-disabled" };
+    };
     const retryProviders:Readonly<Record<string,PoolProvider>>={
       codex:'codex','claude-code':'claude','acp-oxi-cursor':'cursor',
       'acp-oxi-devin-pool':'devin','acp-opencode-zai':'zai',
@@ -1214,10 +1221,10 @@ export function createAccountPoolPlugin(
     // One line for as long as the reason stays the same: a plugin asks again and again.
     const closedByProjects = new Map<string, string | null>();
     registerPluginRoute(bb, {
-      // With an external pool the local Codex accounts serve nobody, and a plugin has no way to the other pool.
       canServe: async (provider, principal) => {
-        if (provider === "codex" && externalCodex()) return false;
-        const projectId = await pluginClients.projectOf(principal);
+        const access = await pluginAccess(principal, provider);
+        if (!access || access.closed) return false;
+        const { projectId } = access;
         const closed = await operations.closedByProjects(provider, projectId), key = `${principal} ${provider}`;
         if (!closed) closedByProjects.delete(key);
         else if (closedByProjects.get(key) !== projectId) {

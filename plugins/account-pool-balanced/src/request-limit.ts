@@ -24,8 +24,16 @@ export class LargeRequestsBusy extends Error {}
  * an agent has some thousands, about 2,000 per MiB.
  */
 export const MAX_REQUEST_VALUES = 250_000;
-/** Below this size there is no room for so many values that they cost much, and a body is read in the event loop. */
-export const COUNTED_BYTES = 1024 * 1024;
+/** A packed body is read in the event loop up to this size and this number of values, and in a thread beyond either. */
+export const READ_HERE_BYTES = 1024 * 1024;
+export const READ_HERE_VALUES = 20_000;
+/** How deep a request may nest. `JSON.stringify`, which puts the account into a request, runs out of stack at some thousands. */
+export const MAX_REQUEST_DEPTH = 1_000;
+/**
+ * The longest name of a field, in bytes. V8 hashes a longer string by its length alone, so names of one
+ * length are compared with each other in full: 2,000 of them took it 6 seconds.
+ */
+export const MAX_FIELD_NAME_BYTES = 16_383;
 
 export class RequestTooComplex extends Error {}
 

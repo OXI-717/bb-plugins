@@ -8,6 +8,13 @@ export class PluginCheckUnavailable extends Error {
   constructor() { super("BB не ответил, повторите чуть позже / BB did not answer, try again shortly."); }
 }
 
+/** What a plugin may have of one provider now. */
+export interface PluginAccess {
+  projectId: string | null;
+  /** The owner has closed the provider to the pool here, or null. */
+  closed: "routing-disabled" | "external-pool" | null;
+}
+
 /** The project of a plugin by its principal. */
 const savedProjectsSchema = z.record(z.string(), z.string().min(1).max(200));
 type SavedProjects = z.infer<typeof savedProjectsSchema>;

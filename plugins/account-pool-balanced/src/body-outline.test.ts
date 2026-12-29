@@ -10,7 +10,7 @@ import { outlineBody, outlineInThread } from "./body-outline.js";
 import { MODEL_RULE_PROVIDERS } from "./contracts.js";
 import type { ProviderAdapter } from "./provider-adapter.js";
 import { providerHub } from "./provider-hub-fixture.js";
-import { COUNTED_BYTES, MAX_REQUEST_VALUES, RequestTooComplex } from "./request-limit.js";
+import { MAX_REQUEST_VALUES, READ_HERE_BYTES, READ_HERE_VALUES, RequestTooComplex } from "./request-limit.js";
 
 // Node announces every thread that starts. One that has ended has the number -1.
 let threads: Worker[] = [], most = 0;
@@ -19,7 +19,7 @@ const started = (thread: Worker) => { threads.push(thread); most = Math.max(most
 beforeEach(() => { threads = []; most = 0; process.on("worker", started); });
 afterEach(() => { process.off("worker", started); });
 
-const pad = "x".repeat(COUNTED_BYTES);
+const pad = "x".repeat(READ_HERE_BYTES);
 const input = [{ type: "message", role: "user", content: [{ type: "input_text", text: "Hi" }] }];
 const bodies: Record<string, Uint8Array> = Object.fromEntries(Object.entries({
   claude: { model: "claude-opus-fixture", metadata: { user_id: JSON.stringify({ session_id: "s-1", parent_session_id: "s-0", account_uuid: null }) }, messages: [{ role: "user", content: "Hi" }] },
@@ -69,7 +69,7 @@ it("works as the plugin is built", async () => {
 }, 30_000);
 
 it("ends the thread with its time, with the caller and with too many values", async () => {
-  const large = Buffer.from(`{"model":"model-one","x":"${"x".repeat(20 * COUNTED_BYTES)}"}`);
+  const large = Buffer.from(`{"model":"model-one","x":"${"x".repeat(20 * READ_HERE_BYTES)}"}`);
   await expect(inThread(large, { limitMs: 1 })).rejects.toThrow(RequestTooComplex);
   expect([threads.length, running()]).toEqual([1, 0]);
   const abort = new AbortController(), gone = Error("gone"), waiting = inThread(large, { signal: abort.signal });
@@ -81,7 +81,7 @@ it("ends the thread with its time, with the caller and with too many values", as
   expect(running()).toBe(0);
 }, 30_000);
 
-const packed = (mebibytes: number) => zlib.zstdCompressSync(JSON.stringify({ model: "model-one", messages: [{ role: "user", content: "x".repeat(mebibytes * COUNTED_BYTES) }] }));
+const packed = (mebibytes: number) => zlib.zstdCompressSync(JSON.stringify({ model: "model-one", messages: [{ role: "user", content: "x".repeat(mebibytes * READ_HERE_BYTES) }] }));
 const init = (body: Uint8Array, signal?: AbortSignal) => ({ body: body as BodyInit, headers: { "content-encoding": "zstd" }, ...(signal && { signal }) });
 
 it("neither parses nor puts together a large body in the event loop, and reads one at a time", async () => {
@@ -94,9 +94,31 @@ it("neither parses nor puts together a large body in the event loop, and reads o
     longest = Math.max(...parse.mock.calls.map(([text]) => text?.length ?? 0), ...decode.mock.calls.map(([bytes]) => bytes?.byteLength ?? 0),
       ...concat.mock.calls.map(([chunks]) => chunks.reduce((size, chunk) => size + chunk.length, 0)));
   } finally { for (const spy of [parse, concat, decode]) spy.mockRestore(); }
-  expect(longest).toBeLessThan(COUNTED_BYTES);
+  expect(longest).toBeLessThan(READ_HERE_BYTES);
   expect([threads.length, most, running()]).toEqual([4, 1, 0]);
   expect(f.sent.map(({ init: { body: sent } }) => Buffer.from(sent as ArrayBuffer).equals(body))).toEqual([true, true, true, true]);
+}, 30_000);
+
+it("parses a small packed body with many values in a thread, and an ordinary conversation here", async () => {
+  const f = await providerHub("claude", () => Response.json({}));
+  const parsed = async (body: Buffer) => {
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const answer = await f.send("key", "claude/v1/messages", init(zlib.zstdCompressSync(body)));
+      await answer.text();
+      return [answer.status, Math.max(0, ...parse.mock.calls.map(([text]) => text?.length ?? 0)) >= body.length, threads.length];
+    } finally { parse.mockRestore(); }
+  };
+  // The body opens one object and one list and has one comma.
+  const values = (count: number) => Buffer.from(`{"model":"model-one","x":[${Array(count - 2).fill("1").join()}]}`);
+  const turns = Array.from({ length: 200 }, (_, n) => ({ role: n % 2 ? "assistant" : "user", content: [{ type: "text", text: "A sentence. ".repeat(200) }] }));
+  const conversation = Buffer.from(JSON.stringify({ model: "model-one", messages: turns }));
+  expect(conversation.length).toBeGreaterThan(READ_HERE_BYTES / 4);
+  expect(await parsed(conversation)).toEqual([200, true, 0]);
+  expect(await parsed(values(READ_HERE_VALUES))).toEqual([200, true, 0]);
+  expect(await parsed(values(READ_HERE_VALUES + 1))).toEqual([200, false, 1]);
+  expect(await parsed(values(MAX_REQUEST_VALUES + 1))).toEqual([413, false, 1]);
+  expect(running()).toBe(0);
 }, 30_000);
 
 it("leaves no thread and no memory behind a canceled request or a stopped pool", async () => {

@@ -5,7 +5,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { accountSchema, statusReportSchema } from "./contracts.js";
+import { accountSchema, statusReportSchema, type ProviderReadiness } from "./contracts.js";
 import { adminJournalPageSchema } from "./admin-journal.js";
 import { pluginRouteContract, pluginRouteMethod, pluginRouteSchema } from "./plugin-route.js";
 import { createAccountPoolPlugin, type AccountPoolPluginOptions } from "./server.js";
@@ -52,8 +52,8 @@ async function pool({ provider = "claude", accounts = 1, answer = stream, config
   const { seen, url } = await upstream(answer);
   const dir = dataDir ?? await fs.mkdtemp(path.join(tmpdir(), "plugin-route-"));
   if (!dataDir) cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
-  const installed = [{ id: "fixture-pool", enabled: true }, { id: "bb-harness", enabled: true }];
-  const world = { installed, machines: [{ id: "host-one", name: "One" }], projects: [{ id: "project-one", name: "First" }, { id: "project-two", name: "Second" }], pluginsAnswer: true, vpn: "connected" as "connected" | "disconnected" };
+  const installed = [{ id: "fixture-pool", enabled: true }, { id: "bb-harness", enabled: true }, { id: "other", enabled: true }];
+  const world = { installed, machines: [{ id: "host-one", name: "One" }], projects: [{ id: "project-one", name: "First" }, { id: "project-two", name: "Second" }], pluginsAnswer: true, busy: false, vpn: "connected" as "connected" | "disconnected" };
   const host = createFakePluginHost({ pluginId: "fixture-pool", dataDir: dir, sdk: {
     hosts: { list: async () => world.machines, get: async ({ hostId }: { hostId: string }) => makeHostResponse({ id: hostId }) },
     system: { providerStates: async () => ({ providers: [] }) },
@@ -181,6 +181,96 @@ describe("unavailable", () => {
   });
 });
 
+/** Every way to a provider that a plugin has, as harness and the CLIs write them. */
+const WAYS: Record<Provider, [method: string, path: string][]> = {
+  claude: [["POST", "/v1/messages"], ["POST", "/v1/messages/count_tokens"], ["GET", "/claude/v1/models"]],
+  codex: [["POST", "/v1/responses"], ["POST", "/v1/responses/compact"], ["POST", "/v1/images/generations"], ["POST", "/v1/images/edits"], ["POST", "/v1/alpha/search"],
+    ["GET", "/v1/models?client_version=1.0.0"]],
+};
+const everyWay = async (f: Awaited<ReturnType<typeof pool>>, provider: Provider, token: string) => Promise.all(WAYS[provider].map(async ([method, path]) => {
+  const answer = await f.fetchHttp(method, path, { headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(method === "POST" && { body: '{"model":"model-one"}' }) });
+  // One that is not read to its end keeps its place on the account.
+  await answer.text();
+  return reason(answer);
+}));
+
+describe("a key that was given before", () => {
+  type Fixture = Awaited<ReturnType<typeof pool>>;
+  const OWNER = "11111111-2222-4333-8444-555555555555";
+  // A new reason does not compile here until it is known how a request that comes with the key is refused.
+  const CLOSED: Record<Exclude<ProviderReadiness["reason"], "ready">, [close: (f: Fixture, key: Awaited<ReturnType<Fixture["routed"]>>) => Promise<unknown>, refusal: unknown[] | "waits"]> = {
+    "routing-disabled": [f => f.runCli(["routing", "claude", "--off"]), [503, "POOL_ROUTING_DISABLED"]],
+    paused: [f => f.runCli(["maintenance", "acquire", "--owner", OWNER, "--json"]), [503, "POOL_MAINTENANCE"]],
+    "no-enabled-account": [f => f.callRpc("account.disable", { id: f.accounts[0]!.id }), [503, "POOL_NO_ACCOUNTS"]],
+    "no-selectable-account": [f => f.callRpc("account.setProjects", { accountId: f.accounts[0]!.id, projects: only("project-one") }), [403, "POOL_PROJECT_RESTRICTED"]],
+    cooldown: [async (f, key) => { f.world.busy = true; await (await f.claude(key)).text(); f.world.busy = false; f.seen.length = 0; }, "waits"],
+    "network-unavailable": [async f => { f.world.vpn = "disconnected"; await vi.waitFor(async () => expect((await f.ask()).kind).toBe("unavailable"), { timeout: 5_000 }); }, [503, expect.stringMatching(/^VPN_/)]],
+    "credential-unavailable": [async f => { for (const name of await fs.readdir(f.secrets)) if (name.includes(f.accounts[0]!.id)) await fs.rename(path.join(f.secrets, name), path.join(f.dir, name)); }, [403, "POOL_ACCOUNT_UNAVAILABLE"]],
+  };
+  it.each(Object.entries(CLOSED))("does not pass where a route would be unavailable: %s", async (why, [close, refusal]) => {
+    const f = await pool({ config: { vpnOnlyProviders: why === "network-unavailable" ? ["claude"] : [] }, answer: (seen, response) => {
+      if (!f.world.busy) return stream(seen, response);
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "3600" });
+      response.end(JSON.stringify({ error: { type: "rate_limit_error", message: "limit" } }));
+    } });
+    const key = await f.routed();
+    await close(f, key);
+    expect(JSON.parse((await f.runCli(["readiness", "--json"])).stdout)).toContainEqual(expect.objectContaining({ provider: "claude", reason: why }));
+    expect(await f.ask()).toEqual({ kind: "unavailable" });
+    const answer = f.claude(key).then(reason);
+    if (refusal === "waits") {
+      // As a request of a chat does.
+      await vi.waitFor(async () => expect((await f.status()).accounts[0]!.queuedRequests).toBe(1));
+      await f.stop();
+    }
+    expect(await answer).toEqual(refusal === "waits" ? [503, "POOL_SHUTTING_DOWN"] : refusal);
+    expect(f.seen).toHaveLength(0);
+  });
+
+  it.each(["claude", "codex"] as const)("opens no way to %s once its routing is off, and the other provider stays", async provider => {
+    const f = await pool();
+    accountSchema.parse(await f.callRpc("account.add", { provider: "codex", label: "Codex", priority: 1, source: { kind: "import" } }));
+    const { token } = await f.routed();
+    const other = provider === "claude" ? "codex" : "claude";
+    await f.runCli(["routing", provider, "--off"]);
+    expect(await everyWay(f, provider, token)).toEqual(WAYS[provider].map(() => [503, "POOL_ROUTING_DISABLED"]));
+    expect(f.seen).toHaveLength(0);
+    for (const [status, code] of (await everyWay(f, other, token)).slice(0, 2)) expect([status, code]).toEqual([200, null]);
+    await f.runCli(["routing", provider]);
+    expect((await everyWay(f, provider, token))[0]).toEqual([200, null]);
+  });
+
+  it("opens no way to Codex once an external pool has taken its place", async () => {
+    const f = await pool({ provider: "codex" });
+    const { token } = await f.routed();
+    expect((await everyWay(f, "codex", token))[0]).toEqual([200, null]);
+    await f.stop();
+    const next = await pool({ provider: "codex", accounts: 0, dataDir: f.dir, options: { remoteCodex: { url: "https://pool.example/v1", projectId: "project-one", hostId: "host-one" } } });
+    expect(await next.ask()).toEqual({ kind: "unavailable" });
+    expect(await everyWay(next, "codex", token)).toEqual(WAYS.codex.map(() => [503, "POOL_ROUTING_DISABLED"]));
+    expect(next.seen).toHaveLength(0);
+  });
+
+  it.each([
+    ["the routing went off", (f: Fixture) => f.runCli(["routing", "claude", "--off"]), [503, "POOL_ROUTING_DISABLED"]],
+    ["the plugin went off", async (f: Fixture) => { f.world.installed = f.world.installed.filter(plugin => plugin.id !== "bb-harness"); }, [401, "POOL_AUTH_REQUIRED"]],
+    ["the project changed", (f: Fixture) => f.runCli(["client", "project", "bb-harness", "--project", "project-one"]), [503, "POOL_PLUGIN_PROJECT_CHANGED"]],
+    ["BB stopped answering", async (f: Fixture) => { f.world.pluginsAnswer = false; }, [503, "POOL_PLUGIN_CHECK"]],
+  ] as const)("does not leave for the provider if it waited while %s", async (_name, change, refusal) => {
+    const open: ServerResponse[] = [];
+    const f = await pool({ config: { maxConcurrentRequestsPerAccount: 1 }, answer: (_seen, response) => { open.push(response); response.writeHead(200, { "content-type": "text/event-stream" }); response.write(SSE[0]!); } });
+    const key = await f.routed(), first = await f.claude(key, "one"), waiting = f.claude(key, "two");
+    await vi.waitFor(async () => expect((await f.status()).accounts[0]!.queuedRequests).toBe(1));
+    await change(f);
+    open[0]!.end();
+    await first.text();
+    expect(reason(await waiting)).toEqual(refusal);
+    expect(f.seen).toHaveLength(1);
+    // The refused one holds no place.
+    expect((await f.status()).accounts[0]).toMatchObject({ inFlight: 0, queuedRequests: 0 });
+  });
+});
+
 describe("requests of a plugin", () => {
   it("streams Claude whole, with the access of the account and the headers of the caller", async () => {
     const f = await pool();
@@ -280,7 +370,11 @@ describe("requests of a plugin", () => {
     const f = await pool();
     const { token } = await f.routed(), headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
     expect(reason(await f.fetchHttp("POST", "/kimi/v1/messages", { headers, body: "{}" }))).toEqual([403, "POOL_ACCESS_DENIED"]);
-    for (const page of ["/budget/codex", "/v1/subscription"]) expect((await f.fetchHttp("GET", page, { headers })).status).toBe(401);
+    for (const page of ["/budget/codex", "/budget/zai", "/budget/claude", "/budget/agy", "/codex/reset-signal", "/v1/subscription"])
+      expect((await f.fetchHttp("GET", page, { headers })).status, page).toBe(401);
+    // No WebSocket, and nothing in front of or behind the known paths.
+    for (const path of ["/v1/responses", "/http/v1/messages", "/v1/v1/messages", "/claude/v1/messages", "/v1/messages/"])
+      await expect(f.fetchHttp(path === "/v1/responses" ? "GET" : "POST", path, { headers: { ...headers, connection: "upgrade", upgrade: "websocket" } }).then(answer => answer.status), path).rejects.toThrow();
     expect(f.seen).toHaveLength(0);
   });
 });

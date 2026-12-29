@@ -39,6 +39,11 @@ Claude requests go to `<baseUrl>/v1/messages`, Codex requests to `<baseUrl>/resp
 routing of the provider is off, its network is closed or no account can take a request now. With an
 [external Codex pool](#connect-this-bb-to-an-external-pool) Codex is `unavailable` too.
 
+A key that the plugin already has does not pass then either. Pooler checks the same for every request, when it
+arrives and again when it leaves for the provider. The answer is that of a chat (a wait in the queue, limits, projects, VPN Guard), and
+503 `POOL_ROUTING_DISABLED` while routing of the provider is off or an external pool serves Codex. If the project of
+the plugin changes while its request waits, the request gets 503 `POOL_PLUGIN_PROJECT_CHANGED` and can be repeated.
+
 - **Who gets an answer.** Only a plugin. BB itself states who calls, and a page, the `bb` command and an agent in a
   chat are refused. Keep the bundled `account-pool` plugin off, because `bb harness` takes the first answer.
 - **The key.** Each plugin has one key of its own, shown in `bb pool status` and on the page as `plugin-<id>`

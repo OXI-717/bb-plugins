@@ -3,7 +3,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { Worker, type MessagePort } from "node:worker_threads";
 import type zlib from "node:zlib";
 import { codexReplay, type CodexReplay } from "./codex-sse-prefix.js";
-import { COPIES, COUNTED_BYTES, MAX_REQUEST_BYTES, MAX_REQUEST_VALUES, ORDINARY_REQUEST_BYTES, RequestTooComplex, RequestTooLarge } from "./request-limit.js";
+import { COPIES, MAX_FIELD_NAME_BYTES, MAX_REQUEST_BYTES, MAX_REQUEST_DEPTH, MAX_REQUEST_VALUES, ORDINARY_REQUEST_BYTES, RequestTooComplex, RequestTooLarge } from "./request-limit.js";
 
 /** The texts of a request that Pooler reads. Everything else of it goes to the provider unread. */
 const TEXTS = [["model"], ["metadata", "user_id"], ["prompt_cache_key"], ["service_tier"], ["reasoning", "effort"], ["client_metadata", "thread_id"],
@@ -23,35 +23,49 @@ export interface BodyOutline {
 }
 
 export const CHUNK_BYTES = 256 * 1024;
-const RULES = { texts: TEXTS, most: MAX_REQUEST_VALUES, counted: COUNTED_BYTES, text: 64 * 1024, model: 1024,
+const RULES = { texts: TEXTS, most: MAX_REQUEST_VALUES, deep: MAX_REQUEST_DEPTH, name: MAX_FIELD_NAME_BYTES, text: 64 * 1024, model: 1024,
   chunk: CHUNK_BYTES, ordinary: ORDINARY_REQUEST_BYTES, largest: MAX_REQUEST_BYTES, copies: COPIES };
 export type Decoder = "createZstdDecompress" | "createGunzip" | "createBrotliDecompress" | "createInflate";
 
 /**
- * The outline of a request; null when it is no JSON object, "complex" when it has too many values.
+ * How many values a request has at the most, without parsing it: null when it is no JSON object, "complex"
+ * when parsing it would take too long.
  *
- * Its own text also runs in a thread, and so do those of `readPacked` and `codexReplay`. The build
- * renames what is outside and marks each named function, so they use nothing but their arguments and
- * have no named function inside. `body-outline.test.ts` runs them as they are built.
+ * Its own text also runs in a thread, and so do those of `readOutline`, `readPacked` and `codexReplay`.
+ * The build renames what is outside and marks each named function, so they use nothing but their
+ * arguments and have no named function inside. `body-outline.test.ts` runs them as they are built.
  */
-function readOutline(json: Uint8Array, utf8: typeof isUtf8, replay: typeof codexReplay, rules: typeof RULES): BodyOutline | "complex" | null {
-  if (json.length > rules.counted) {
-    let at = 0, values = 0, first = json[0];
-    // White space and the byte order mark. Packed and binary bodies are no objects, and their bytes mean nothing here.
-    while (first === 0x20 || first === 0x09 || first === 0x0a || first === 0x0d || first === 0xef || first === 0xbb || first === 0xbf) first = json[++at];
-    if (first !== 0x7b) return null;
-    // Commas and opened arrays and objects outside of strings are never fewer than the values.
-    while (at < json.length) {
-      const byte = json[at++];
-      if (byte === 0x22) { // "
-        while (at < json.length) {
-          const inside = json[at++];
-          if (inside === 0x5c) at++; // a backslash and what it escapes
-          else if (inside === 0x22) break;
-        }
-      } else if ((byte === 0x2c || byte === 0x5b || byte === 0x7b) && ++values > rules.most) return "complex"; // , [ {
-    }
+function countValues(json: Uint8Array, rules: typeof RULES): number | "complex" | null {
+  let at = 0, values = 0, depth = 0, first = json[0];
+  // White space and the byte order mark. Packed and binary bodies are no objects, and their bytes mean nothing here.
+  while (first === 0x20 || first === 0x09 || first === 0x0a || first === 0x0d || first === 0xef || first === 0xbb || first === 0xbf) first = json[++at];
+  if (first !== 0x7b) return null;
+  // Commas and opened arrays and objects outside of strings are never fewer than the values.
+  while (at < json.length) {
+    const byte = json[at++];
+    if (byte === 0x22) { // "
+      const start = at;
+      while (at < json.length) {
+        const inside = json[at++];
+        if (inside === 0x5c) at++; // a backslash and what it escapes
+        else if (inside === 0x22) break;
+      }
+      if (at - start > rules.name + 1) {
+        let next = json[at];
+        while (next === 0x20 || next === 0x09 || next === 0x0a || next === 0x0d) next = json[++at];
+        if (next === 0x3a) return "complex"; // a colon: this was a name
+      }
+    } else if (byte === 0x2c) { // ,
+      if (++values > rules.most) return "complex";
+    } else if (byte === 0x5b || byte === 0x7b) { // [ {
+      if (++values > rules.most || ++depth > rules.deep) return "complex";
+    } else if (byte === 0x5d || byte === 0x7d) depth--; // ] }
   }
+  return values;
+}
+
+/** The outline of a request; null when it is no JSON object. See `countValues`, which comes first. */
+function readOutline(json: Uint8Array, utf8: typeof isUtf8, replay: typeof codexReplay, rules: typeof RULES): BodyOutline | null {
   let request: Record<string, unknown>;
   try {
     request = JSON.parse(new TextDecoder().decode(json));
@@ -73,11 +87,16 @@ function readOutline(json: Uint8Array, utf8: typeof isUtf8, replay: typeof codex
     replay: replay(utf8(json) ? request : null), request };
 }
 
+/** How many values a request has at the most; null when it is no JSON object. */
+export function countBody(json: Uint8Array): number | null {
+  const values = countValues(json, RULES);
+  if (values === "complex") throw new RequestTooComplex();
+  return values;
+}
+
 /** Reads it here and now. */
-export function outlineBody(json: Uint8Array): BodyOutline | null {
-  const outline = readOutline(json, isUtf8, codexReplay, RULES);
-  if (outline === "complex") throw new RequestTooComplex();
-  return outline;
+export function outlineBody(json: Uint8Array, values = countBody(json)): BodyOutline | null {
+  return values === null ? null : readOutline(json, isUtf8, codexReplay, RULES);
 }
 
 /** The longest that a thread may read. The largest request takes a second or two on a busy server. */
@@ -93,9 +112,9 @@ type ToThread = Uint8Array | null | "go";
 /** From the thread: how much memory it needs next, or how it ended. */
 type FromThread = number | "large" | "complex" | "unreadable" | BodyOutline;
 
-/** Runs in the thread only. See `readOutline`. */
+/** Runs in the thread only. See `countValues`. */
 async function readPacked(port: MessagePort, { decoder: name, rules }: { decoder: Decoder; rules: typeof RULES }, coding: typeof zlib,
-  utf8: typeof isUtf8, read: typeof readOutline, replay: typeof codexReplay): Promise<void> {
+  utf8: typeof isUtf8, count: typeof countValues, read: typeof readOutline, replay: typeof codexReplay): Promise<void> {
   const decoder = coding[name]({ chunkSize: rules.chunk });
   let go: (() => void) | undefined;
   port.on("message", (piece: ToThread) => { if (piece === "go") go!(); else if (piece === null) decoder.end(); else decoder.write(piece); });
@@ -116,14 +135,16 @@ async function readPacked(port: MessagePort, { decoder: name, rules }: { decoder
   } catch {
     return port.postMessage("unreadable");
   }
-  const outline = read(Buffer.concat(chunks), utf8, replay, rules);
-  if (outline !== null && outline !== "complex") delete outline.request;
+  const json = Buffer.concat(chunks), values = count(json, rules);
+  if (values === "complex") return port.postMessage(values);
+  const outline = values === null ? null : read(json, utf8, replay, rules);
+  if (outline !== null) delete outline.request;
   port.postMessage(outline ?? "unreadable");
 }
 
 const threadSource = () => `
 const { isUtf8 } = require("node:buffer"), { parentPort, workerData } = require("node:worker_threads");
-(${readPacked})(parentPort, workerData, require("node:zlib"), isUtf8, ${readOutline}, ${codexReplay});`;
+(${readPacked})(parentPort, workerData, require("node:zlib"), isUtf8, ${countValues}, ${readOutline}, ${codexReplay});`;
 
 /**
  * Unpacks and reads a body in a thread of its own, so that a large one does not hold up the event

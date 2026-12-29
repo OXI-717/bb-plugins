@@ -1,6 +1,6 @@
 import zlib from "node:zlib";
-import { CHUNK_BYTES, outlineBody, outlineInThread, type BodyOutline, type Decoder } from "./body-outline.js";
-import { COUNTED_BYTES } from "./request-limit.js";
+import { CHUNK_BYTES, countBody, outlineBody, outlineInThread, type BodyOutline, type Decoder } from "./body-outline.js";
+import { READ_HERE_BYTES, READ_HERE_VALUES } from "./request-limit.js";
 
 /** The body has a coding that Pooler cannot undo, so the rules for its model cannot be checked. */
 export class UnreadableBody extends Error {}
@@ -18,7 +18,7 @@ async function unpackSmall(body: Uint8Array, name: Decoder, signal?: AbortSignal
     decoder.end(body);
     for await (const chunk of decoder as AsyncIterable<Uint8Array>) {
       size += chunk.length;
-      if (size > COUNTED_BYTES) return null;
+      if (size > READ_HERE_BYTES) return null;
       chunks.push(chunk);
     }
   } catch (error) {
@@ -35,8 +35,8 @@ async function unpackSmall(body: Uint8Array, name: Decoder, signal?: AbortSignal
 
 /**
  * What Pooler reads from a packed body; undefined when it is not packed. For reading only: the provider
- * gets the original bytes. Nothing is unpacked before its `turn`. What turns out to be large is unpacked
- * and read in a thread, which asks `grow` for memory.
+ * gets the original bytes. Nothing is unpacked before its `turn`. What turns out to be large or to
+ * have many values is unpacked and read in a thread, which asks `grow` for memory.
  */
 export async function outlinePacked(body: Uint8Array, contentEncoding: string | null,
   { turn, grow, signal }: { turn?: () => Promise<void>; grow?: (bytes: number) => void; signal?: AbortSignal } = {}): Promise<BodyOutline | undefined> {
@@ -48,7 +48,8 @@ export async function outlinePacked(body: Uint8Array, contentEncoding: string | 
   await turn?.();
   signal?.throwIfAborted();
   const small = await unpackSmall(body, decoder, signal);
-  const outline = small === null ? await outlineInThread(body, decoder, { grow, signal }) : outlineBody(small);
+  const values = small && countBody(small);
+  const outline = small === null || (values ?? 0) > READ_HERE_VALUES ? await outlineInThread(body, decoder, { grow, signal }) : outlineBody(small, values);
   // Node reads only the first frame of zstd and takes a broken one for its beginning. The provider
   // may read more than that, so what is no whole object must not pass as a body without a model.
   if (outline === null || outline.oddModel) throw new UnreadableBody();

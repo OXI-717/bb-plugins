@@ -6,8 +6,8 @@ import { anonymousAnswer, profileRule } from './profile-answers.js';
 import { releaseBody } from './sent-body.js';
 import { outlinePacked, UnreadableBody } from './content-coding.js';
 import { isPluginPrincipal, servesPlugins } from './plugin-principal.js';
-import { PluginCheckUnavailable } from './plugin-clients.js';
-import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, MAX_REQUEST_VALUES, readRequestBody, releaseAfter, RequestTooComplex, RequestTooLarge } from './request-limit.js';
+import { PluginCheckUnavailable, type PluginAccess } from './plugin-clients.js';
+import { LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, MAX_REQUEST_DEPTH, MAX_REQUEST_VALUES, readRequestBody, releaseAfter, RequestTooComplex, RequestTooLarge } from './request-limit.js';
 import { createUpstreamHosts, keptOrigins, type UpstreamHosts } from './upstream-hosts.js';
 import { returnedHeaders, sharedReadHeaders, type Audience } from './forward-headers.js';
 import { accountDay, dayFigures } from './codex-usage-history.js';
@@ -175,7 +175,7 @@ interface HubOptions {
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
   /** The project of this plugin of BB, or null when the plugin is not on. Without it no plugin is served. */
-  admitPlugin?: (principal: string) => Promise<{ projectId: string | null } | null>;
+  admitPlugin?: (principal: string, provider: PoolProvider) => Promise<PluginAccess | null>;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "teamKeyThresholds" | "clientPolicy">>;
@@ -286,6 +286,11 @@ function affinityHostOf(hostId: string, projectId: string | null, purpose?: "aut
 interface ClientAdmission { hostId: string; lease?: ClientLease; reserve?: ClientReserve }
 
 class UpstreamAddressDenied extends ClientPolicyDenied {}
+
+/** A plugin has lost what it had when its request began. */
+class PluginRefused extends ClientPolicyDenied {
+  constructor(readonly response: Response) { super(); }
+}
 
 class ClientReserveDenied extends ClientPolicyDenied {
   constructor(readonly reason: ClientLimitReason) { super(); }
@@ -781,10 +786,19 @@ export class AccountPoolHub {
       return this.errorResponse(adapter, request, 401, "Invalid Account Pooler bearer token.");
     }
     let { projectId } = context;
+    let recheckPlugin: (() => Promise<void>) | undefined;
     if (isPluginPrincipal(context.hostId)) {
-      const plugin = await this.admitPlugin(adapter, request, context.hostId);
+      const principal = context.hostId;
+      const plugin = await this.admitPlugin(adapter, request, principal);
       if (plugin instanceof Response) return plugin;
       ({ projectId } = plugin);
+      recheckPlugin = async () => {
+        const now = await this.admitPlugin(adapter, request, principal);
+        if (now instanceof Response) throw new PluginRefused(now);
+        if (now.projectId !== projectId) throw new PluginRefused(this.errorResponse(adapter, request, 503,
+          "Проект плагина изменился во время обработки запроса, повторите запрос / The project of the plugin changed while the request was being routed; retry the request.",
+          {"x-bb-pool-error":"POOL_PLUGIN_PROJECT_CHANGED","retry-after":"1"}));
+      };
     }
     const { signal: admissionSignal, release: admissionOver } = linkSignals(request.signal, this.stopped.signal, maintenanceSignal);
     const maintenanceRefusal = () => this.errorResponse(adapter, request, 503,
@@ -814,7 +828,7 @@ export class AccountPoolHub {
       if (rule === "refuse") return this.errorResponse(adapter, request, 404,
         "Этот метод относится к аккаунту провайдера и с ключом пула не работает / This method belongs to the account at the provider and does not work with a pool key.",
         {"x-bb-pool-error":"POOL_ACCOUNT_METHOD"});
-      const response = await this.forward(request, body, adapter, context.hostId!, projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
+      const response = await this.forward(request, body, adapter, context.hostId!, projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry, recheckPlugin);
       if (rule === null || response.headers.has("x-bb-pool-error")) return response;
       const retryAfter = response.headers.get("retry-after");
       return await anonymousAnswer(rule, response) ?? this.errorResponse(adapter, request, response.ok ? 502 : response.status,
@@ -853,7 +867,7 @@ export class AccountPoolHub {
         "Pooler не может распаковать запрос и проверить правила для модели / Pooler cannot unpack the request to check the rules for its model.",
         {"x-bb-pool-error":"POOL_BODY_CODING"});
       if (error instanceof RequestTooComplex) return this.errorResponse(adapter, request, 413,
-        `Запрос слишком сложный: в нём больше ${MAX_REQUEST_VALUES} значений JSON, или его чтение заняло слишком много времени / The request is too complex: it has more than ${MAX_REQUEST_VALUES} JSON values, or reading it took too long.`,
+        `Запрос слишком сложный: в нём больше ${MAX_REQUEST_VALUES} значений JSON, больше ${MAX_REQUEST_DEPTH} уровней вложенности или имя поля от 16 КБ, либо его чтение заняло слишком много времени / The request is too complex: it has more than ${MAX_REQUEST_VALUES} JSON values, more than ${MAX_REQUEST_DEPTH} levels or a field name of 16 KB, or reading it took too long.`,
         {"x-bb-pool-error":"POOL_REQUEST_TOO_COMPLEX"});
       if (!(error instanceof RequestTooLarge)) throw error;
       const limit = MAX_REQUEST_BYTES / 1024 / 1024;
@@ -868,12 +882,20 @@ export class AccountPoolHub {
     }
   }
 
-  /** A plugin of BB has the providers it can ask a route for, and only while it is on. Its project is the one the owner gave it. */
+  /**
+   * A plugin of BB has the providers it can ask a route for, and only while it is on and the provider is open.
+   * Its project is the one the owner gave it. Asked when a request arrives and again when it leaves for the
+   * provider: it may have waited for minutes in between.
+   */
   private async admitPlugin(adapter: ProviderAdapter, request: Request, principal: string): Promise<{ projectId: string | null } | Response> {
     if (!servesPlugins(adapter.provider)) return this.errorResponse(adapter, request, 403,
       "Плагинам BB доступны только Claude и Codex / Plugins of BB can use only Claude and Codex.", {"x-bb-pool-error":"POOL_ACCESS_DENIED"});
     try {
-      const plugin = await this.options.admitPlugin?.(principal);
+      const plugin = await this.options.admitPlugin?.(principal, adapter.provider);
+      if (plugin?.closed) return this.errorResponse(adapter, request, 503, plugin.closed === "external-pool"
+        ? `${adapter.upstreamName} здесь обслуживает внешний пул, плагинам BB он недоступен / ${adapter.upstreamName} is served by an external pool here, which plugins of BB cannot use.`
+        : `Маршрутизация ${adapter.upstreamName} через пул выключена / Routing of ${adapter.upstreamName} through the pool is off.`,
+        {"x-bb-pool-error":"POOL_ROUTING_DISABLED"});
       if (plugin) return plugin;
     } catch (error) {
       if (!(error instanceof PluginCheckUnavailable)) throw error;
@@ -1478,6 +1500,7 @@ export class AccountPoolHub {
     catalogTrace?: CatalogTrace,
     client?: ClientAdmission,
     entryCheck?: Promise<void>,
+    recheckPlugin?: () => Promise<void>,
   ): Promise<Response> {
     const catalog = catalogTrace !== undefined;
     catalogTrace?.mark('routing');
@@ -1507,7 +1530,7 @@ export class AccountPoolHub {
         request.signal.throwIfAborted();
       }
       throw new ClientPolicyDenied();
-    } : undefined;
+    } : recheckPlugin;
     const assertDiscovery = () => {
       if (discovery && (!this.options.isMachineToken?.(credential ?? null) ||
           !this.options.getSettings().codexHostCatalogs?.some(row => row.hostId === hostId && row.projectId === projectId)))
@@ -1630,7 +1653,7 @@ export class AccountPoolHub {
     const { signal: requestLifetime, release: requestOver } = linkSignals(...lifetimes);
     const { signal, release: attemptsOver } = linkSignals(...lifetimes, this.stopped.signal);
     try {
-      if (checkEnrollment) await checkEnrollment();
+      if (discovery) await checkEnrollment!();
       // A manual choice of an account this caller can no longer use (removed, other scope) is ignored.
       const manualAccountId=routeSessionKey===null?null:(await this.options.manualRouteAccount?.(routeSessionKey))??null;
       const ruleConflict=(accountId:string|null):ModelRuleReason|null=>accountId===null||ruleExcluded===null?null:ruleExcluded.get(accountId)??null;
@@ -1977,7 +2000,7 @@ export class AccountPoolHub {
               break;
             }
             if (error instanceof ClientPolicyDenied) {
-              if (error.quotaAccount || error instanceof UpstreamAddressDenied) throw error;
+              if (error.quotaAccount || error instanceof UpstreamAddressDenied || error instanceof PluginRefused) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
               break;
             }
@@ -2287,7 +2310,7 @@ export class AccountPoolHub {
       if (deliveryTimeout.signal.aborted && !request.signal.aborted)
         return result(this.errorResponse(adapter, request, 504, 'Codex response delivery deadline expired.', {'x-bb-pool-error':'POOL_CODEX_DELIVERY_TIMEOUT'}));
       if (error instanceof ModelRulesChanged) {
-        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, discovery ? null : projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace, client, entryCheck);
+        if (deliveryTimer === undefined && !ruleRetry && !signal.aborted) return this.forward(request, body, adapter, hostId, discovery ? null : projectId, threadId, purpose, maintenanceSignal, accountScope, credential, true, catalogTrace, client, entryCheck, recheckPlugin);
         return result(this.errorResponse(adapter, request, 503,
           "Правила моделей изменились во время обработки запроса; повторите запрос / Model rules changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_MODEL_RULES_CHANGED","retry-after":"1"}));
@@ -2302,6 +2325,7 @@ export class AccountPoolHub {
           (purpose !== "autopilot" || error.quotaAccount.autopilotAllowed)) {
         return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException()));
       }
+      if (error instanceof PluginRefused) return result(error.response);
       if (error instanceof UpstreamAddressDenied) return result(this.errorResponse(adapter, request, 403,
         `Адрес ${adapter.upstreamName} в настройках пула не принят, запрос не отправлен / The address of ${adapter.upstreamName} in the pool settings is not accepted, the request was not sent.`,
         {"x-bb-pool-error":"POOL_UPSTREAM_ADDRESS"}));
@@ -3855,7 +3879,7 @@ export function createHub(options: {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   /** The project of this plugin of BB, or null when the plugin is not on. Without it no plugin is served. */
-  admitPlugin?: (principal: string) => Promise<{ projectId: string | null } | null>;
+  admitPlugin?: (principal: string, provider: PoolProvider) => Promise<PluginAccess | null>;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: HubOptions["hubTokens"];

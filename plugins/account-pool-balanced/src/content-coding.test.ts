@@ -3,7 +3,7 @@ import zlib from "node:zlib";
 import { expect, it, vi } from "vitest";
 import { outlinePacked, UnreadableBody } from "./content-coding.js";
 import { providerHub } from "./provider-hub-fixture.js";
-import { COUNTED_BYTES, LARGE_REQUESTS_CLIENT_BYTES, LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, ORDINARY_REQUEST_BYTES, RequestTooLarge } from "./request-limit.js";
+import { READ_HERE_BYTES, LARGE_REQUESTS_CLIENT_BYTES, LargeRequests, LargeRequestsBusy, MAX_REQUEST_BYTES, ORDINARY_REQUEST_BYTES, RequestTooLarge } from "./request-limit.js";
 
 const MIB = 1024 * 1024;
 const plain = Buffer.from(JSON.stringify({ model: "gpt-fixture", input: "x".repeat(1_000) }));
@@ -16,7 +16,7 @@ it("reads the codings that a provider takes", async () => {
   expect(await outlinePacked(plain, null)).toBeUndefined();
   expect(await outlinePacked(plain, "identity")).toBeUndefined();
   expect(await outlinePacked(new Uint8Array(), "unknown")).toBeUndefined();
-  for (const body of [plain, sized(COUNTED_BYTES), sized(COUNTED_BYTES + 1)]) {
+  for (const body of [plain, sized(READ_HERE_BYTES), sized(READ_HERE_BYTES + 1)]) {
     expect(await read(zlib.zstdCompressSync(body), "zstd")).toBe("gpt-fixture");
     expect(await read(zlib.gzipSync(body), " GZIP ")).toBe("gpt-fixture");
     expect(await read(zlib.brotliCompressSync(body), "br")).toBe("gpt-fixture");

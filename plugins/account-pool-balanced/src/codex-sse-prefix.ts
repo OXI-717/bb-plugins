@@ -434,7 +434,7 @@ export interface CodexReplay {
   /** Also with another account: only function tools and self-contained input. */
   otherAccount: boolean;
 }
-/** Its text also runs in a thread: see `readOutline` before you change it. */
+/** Its text also runs in a thread: see `countValues` in `body-outline.ts` before you change it. */
 export function codexReplay(value: unknown): CodexReplay {
   const no = {sameRoute:false,otherAccount:false};
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return no;
