@@ -74,8 +74,8 @@ it. Its launcher confirms the session about every four seconds, and the
 confirmation decides whether the session goes on.
 
 After the start the new version does not know which of these processes still run.
-Each session keeps its slot, shows as unconfirmed, and holds back new sessions of
-that account. The next confirmation from the same owner makes it active again,
+Each session keeps its slot and shows as unconfirmed; free slots of the account take
+new sessions at once. The next confirmation from the same owner makes it active again,
 after the same checks of the network, the project and the executor as always. The
 turn goes on, and nothing is started anew. This holds for BB chats, external tasks
 and model list reads, and for several updates in a row.
@@ -85,7 +85,9 @@ and model list reads, and for several updates in a row.
   record this time, within 30 seconds of the start.
 - A session that nobody confirms in time stays unconfirmed and keeps its slot, as
   after any lost connection. Pooler frees it when the machine shows that the
-  process is gone, or you release it in the settings.
+  process is gone, or you release it in the settings. After a start it asks at once and
+  then every two seconds, so a slot of a process that ended with BB is free again as soon
+  as the machine has connected.
 - A session that was unconfirmed before the update for another reason, a
   diagnostic and an unfinished unlock do not come back this way.
 

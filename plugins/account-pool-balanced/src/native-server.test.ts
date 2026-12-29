@@ -7,6 +7,7 @@ import {it,expect,vi} from 'vitest';
 import {nativeAccountsSchema} from './native-accounts.js';
 import {nativeQuotaTargetSchema} from './native-quota-wire.js';
 import {createAccountPoolPlugin} from './server.js';
+import {EXECUTOR,startNativeOwnerPool} from './native-owner-test-fixture.js';
 
 function nativeTestHosts(...ids:string[]) {
   return {
@@ -732,6 +733,21 @@ it('reconciles an authenticated route lease through the assigned host on the nat
     await host.harness.lifecycle.dispose();
     vi.useRealTimers();
   }
+});
+
+it('asks the machine of a session that the restart has cut off as soon as the plugin runs',async()=>{
+  const now=Date.now(),binding={bootId:'1858e38e-2aa0-4f82-a565-1e154b3adcf9',groupId:23456},machine=vi.fn(async(method:string)=>{
+    if(method!=='catalogProcessStatus')throw Error('Unexpected call');
+    return {stopped:true};
+  });
+  const executor={...EXECUTOR,accountId:'subscription-one'};
+  const pool=await startNativeOwnerPool([],{machine,state:{managed:true,executors:[executor],preferredExecutors:{},accountRouting:{},events:[],
+    leases:[{id:randomUUID(),sessionId:randomUUID(),executor,caller:{hostId:'host-one',projectId:'project-one',threadId:'thread-one'},kind:'task',state:'active',
+      createdAt:now-60_000,deadline:now+30_000,taskProcess:binding}]}});
+  try{
+    await vi.waitFor(async()=>expect(await pool.client('native.accounts',null)).toMatchObject({accounts:[{active:0,uncertain:0}]}),1_500);
+    expect(machine.mock.calls).toEqual([['catalogProcessStatus',binding,{hostId:'host-one',timeoutMs:5000}]]);
+  }finally{await pool.dispose();}
 });
 
 it('serves bounded queue diagnostics and generated correlations on the ordinary admission route',async()=>{

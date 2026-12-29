@@ -79,7 +79,7 @@ export function nativeSummary({row,settings,usage,pool,proxy,now,week}:{row:Row;
     drainHours,capReached,
     lastUsedHostName:null,successfulRequests:null,resetCredits:null,inFlight:running,queuedRequests:row.queued,concurrencyLimit:row.maxConcurrentSessions??1,
     status:!enabled?'disabled':state==='exhausted'||(state==='reserve-only'&&!capReached)?'exhausted':'ready',
-    eligible:enabled&&(state==='open'||state==='quota-unknown')&&row.uncertain===0&&
+    eligible:enabled&&(state==='open'||state==='quota-unknown')&&
       !row.leases?.some(lease=>lease.phase==='queued'&&lease.waitReason==='guard-unavailable'),
     unavailable:['requests','modelRules','browser',...(proxy?[]:['proxy' as const])]};
 }

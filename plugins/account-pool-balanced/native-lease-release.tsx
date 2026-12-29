@@ -11,6 +11,9 @@ import {useCopy} from './use-copy';
 
 export function leaseAge(ageMs: number, t?: Copy) {
   const nl = (t ?? copy[readUiLanguage()]).nativeLease;
+  // A machine can be off for days.
+  if (ageMs >= 2 * 86_400_000) return nl.ageDays(Math.floor(ageMs / 86_400_000));
+  if (ageMs >= 2 * 3_600_000) return nl.ageHours(Math.floor(ageMs / 3_600_000));
   return ageMs >= 60_000 ? nl.ageMinutes(Math.floor(ageMs / 60_000)) : nl.ageSeconds(Math.floor(ageMs / 1000));
 }
 
@@ -142,8 +145,11 @@ export function NativeLeaseRelease({leaseId, hosts, load, release, released, clo
   );
 }
 
-export function NativeStuckPlaces({leases, checking, check, release}: {
-  leases: NonNullable<PoolStatus['uncertainNativeLeases']>;
+type StuckLease = NonNullable<PoolStatus['uncertainNativeLeases']>[number];
+export function NativeStuckPlaces({leases, machine, checking, check, release}: {
+  leases: StuckLease[];
+  /** The machine of an executor, as the owner knows it. */
+  machine?: (executorId: string) => string | undefined;
   checking: string | null;
   check: (leaseId: string) => void;
   release: (leaseId: string) => void;
@@ -151,11 +157,18 @@ export function NativeStuckPlaces({leases, checking, check, release}: {
   const t = useCopy();
   const nl = t.nativeLease;
   if (leases.length === 0) return null;
+  const machines = new Map<string | undefined, StuckLease[]>();
+  for (const lease of leases) {
+    const name = machine?.(lease.executorId);
+    machines.set(name, [...machines.get(name) ?? [], lease]);
+  }
   return (
     <section aria-label={t.nativeSettings.stuckPlaces} className="rounded-md border border-border px-3 py-2 text-sm">
       <p className="font-medium">{nl.stuckHeading}</p>
-      <ul className="mt-2 space-y-2">
-        {leases.map(lease => (
+      {[...machines].map(([name, held]) => <div key={name ?? ''} className="mt-2">
+      {name !== undefined && <p className="[overflow-wrap:anywhere]">{nl.heldBy(name, held.length)}</p>}
+      <ul className="mt-1 space-y-2">
+        {held.map(lease => (
           <li key={lease.leaseId} className="[overflow-wrap:anywhere]">
             <span>{lease.executorId} · {nl.kind[lease.kind]} · {leaseAge(lease.ageMs, t)}</span>
             {lease.reason && <p className="text-muted-foreground">{nl.reasonPrefix(nl.keptReason[lease.reason])}</p>}
@@ -171,6 +184,7 @@ export function NativeStuckPlaces({leases, checking, check, release}: {
           </li>
         ))}
       </ul>
+      </div>)}
     </section>
   );
 }

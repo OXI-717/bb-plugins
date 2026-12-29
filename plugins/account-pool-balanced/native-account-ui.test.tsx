@@ -246,9 +246,9 @@ describe("one card for every provider", () => {
     expect(card.textContent).not.toMatch(INTERNAL);
   });
 
-  it("opens the block of the provider only when a place is stuck, and says so as an error of the account", async () => {
+  it("opens the block of the provider only when a place is stuck, and says so as an error of an account without another one", async () => {
     const lease = { leaseId: "11111111-1111-4111-8111-111111111111", executorId: "preview", accountId: "example", hostId: "host_example1", kind: "task", ageMs: 60_000 };
-    const { row, section } = open([googleAccount({ uncertain: 1 })], {
+    const { row, section } = open([googleAccount({ uncertain: 1, maxConcurrentSessions: 1 })], {
       "status.get": () => ({ ...fixture("providers")["status.get"], uncertainNativeLeases: [lease] }),
     });
     expect(within(await row()).getByText("Ошибка")).toBeTruthy();
@@ -261,6 +261,25 @@ describe("one card for every provider", () => {
     expect(within(block).getByRole("button", { name: "Проверить процесс и освободить" })).toBeTruthy();
     // It is told once: not above the list as well.
     expect(section().getAllByRole("region", { name: "Зависшие места" })).toHaveLength(1);
+  });
+
+  it("keeps an account with a free place at work, and names the machine that holds the others", async () => {
+    const lease = (digit: string, executorId = "preview", ageMs = 60_000) => ({ leaseId: `${digit.repeat(8)}-1111-4111-8111-111111111111`, executorId, kind: "task", ageMs });
+    const status = fixture("providers")["status.get"];
+    const account = (uncertain: number, maxConcurrentSessions: number) => googleAccount({ uncertain, maxConcurrentSessions,
+      executors: [{ id: "preview", hostId: "host-laptop", enabled: true, autopilotAllowed: false }, { id: "second", hostId: "host-server", enabled: true, autopilotAllowed: false }] });
+    const answers = { "status.get": () => ({ ...status, hosts: [{ hostId: "host-laptop", hostName: "laptop", mintedAt: 1, lastUsedAt: null }],
+      uncertainNativeLeases: [lease("1"), lease("2", "preview", 6 * 3_600_000), lease("3", "second", 3 * 86_400_000)] }) };
+    const { row, section } = open([account(3, 8)], answers);
+    expect(within(await row()).queryByText("Ошибка")).toBeNull();
+    fireEvent.click(await row());
+    const places = within(section().getByRole("region", { name: "native@example.com" })).getByRole("region", { name: "Зависшие места" });
+    expect(within(places).getByText("Машина laptop, занято мест: 2")).toBeTruthy();
+    expect(within(places).getByText("Машина host-server, занято мест: 1")).toBeTruthy();
+    for (const place of ["preview · задача · 1 мин", "preview · задача · 6 ч", "second · задача · 3 дн."]) expect(within(places).getByText(place)).toBeTruthy();
+    expect(within(places).getAllByRole("button", { name: "Проверить процесс и освободить" })).toHaveLength(3);
+    cleanup();
+    expect(within(await open([account(3, 3)], answers).row()).getByText("Ошибка")).toBeTruthy();
   });
 
   it("compares each group of models with its own limit", async () => {

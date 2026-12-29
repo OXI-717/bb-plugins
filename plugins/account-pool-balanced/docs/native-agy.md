@@ -283,8 +283,15 @@ A waiter already queued for an active thread waits until that thread frees its s
 Other threads retain their order among eligible waiters.
 Diagnostics remain exclusive across both queues. An unconfirmed catalog stop
 continues to block discovery for that account and stays visible to operators.
-An unconfirmed task or diagnostic stop blocks all new admission for that
-account. A queued prompt is never forwarded; cancellation never replays it.
+An unconfirmed task holds its own slot and its own BB thread, no more: the other
+slots of the account go on, on its machine and on the others. If such sessions hold
+every slot, the reason of the waiting ones is `uncertain`; next to a running session it
+is `account-capacity`, because that one can make room. An unconfirmed diagnostic, or a
+task with an unfinished unlock, still blocks all new admission for that account, and
+neither a diagnostic nor an unlock begins next to any unconfirmed session. The exit and
+the projects of the account cannot be changed and the account cannot be removed either
+until the stop is confirmed. The account window names the machine and how many slots it
+holds. A queued prompt is never forwarded; cancellation never replays it.
 Headless holds its lease until the owned process group has stopped. Failed or
 changed admission still stops the wrapper without switching accounts.
 
@@ -293,8 +300,7 @@ accounts and reset their slot counts to 1. This removes the persisted override.
 
 Expiry quarantines an active lease. So does a plugin restart, but there the next
 `poll` of the same owner within the lease term makes the lease active again, after
-the usual checks. Until then it holds its slot and blocks new admission for the
-account like any unconfirmed stop. A repeated `acquire` returns such a lease as
+the usual checks. Until then it holds its slot like any unconfirmed stop. A repeated `acquire` returns such a lease as
 queued without renewing it, and `release` with `completed=true` is accepted as for
 an active lease. Diagnostic leases and leases with an unfinished unlock stay
 quarantined. A check that the stop of a version cuts off gets
@@ -317,7 +323,12 @@ A retry of an existing lease cannot add, replace or remove the stored binding. T
 internal to the persisted lease.
 
 Every 15 seconds Pooler can reconcile an uncertain bound task whose deadline
-has elapsed. It uses the existing catalog RPC on the assigned host and checks
+has elapsed. A task that a restart has cut off is checked right after the start and
+then every two seconds, without waiting for its deadline. Only a confirmed stop frees
+its slot then, and only while the owner has not spoken: a live process, a silent machine
+or a missing binding changes nothing, and the owner can take its slot back until the
+deadline. A machine that has not connected yet is asked again with the next check and
+does not delay the others. Pooler uses the existing catalog RPC on the assigned host and checks
 the same lease and binding again before committing the release. On macOS, a
 changed boot UUID or ESRCH for the entire group confirms that the recorded
 group is gone. A live group, EPERM, unavailable host or RPC failure preserves
@@ -436,8 +447,9 @@ A thread is recognised by the pool token that the BB server issued for it. No
 header or request field can claim the priority. Autopilot runs, catalog reads,
 diagnostics and external clients without a BB thread are always ordinary.
 
-The reserve does not lift the other rules. An unconfirmed task or diagnostic stop
-and a running diagnostic hold the whole account for listed threads too. A thread
+The reserve does not lift the other rules. An unconfirmed diagnostic
+and a running one hold the whole account for listed threads too, and an unconfirmed task
+counts in the share where it began. A thread
 still gets one session per account, and Guard still decides about its host. The
 catalog slot is outside the reserve.
 

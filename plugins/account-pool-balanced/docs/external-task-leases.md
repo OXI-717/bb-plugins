@@ -92,10 +92,20 @@ Older records give way first.
 ### Timing
 
 A lease without a `poll` for `ttlMs` becomes unconfirmed if it was active, and
-disappears if it was waiting. A short run may finish without a single `poll`,
-but it must still release. The host check runs only after the lease has expired:
+disappears if it was waiting. Until its stop is confirmed it holds the slot it had, and
+the other slots of the account go on. A short run may finish without a single `poll`,
+but it must still release. The host check runs after the lease has expired:
 every 15 seconds in the background, and on demand from the settings page or
 `bb pool native check-stopped <lease-id>`.
+
+A lease that a restart of Pooler has cut off is checked before that: right after the
+start and every two seconds until its owner polls or its term ends. Before the end of the
+term only `stopped` or `rebooted` frees it. Any other verdict is not even recorded, and a
+`poll` that arrives first keeps the lease, whatever the host answers later.
+
+While a lease waits, `wait.reason` is `uncertain` if unconfirmed sessions hold all slots,
+and `wait.uncertain` counts them in any case. A launcher that gives up should pass this
+reason on in its own receipt.
 
 ## Trust
 
@@ -148,7 +158,7 @@ Requirements for the launcher:
 
 ### Decision
 
-With an accepted receipt, an expired lease is released in exactly two cases.
+With an accepted receipt, an expired lease, or one that a restart of Pooler has cut off, is released in exactly two cases.
 
 1. **Another boot.** The host's current boot differs from the boot the receipt
    attests. A boot named only in the header is not a reboot.
