@@ -98,7 +98,7 @@ import {
 import { PoolOperations } from "./operations.js";
 import { NativeQuota } from './native-quota.js';
 import { registerUsageSource } from "./usage-source.js";
-import { registerPluginRoute } from "./plugin-route.js";
+import { closedByProjectsText, registerPluginRoute } from "./plugin-route.js";
 import { PluginClients } from "./plugin-clients.js";
 import { isPluginPrincipal } from "./plugin-principal.js";
 import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
@@ -176,6 +176,9 @@ function hubBasePath(pluginId: string): string {
 export function helloResponse(): Response {
   return new Response(null, { status: 200 });
 }
+
+/** The projects that the owner gave to plugins of BB. */
+const PLUGIN_PROJECTS_KEY = "plugin-projects:v1";
 
 export function createAccountPoolPlugin(
   options: AccountPoolPluginOptions = {},
@@ -644,8 +647,9 @@ export function createAccountPoolPlugin(
       bind:async(accountId,ref)=>applied(await nativeEgress.set({accountId,ref})),
       proxy:async(accountId,url)=>applied(await nativeEgress.setProxy(accountId,current=>egress.privateProxy(url,current))),
     };
-    const pluginClients=new PluginClients({tokens:hubTokens,installed:async signal=>(await bb.sdk.plugins.list({signal})).plugins,
-      forget:principal=>egress.forgetClient(principal)});
+    const pluginClients=new PluginClients({tokens:hubTokens,plugins:async signal=>(await bb.sdk.plugins.list({signal})).plugins,
+      projects:signal=>bb.sdk.projects.list({includePersonal:true,signal}),forget:principal=>egress.forgetClient(principal),
+      storage:{read:()=>bb.storage.kv.get(PLUGIN_PROJECTS_KEY),write:projects=>bb.storage.kv.set(PLUGIN_PROJECTS_KEY,projects)}});
     // BB may not answer now. Every request of a plugin is checked again.
     await pluginClients.prune().catch(()=>bb.log.debug('Account Pooler: the keys of plugins could not be checked at the start.'));
     // Only this event proves that a thread ended: BB answers 404 for a deleted thread and
@@ -694,7 +698,7 @@ export function createAccountPoolPlugin(
       catalogMemory: new CatalogMemory(now),
       onClientLimit: event => bb.log.info('Account Pooler client limit ' + JSON.stringify(event)),
       isMachineToken: token => hubTokens.isMachineCredential(token),
-      admitsPlugin: principal => pluginClients.admits(principal),
+      admitPlugin: principal => pluginClients.admit(principal),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
       getSettings: () => currentSettings,
       upstreamHosts,
@@ -1079,6 +1083,7 @@ export function createAccountPoolPlugin(
       getAccount: async id => (await accounts.get(id)) ?? (nativeSessions.hasAccount(id) ? await nativeSessions.account(id) : null),
       isNativeAccount: id => nativeSessions.hasAccount(id),
       getConfig: () => config.get(),
+      getPluginProject: async principal => (await pluginClients.bound()).get(principal)?.id ?? null,
     });
     const googleUltra = new GoogleUltraPanel({
       hosts: () => bb.sdk.hosts.list(),
@@ -1195,12 +1200,25 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats);
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats,pluginClients);
     registerUsageSource(bb, hub, false, nativeQuota);
     operations.prunePluginKeys = () => pluginClients.prune();
+    operations.pluginProjects = () => pluginClients.bound();
+    // One line for as long as the reason stays the same: a plugin asks again and again.
+    const closedByProjects = new Map<string, string | null>();
     registerPluginRoute(bb, {
       // With an external pool the local Codex accounts serve nobody, and a plugin has no way to the other pool.
-      canServe: async provider => !(provider === "codex" && externalCodex()) && (await operations.providerReadiness(provider, null)).ready,
+      canServe: async (provider, principal) => {
+        if (provider === "codex" && externalCodex()) return false;
+        const projectId = await pluginClients.projectOf(principal);
+        const closed = await operations.closedByProjects(provider, projectId), key = `${principal} ${provider}`;
+        if (!closed) closedByProjects.delete(key);
+        else if (closedByProjects.get(key) !== projectId) {
+          closedByProjects.set(key, projectId);
+          bb.log.warn(closedByProjectsText(principal, provider, projectId));
+        }
+        return !closed && (await operations.providerReadiness(provider, projectId)).ready;
+      },
       baseUrl: provider => `${bb.server.loopbackBaseUrl}${hubBasePath(bb.pluginId)}${provider === "codex" ? "/v1" : ""}`,
       tokenFor: principal => pluginClients.token(principal),
     });

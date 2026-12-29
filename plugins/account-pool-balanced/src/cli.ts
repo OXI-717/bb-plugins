@@ -48,6 +48,7 @@ import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
 import type { ExternalClients } from "./external-clients.js";
+import type { PluginClients } from "./plugin-clients.js";
 import type {NativeEgress} from './native-egress.js';
 import type {NativeSessions} from './native-sessions.js';
 import {NATIVE_UNAVAILABLE_TEXT,type NativeAccountSummary} from './native-accounts.js';
@@ -122,6 +123,7 @@ const HELP = [
   "  bb pool client codex-quota <name> [--change-json <json>]",
   "  bb pool client scope <name> [--change-json <json>]",
   "  bb pool client limits <name> [--change-json <json>]",
+  "  bb pool client project <plugin-id> [--project <project-id>|--off]",
   "  bb pool bypass <thread-id> [--off]",
   "  bb pool browser open <id|email|label> [--url <url>]",
   "  bb pool browser list [--json]",
@@ -282,7 +284,8 @@ function formatStatus(status: Omit<PoolStatusReport, "accounts"> & { accounts: r
       ? ["None minted."]
       : status.hosts.map(
           (host) =>
-            `${host.hostName ?? host.hostId}\t${new Date(host.mintedAt).toISOString()}\t${host.lastUsedAt === null ? "never" : new Date(host.lastUsedAt).toISOString()}`,
+            `${host.hostName ?? host.hostId}\t${new Date(host.mintedAt).toISOString()}\t${host.lastUsedAt === null ? "never" : new Date(host.lastUsedAt).toISOString()}${
+              host.project ? `\tproject ${host.project.name ?? `${host.project.id} (deleted)`}` : ""}`,
         )),
     "",
     "Recently routed threads without a local Claude login:",
@@ -492,6 +495,7 @@ export function registerPoolCli(
   nativeEgress?:Pick<NativeEgress,'setWorkGateway'>,
   adminJournal?: Pick<AdminJournal, "list">,
   accountChats: (accountId?: string) => Promise<NativeAccountChats> = async () => ({ chats: [] }),
+  pluginClients?: Pick<PluginClients, "project">,
 ): void {
   const waitingChats = async (accountId?: string) => (await accountChats(accountId)).chats.filter(chat => chat.closed);
   bb.cli.register({
@@ -1212,6 +1216,12 @@ export function registerPoolCli(
             const scope=scopeInput===undefined?undefined:clientAccountScopeSchema.parse(JSON.parse(scopeInput));
             await externalClients.add(argv[2], output, projectId, purpose, scope);
             return { exitCode: 0, stdout: "External client token saved to private file on the BB server.\n" };
+          }
+          if (argv[1] === "project" && argv[2] && pluginClients) {
+            const flags = parseFlags(argv.slice(3), ["off"], ["project"]);
+            const project = flags.values.get("project"), off = flags.booleans.has("off");
+            if (off && project !== undefined) throw new Error(HELP);
+            return { exitCode: 0, stdout: JSON.stringify(await pluginClients.project(argv[2], off ? null : project)) + "\n" };
           }
           if (argv[1] === "revoke" && argv.length === 3) {
             await externalClients.revoke(argv[2]!);

@@ -175,8 +175,8 @@ interface HubOptions {
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
   maxAffinityBindings: number;
-  /** Whether this plugin of BB is on. Without it no plugin is served. */
-  admitsPlugin?: (principal: string) => Promise<boolean>;
+  /** The project of this plugin of BB, or null when the plugin is not on. Without it no plugin is served. */
+  admitPlugin?: (principal: string) => Promise<{ projectId: string | null } | null>;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: Pick<HubTokenStore, "authenticate" | "list"> & Partial<Pick<HubTokenStore, "projectForToken" | "authenticateContext" | "inspectContext" | "catalogRevision" | "validatesCredential" | "validatesThread" | "validatesAccountScope" | "allowsQuotaException" | "teamKeyThresholds" | "clientPolicy">>;
@@ -781,9 +781,11 @@ export class AccountPoolHub {
     if (context === null || context.hostId === null) {
       return this.errorResponse(adapter, request, 401, "Invalid Account Pooler bearer token.");
     }
+    let { projectId } = context;
     if (isPluginPrincipal(context.hostId)) {
-      const refusal = await this.refusePlugin(adapter, request, context.hostId);
-      if (refusal) return refusal;
+      const plugin = await this.admitPlugin(adapter, request, context.hostId);
+      if (plugin instanceof Response) return plugin;
+      ({ projectId } = plugin);
     }
     const { signal: admissionSignal, release: admissionOver } = linkSignals(request.signal, this.stopped.signal, maintenanceSignal);
     const maintenanceRefusal = () => this.errorResponse(adapter, request, 503,
@@ -813,7 +815,7 @@ export class AccountPoolHub {
       if (rule === "refuse") return this.errorResponse(adapter, request, 404,
         "Этот метод относится к аккаунту провайдера и с ключом пула не работает / This method belongs to the account at the provider and does not work with a pool key.",
         {"x-bb-pool-error":"POOL_ACCOUNT_METHOD"});
-      const response = await this.forward(request, body, adapter, context.hostId!, context.projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
+      const response = await this.forward(request, body, adapter, context.hostId!, projectId, "threadId" in context ? context.threadId ?? null : null, "purpose" in context ? context.purpose : undefined, maintenanceSignal, "accountScope" in context ? context.accountScope : undefined, token, false, catalogTrace, client, entry);
       if (rule === null || response.headers.has("x-bb-pool-error")) return response;
       const retryAfter = response.headers.get("retry-after");
       return await anonymousAnswer(rule, response) ?? this.errorResponse(adapter, request, response.ok ? 502 : response.status,
@@ -868,15 +870,16 @@ export class AccountPoolHub {
     }
   }
 
-  /** A plugin of BB has the providers it can ask a route for, and only while it is on. */
-  private async refusePlugin(adapter: ProviderAdapter, request: Request, principal: string): Promise<Response | null> {
+  /** A plugin of BB has the providers it can ask a route for, and only while it is on. Its project is the one the owner gave it. */
+  private async admitPlugin(adapter: ProviderAdapter, request: Request, principal: string): Promise<{ projectId: string | null } | Response> {
     if (!servesPlugins(adapter.provider)) return this.errorResponse(adapter, request, 403,
       "Плагинам BB доступны только Claude и Codex / Plugins of BB can use only Claude and Codex.", {"x-bb-pool-error":"POOL_ACCESS_DENIED"});
     try {
-      if (await this.options.admitsPlugin?.(principal) === true) return null;
+      const plugin = await this.options.admitPlugin?.(principal);
+      if (plugin) return plugin;
     } catch (error) {
       if (!(error instanceof PluginCheckUnavailable)) throw error;
-      return this.errorResponse(adapter, request, 503, "BB не ответил, включён ли плагин, повторите чуть позже / BB did not say whether the plugin is on, try again shortly.",
+      return this.errorResponse(adapter, request, 503, "BB не ответил о плагине и его проекте, повторите чуть позже / BB did not answer about the plugin and its project, try again shortly.",
         {"x-bb-pool-error":"POOL_PLUGIN_CHECK","retry-after":"5"});
     }
     return this.errorResponse(adapter, request, 401, "Invalid Account Pooler bearer token.");
@@ -3838,8 +3841,8 @@ export function createHub(options: {
   accounts: AccountStore;
   quotas: QuotaStore;
   affinity: PoolAffinityStore;
-  /** Whether this plugin of BB is on. Without it no plugin is served. */
-  admitsPlugin?: (principal: string) => Promise<boolean>;
+  /** The project of this plugin of BB, or null when the plugin is not on. Without it no plugin is served. */
+  admitPlugin?: (principal: string) => Promise<{ projectId: string | null } | null>;
   isMachineToken?: (token: string | null) => boolean;
   isHostEnrolled?: (hostId: string, signal: AbortSignal) => Promise<boolean>;
   hubTokens: HubOptions["hubTokens"];
@@ -3982,7 +3985,7 @@ export function createHub(options: {
     onClientLimit: options.onClientLimit,
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,
-    admitsPlugin: options.admitsPlugin,
+    admitPlugin: options.admitPlugin,
     getSettings: options.getSettings,
     upstreamHosts,
     vpnPayload: options.vpnPayload,

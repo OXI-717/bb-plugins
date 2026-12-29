@@ -1,6 +1,6 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { pluginPrincipal, ROUTED_APIS, type RoutedApi, type RoutedProvider } from "./plugin-principal.js";
+import { pluginIdOf, pluginPrincipal, ROUTED_APIS, type RoutedApi, type RoutedProvider } from "./plugin-principal.js";
 
 /** BB plugins find the pool by this name, whatever the plugin that answers is called. */
 export const pluginRouteMethod = "account-pool.v1.route";
@@ -29,9 +29,21 @@ class RouteRefused extends Error {
 }
 
 export interface PluginRouteSource {
-  canServe(provider: RoutedProvider): Promise<boolean>;
+  canServe(provider: RoutedProvider, principal: string): Promise<boolean>;
   baseUrl(provider: RoutedProvider): string;
   tokenFor(principal: string): Promise<string>;
+}
+
+const PROVIDER_NAMES: Readonly<Record<RoutedProvider, string>> = { claude: "Claude", codex: "ChatGPT (Codex)" };
+
+/** Why the project rules of the accounts leave a plugin without a provider, and the command that helps. */
+export function closedByProjectsText(principal: string, provider: RoutedProvider, projectId: string | null): string {
+  const plugin = pluginIdOf(principal), name = PROVIDER_NAMES[provider], command = `bb pool client project ${plugin} --project <project-id>`;
+  const [ru, en] = projectId === null
+    ? ["проект плагина не задан или удалён", "the plugin has no project or its project is deleted"]
+    : [`проекта ${projectId} среди них нет`, `project ${projectId} is not one of them`];
+  return `Account Pooler: плагин ${plugin} не получил ${name}: все включённые аккаунты открыты только выбранным проектам, а ${ru}. Задать проект: ${command}` +
+    ` / Plugin ${plugin} did not get ${name}: all accounts that are on are limited to selected projects, and ${en}. Set a project: ${command}`;
 }
 
 /**
@@ -52,7 +64,7 @@ export function registerPluginRoute(bb: Pick<BbPluginApi, "rpc">, source: Plugin
     async [pluginRouteMethod]({ api }: { api: RoutedApi }, context?: unknown): Promise<PluginRoute> {
       const principal = callingPlugin(context);
       const provider = ROUTED_APIS[api];
-      if (!await source.canServe(provider)) return { kind: "unavailable" };
+      if (!await source.canServe(provider, principal)) return { kind: "unavailable" };
       return { kind: "routed", baseUrl: source.baseUrl(provider), token: await source.tokenFor(principal) };
     },
   }, {

@@ -7,7 +7,7 @@
 - Only a plugin gets an answer. BB itself states who calls, and a page, the `bb` command and an agent in a chat are refused.
 - Each plugin has one key of its own, shown as `plugin-<id>` next to the machines. The cleanup of machines leaves it alone. When the plugin is switched off or removed, its next request is refused and the key is deleted.
 - The rules are those of chats: VPN Guard, limits, priorities, failover, model rules, queue, journal and usage. A conversation stays with its account. The answer is `unavailable` while routing of the provider is off, its network is closed or no account can take a request.
-- A plugin does not tell its project, so an account that is limited to selected projects is not given to it.
+- A plugin does not tell its project, so it does not get an account that is limited to selected projects. If all of them are, give the plugin a project: `bb pool client project bb-harness --project <project-id>`. Its requests then follow the rules of that project. Without `--project` the command shows the project, `--off` takes it away. A change holds from the next request, is written to `bb pool journal` and is shown on the page. When a plugin gets nothing because of projects, the plugin log says so once, with this command.
 - See [other plugins of this BB](docs/external-clients.md#other-plugins-of-this-bb).
 
 **Model rules also hold for a packed Codex request.** `bb harness` packs every Codex body with zstd, and Pooler could not see the model in such a body. It now unpacks a copy to read it; the provider gets the bytes of the caller. A body that cannot be unpacked gets 415 `POOL_BODY_CODING`.

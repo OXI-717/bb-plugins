@@ -47,8 +47,31 @@ routing of the provider is off, its network is closed or no account can take a r
   the key is deleted. If BB does not say whether the plugin is on, the request gets 503 `POOL_PLUGIN_CHECK`.
 - **The rules are those of chats:** VPN Guard, limits, priorities, failover, model rules, queue, journal and usage.
   A conversation stays with its account.
-- **Projects.** A plugin does not tell its project, so an account that is limited to selected projects is not
-  given to it.
+- **Projects.** A plugin does not tell its project, so it does not get an account that is limited to selected
+  projects until you [give the plugin a project](#the-project-of-a-plugin).
+
+#### The project of a plugin
+
+When all accounts are limited to selected projects, a plugin gets `unavailable`, and `bb harness` says that it has
+no account. The plugin log then has one line with the reason and this command:
+
+```sh
+bb pool client project bb-harness --project PROJECT_ID   # requests of the plugin count as requests of the project
+bb pool client project bb-harness                        # show
+bb pool client project bb-harness --off                  # take it away
+```
+
+`bb plugin list` shows the plugin ids, `bb project list` the project ids. From then on the plugin has the accounts of that
+project, with their roles and limits. This holds for everything the plugin does, whichever project its own thread is in.
+
+- Only this command sets the project. The plugin cannot, and a header of a request is ignored.
+- It can be set before the first request of the plugin. A change holds from the next request, also for a
+  conversation that began: it moves to an account that the new project may use.
+- Switching the plugin off ends its key and keeps the project. Removing the plugin takes the project away. Pooler
+  notices that at its start, when `bb pool status` or the page reads the state, and with a request of the plugin. If the plugin is
+  installed again before any of these, it still has the project.
+- After the project is deleted, the plugin works as one without a project.
+- `bb pool journal` lists every change, and the page shows the project next to `plugin-bb-harness`.
 
 ### What a credential may use
 

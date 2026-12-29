@@ -6,6 +6,7 @@ import {
   type CliJournalMutation,
 } from "./admin-journal.js";
 import { modelRulesSchema } from "./model-rules.js";
+import { pluginPrincipal } from "./plugin-principal.js";
 import { codexResetSource, codexResetStatusSchema, type CodexResetStatus } from "./codex-reset-wire.js";
 import {type NativeProbeInput,type NativeProbeResult} from './native-probe-wire.js';
 import {maintenanceStatusSchema, type PoolMaintenance} from './maintenance.js';
@@ -377,6 +378,10 @@ const CLI_JOURNAL_ROUTES: Record<string, (argv: readonly string[]) => CliJournal
     const targetId = `external_${x}`, raw = cliFlag(a, "--change-json"), p = cliJson(raw) as Record<string, unknown> | undefined;
     if (s === "add") return { action: "client.add", targetId, input: { projectId: cliFlag(a, "--project") ?? null, purpose: cliFlag(a, "--purpose") ?? null, accountScope: cliJson(cliFlag(a, "--account-scope-json")) ?? null } };
     if (s === "revoke") return { action: "client.revoke", targetId, input: {} };
+    if (s === "project") {
+      const projectId = a.includes("--off") ? null : cliFlag(a, "--project");
+      return projectId === undefined ? null : { action: "client.project", targetId: pluginPrincipal(x), input: { projectId } };
+    }
     if (raw === undefined) return null;
     if (s === "codex-quota") return { action: "client.quota-policy", provider: "codex", targetId, input: { quotaException: p?.enabled } };
     if (s === "scope") return { action: "client.scope-policy", targetId, input: { accountScope: p?.accountScope } };

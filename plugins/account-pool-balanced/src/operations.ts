@@ -1,4 +1,5 @@
 import { isPluginPrincipal } from "./plugin-principal.js";
+import { projectTier } from "./project-policy.js";
 import { changeWeeklyBudget } from "./weekly-budget.js";
 import type { AccountProjects, WeeklyBudgetChange } from "./contracts.js";
 import { NATIVE_UNAVAILABLE_TEXT, type NativeAccountSummary } from "./native-accounts.js";
@@ -63,6 +64,8 @@ export interface NativeAccountActions {
 export class PoolOperations {
   /** Ends the keys of plugins that are off or gone. */
   prunePluginKeys?: () => Promise<void>;
+  /** The projects that the owner gave to plugins, by the owner of the key. */
+  pluginProjects?: () => Promise<ReadonlyMap<string, { id: string; name: string | null }>>;
   uncertainNativeLeases?: () => Promise<NonNullable<PoolStatus['uncertainNativeLeases']>>;
   routeTracking?:()=>Promise<NonNullable<PoolStatus["routeTracking"]>>;
   /** Accounts of the official Antigravity client. They live in a registry of their own and take the same calls. */
@@ -476,8 +479,8 @@ export class PoolOperations {
     // Without an answer of BB the keys stay, and every request of a plugin is checked anyway.
     await this.prunePluginKeys?.().catch(() => undefined);
     const status = await this.hub.status();
-    const [routeTracking, uncertainNativeLeases] = await Promise.all([
-      this.routeTracking?.(), this.uncertainNativeLeases?.(),
+    const [routeTracking, uncertainNativeLeases, pluginProjects] = await Promise.all([
+      this.routeTracking?.(), this.uncertainNativeLeases?.(), this.pluginProjects?.().catch(() => undefined),
     ]);
     const history=this.hub.trafficHistory(0,1);
     const hostNames = new Map(hosts.map((host) => [host.id, host.name]));
@@ -501,6 +504,7 @@ export class PoolOperations {
       hosts: status.hosts.map((token) => ({
         ...token,
         hostName: hostNames.get(token.hostId) ?? null,
+        project: pluginProjects?.get(token.hostId),
       })),
       accounts: status.accounts.map((account) => ({
         ...account,
@@ -555,6 +559,13 @@ export class PoolOperations {
   async providerReadiness(provider: PoolProvider, projectId: string | null): Promise<ProviderReadiness> {
     if (!(await this.isRoutingEnabled(provider))) return {provider, projectId, checkedAt: this.now(), ready: false, reason: "routing-disabled"};
     return (provider === "agy" && await this.nativeReadiness?.(projectId)) || this.hub.providerReadiness(provider, projectId);
+  }
+
+  /** Whether accounts of the provider are on, but none of them is open to this project. */
+  async closedByProjects(provider: PoolProvider, projectId: string | null): Promise<boolean> {
+    if (!(await this.isRoutingEnabled(provider))) return false;
+    const enabled = (await this.accounts.list()).filter(account => account.provider === provider && account.enabled);
+    return enabled.length > 0 && enabled.every(account => projectTier(account, projectId) === null);
   }
 
   async readiness(projectId: string | null): Promise<ProviderReadiness[]> {
