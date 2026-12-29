@@ -217,6 +217,11 @@ describe('a session whose stop nobody has confirmed',()=>{
     expect(room()).toBe(true);
     const three=await target.start(a,chat(a,'thread-three'));
     expect((await target.poll(locked,body.leaseId)).body).toMatchObject({state:'queued',wait:{reason:'uncertain',active:2,capacity:3}});
+    // Without a machine that takes ordinary chats, the account stands still.
+    expect(await target.account()).not.toHaveProperty('heldByStop');
+    await sessions.updateAccount({accountId:a.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,executor:{id:a.id,enabled:false}});
+    expect(await target.account()).toMatchObject({uncertain:1,heldByStop:true});
+    await sessions.updateAccount({accountId:a.accountId,expectedRevision:(await sessions.accounts()).selectionRevision,executor:{id:a.id,enabled:true}});
     // Once the stop is confirmed, it is the first in the queue again.
     expect(await sessions.reconcileNativeProcesses(stopped)).toBe(1);
     expect(room()).toBe(false);
@@ -235,6 +240,9 @@ describe('a session whose stop nobody has confirmed',()=>{
     expect((await target.acquire(b,chat(b,'thread-two'))).body).toMatchObject({state:'queued',wait:{reason:'uncertain',active:0,capacity:3}});
     expect(target.sessions.checkInterrupted(stopped).left).toBe(false);
     expect(await target.state(lost)).toBe('uncertain');
+    // The owner sees that nothing starts although two places are free. A project learns only the reason.
+    expect(await target.account()).toMatchObject({uncertain:1,maxConcurrentSessions:3,heldByStop:true});
+    expect((await target.sessions.accounts(true,'project-one')).accounts[0]).not.toHaveProperty('heldByStop');
   });
 });
 

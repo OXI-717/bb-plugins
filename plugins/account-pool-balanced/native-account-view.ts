@@ -81,9 +81,8 @@ function buildNativeSummary(native: NativeAccount, resolved: Copy): PoolAccount 
     inFlight: native.active, queuedRequests: native.queued, concurrencyLimit: native.maxConcurrentSessions ?? 1,
     status: "ready", eligible: false,
   };
-  // An unconfirmed session holds its own place only. The account stands still once none is left, or behind a diagnostic.
-  const stopped = native.uncertain >= summary.concurrencyLimit ||
-    !!native.leases?.some(({ phase, kind }) => phase === "uncertain" && kind === "diagnostic");
+  // An unconfirmed session holds its own place only. The account stands still once none is left, or where the server says so.
+  const stopped = native.uncertain >= summary.concurrencyLimit || native.heldByStop === true;
   return {
     ...summary, native,
     // The server names an account without a name in Russian.

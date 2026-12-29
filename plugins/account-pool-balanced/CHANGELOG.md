@@ -5,7 +5,7 @@
 **An Antigravity session whose stop nobody has confirmed holds only its own place.** Until now one such session, for example on a laptop that went to sleep, closed the whole account on every machine.
 
 - The other places of the account go on, on this machine and on the others, also right after BB was restarted. The chat of the lost session still gets no second process, and its place stays taken until the stop is confirmed or the owner releases it.
-- If such sessions hold every place, the reason in the queue is still the unconfirmed stop, not a lack of places. The account then shows an error; with a free place left it stays at work.
+- If such sessions hold every place, the reason in the queue is still the unconfirmed stop, not a lack of places. The account then shows an error, as it does when an unfinished check or unlock holds it whole; with a free place left it stays at work.
 - The account window names the machine and how many places it holds.
 - Checking an account and unlocking still run alone and do not begin next to an unconfirmed session. The exit and the projects cannot be changed and the account cannot be removed until its stop is confirmed. An account check or an unlock that waits for this leaves the free places to ordinary chats.
 - A session that a restart of BB has cut off is checked right after the start and then every two seconds. If its machine shows that the process is gone, the place is free at once instead of after up to 90 seconds. A machine that connects later is asked again and does not hold up the others.

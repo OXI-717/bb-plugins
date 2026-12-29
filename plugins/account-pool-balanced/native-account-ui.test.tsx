@@ -280,6 +280,9 @@ describe("one card for every provider", () => {
     expect(within(places).getAllByRole("button", { name: "Проверить процесс и освободить" })).toHaveLength(3);
     cleanup();
     expect(within(await open([account(3, 3)], answers).row()).getByText("Ошибка")).toBeTruthy();
+    cleanup();
+    // The server knows of a hold that free places do not show, such as an unfinished unlock.
+    expect(within(await open([{ ...account(3, 8), heldByStop: true }], answers).row()).getByText("Ошибка")).toBeTruthy();
   });
 
   it("compares each group of models with its own limit", async () => {

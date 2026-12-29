@@ -1890,13 +1890,20 @@ export class NativeSessions {
         ? {...lease,waitReason:this.guardWaiting.has(lease.id)?'guard-unavailable' as const:this.queueView(lease,projected).reason} : lease):leases,
     },()=>now);
     const accounts=view.accounts.map(account=>{
-      const row={...account,...this.budgetView(account.accountId,undefined,projectId)},{accountId}=account;
+      const {accountId}=account,held=projectId===undefined&&this.heldByStop(accountId,projected);
+      const row={...account,...(held?{heldByStop:true as const}:{}),...this.budgetView(accountId,undefined,projectId)};
       return {...row,summary:{...projectId===undefined?this.closedChats(accountId):{},...nativeSummary({row,settings:this.settings.get(accountId)??{},usage:this.usage.get(accountId),pool:this.poolRules(),
         proxy:this.poolHost!==null&&!this.hasOwnExit(accountId)&&executors.some(e=>e.accountId===accountId&&e.hostId===this.poolHost),now,week:this.workWeek(now)})}};
     });
     markReserves(accounts.map(({summary})=>summary),now);
     const pauses=projectId===undefined?this.pausedMachines():[];
     return {...view,accounts,...(pauses.length?{pauses}:{}),selectionRevision:this.selectionRevision()};
+  }
+  /** An unconfirmed diagnostic or unlock is in the way of every new chat. On a machine that unlocks by itself, any
+   * unconfirmed session is, so the account stands still when all its machines are of that kind. */
+  private heldByStop(accountId:string,leases:readonly Held[]){
+    const own=this.state.executors.filter(e=>e.accountId===accountId),on=own.filter(e=>e.enabled),same=leases.filter(l=>l.executor.accountId===accountId);
+    return (on.length?on:own).every(executor=>exclusiveHold({kind:'task',executor},same)==='uncertain');
   }
   /** With a project: as a new chat of that project meets the account, on the machine where it has the better role. */
   private budgetView(accountId:string,group?:NativeModelGroup|null,projectId?:string){

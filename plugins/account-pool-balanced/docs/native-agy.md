@@ -291,7 +291,8 @@ task with an unfinished unlock, still blocks all new admission for that account,
 neither a diagnostic nor an unlock begins next to any unconfirmed session. The exit and
 the projects of the account cannot be changed and the account cannot be removed either
 until the stop is confirmed. The account window names the machine and how many slots it
-holds. A queued prompt is never forwarded; cancellation never replays it.
+holds. If no new chat can start for one of these reasons, the owner's view of the account has
+`heldByStop: true`, also with free slots, and the window shows an error. A queued prompt is never forwarded; cancellation never replays it.
 Headless holds its lease until the owned process group has stopped. Failed or
 changed admission still stops the wrapper without switching accounts.
 

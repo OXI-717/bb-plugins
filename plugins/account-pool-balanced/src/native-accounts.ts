@@ -107,6 +107,8 @@ export const nativeAccountsSchema = z.object({
     active: z.number().int().nonnegative(),
     queued: z.number().int().nonnegative(),
     uncertain: z.number().int().nonnegative(),
+    /** An unconfirmed stop keeps every new chat off this account, free places or not. Only in the view of the owner. */
+    heldByStop: z.literal(true).optional(),
     leases: z.array(nativeLeaseSummarySchema).max(128).optional(),
   }).strict()),
 }).strict();
