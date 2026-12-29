@@ -2,8 +2,9 @@ import type { BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 
 /**
- * While BB replaces this plugin, it starts turns without the settings of the pool and does not report it.
- * The agent then has no sign-in. Here the pauses are remembered and such a turn is told apart from other failures.
+ * While BB replaces this plugin, it starts turns without the settings of the pool and does not report it. It does
+ * the same when the settings of one chat fail or come too late. The agent then has no sign-in.
+ * Here both are remembered and such a turn is told apart from other failures.
  */
 const KEY = 'pool-pauses-v1';
 const stateSchema = z.object({
@@ -23,6 +24,36 @@ const UNMARKED_PAUSE_MS = 60_000;
 const SLACK_MS = 5_000;
 
 export const LOST_REASON = 'Ход начался без пула, пока обновлялся Account Pooler / The turn started without the pool while Account Pooler was being updated';
+export const LATE_REASON = 'Ход начался без пула: настройки Account Pooler не успели к его началу / The turn started without the pool: the settings of Account Pooler came too late';
+export const isLostReason = (reason: string) => reason === LOST_REASON || reason === LATE_REASON;
+
+const MISSED_KEY = 'pool-missed-settings-v1';
+const MOST_MISSED = 64;
+/** BB records the turn only after it has given up on the settings: three to four seconds later on a busy server. */
+const RECORDED_WITHIN_MS = 60_000;
+const missedSchema = z.array(z.object({ threadId: z.string().min(1).max(200), from: z.number(), to: z.number() })).max(MOST_MISSED);
+
+/** The chats whose settings BB did not get, each with the time in which their turn is recorded. */
+export class MissedSettings {
+  private known: z.infer<typeof missedSchema> = [];
+  constructor(private readonly kv: BbPluginApi['storage']['kv'], private readonly now: () => number) {}
+
+  /** Adds what the copy of the plugin before this one has left. */
+  async open(): Promise<void> {
+    const saved = missedSchema.safeParse(await this.kv.get(MISSED_KEY));
+    if (saved.success) this.known = this.fresh([...saved.data, ...this.known]);
+  }
+
+  /** Holds from now on. The record is only for the next copy, so nobody waits for it. */
+  add(threadId: string, from: number): void {
+    this.known = this.fresh([...this.known, { threadId, from, to: this.now() + RECORDED_WITHIN_MS }]);
+    void this.kv.set(MISSED_KEY, this.known).catch(() => undefined);
+  }
+
+  any(): boolean { return this.fresh(this.known).length > 0; }
+  of(threadId: string): Pause[] { return this.fresh(this.known).filter(missed => missed.threadId === threadId); }
+  private fresh(all: typeof this.known) { return all.filter(missed => this.now() - missed.to <= REMEMBER_MS).slice(-MOST_MISSED); }
+}
 
 export class PoolPauses {
   /** Empty until the plugin serves again. */

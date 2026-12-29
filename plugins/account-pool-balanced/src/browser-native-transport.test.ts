@@ -16,7 +16,7 @@ fs.appendFileSync(root+'/calls',JSON.stringify({args,doc,tz:process.env.TZ,secre
 // A successful selector exit must follow the completed document receipt.
 if(!first){setTimeout(()=>process.exit(fs.existsSync(root+'/fail')?3:0),30);}else setInterval(()=>{},1000);
 },${navigationDelayMs});
-setTimeout(()=>process.exit(0),20000);
+setTimeout(()=>process.exit(0),60000);
 `,{mode:0o700});
  const o:TransportLaunch={root,executable,socketPath:path.join(root,'control.sock'),profileDirectory:'Profile 1',profileDirectories:['Profile 1','Profile 2'],timezone:'UTC',url:'about:blank',settleMs:150,env:{PATH:process.env.PATH,SYNTHETIC_SECRET:'synthetic'}};
  cleanup.push(async()=>{try{process.kill(Number(await readFile(root+'/pid','utf8')),'SIGTERM');}catch{}for(let i=0;i<100;i++){try{await access(o.socketPath);await delay(20);}catch{break;}}await rm(root,{recursive:true,force:true});});return o;
@@ -75,7 +75,8 @@ describe('interactive native browser transport',()=>{
   for(let i=1;i<32;i++)await handoffBrowser({...o,url:'https://example.test/'+i});
   await expect(handoffBrowser({...o,url:'https://example.test/overflow'})).rejects.toThrow(/busy/);
   await expect(handoffBrowser({...o,url:'about:blank'})).resolves.toBe(true);
- },20000);
+  // It starts 32 processes, one after another.
+ },60000);
  it('rejects a successful browser exit without a document receipt',async()=>{
   const o=await fixture(150,false);await startBrowserTransport(o);
   await expect(handoffBrowser({...o,url:'https://example.test/unconfirmed'})).rejects.toThrow('Browser did not confirm opening the local navigation document.');
