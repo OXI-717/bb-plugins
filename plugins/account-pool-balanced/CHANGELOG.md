@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.201
+
+**An Antigravity turn goes on also when the report of its launcher has no poll left.** The launcher keeps its last three failed requests. On a bad connection, or while Pooler was being replaced, the attempts to give back the slot pushed the polls out of the report, and the turn was not recognised as cut off.
+
+- The reason that the launcher names decides now. It counts only if nobody has answered: a term that ran out, a lost connection, no name server or route, a gateway without an answer, a Pooler that is being replaced, a network check that has not come back. Refusals, closed accounts, pauses, an expired admission and unknown texts do not count.
+- How the slot was given back does not matter, also when Pooler has refused that because it was free already.
+- After an update the plugin looks up to five times for turns that were cut off meanwhile, if BB does not answer at once.
+
 ## 0.4.200
 
 **An Antigravity turn that a lost connection has cut off goes on by itself.** The launcher ends a running turn when Pooler has not confirmed its session in time. The chat then stayed failed until a person asked for a retry. Pooler now recognises this one failure by the report of the launcher and sends the chat a short message of its own: the turn was cut off, check what the last command has done, then go on. The agent keeps its session, and the first message is not sent again.

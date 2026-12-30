@@ -38,6 +38,59 @@ describe('the report of the launcher',()=>{
   });
 });
 
+const release=(attempt:number,result:string)=>`Pooler admission phase=release attempt=${attempt} request=11111111-2222-4333-8444-555555555555 budgetMs=2518 lastPollAgeMs=none class=${result}`;
+/** As BB has recorded it. The launcher keeps three failures, and those of the release have pushed out the polls. */
+const PUSHED_OUT=`ACP agent "agy-managed acp" exited unexpectedly (code 70): Native stop ms=913 sigkill=no
+Native process stopped; Pooler release unconfirmed
+Pooler admission phase=release attempt=2 request=11111111-2222-4333-8444-555555555555 budgetMs=7598 lastPollAgeMs=none class=http httpStatus=503
+Pooler admission phase=release attempt=3 request=11111111-2222-4333-8444-555555555555 budgetMs=2518 lastPollAgeMs=none class=transport-timeout
+Pooler admission phase=release attempt=4 request=11111111-2222-4333-8444-555555555555 budgetMs=1012 lastPollAgeMs=none class=http httpStatus=403
+Pooler active admission poll failed: Pooler admission response timed out`;
+describe('the reason of the launcher',()=>{
+  const report=(failures:string[],reason:string)=>['ACP agent "agy-managed acp" exited unexpectedly (code 70): Native stop ms=913 sigkill=no',...failures,reason].join('\n');
+  const failed=(reason:string)=>`Pooler active admission poll failed: ${reason}`,http=(status:string)=>`Pooler admission temporarily unavailable (HTTP ${status})`;
+  const NONE=[release(2,'http httpStatus=503'),release(3,'transport-timeout'),release(4,'http httpStatus=403')];
+  const REPORTS:Array<[string,string[]]>=[['no poll',NONE],['one poll',[poll(4,97,24542),release(1,'transport-timeout'),release(2,'http httpStatus=403')]],
+    ['two polls',[poll(3,3888,20751),poll(4,97,24542),release(1,'http httpStatus=403')]],['three polls',[poll(2,7888,16751),poll(3,3888,20751),poll(4,97,24542)]]];
+  it('is taken as it was recorded, although no poll is left',()=>expect(isCut(PUSHED_OUT)).toBe(true));
+  describe.each(REPORTS)('with %s in the report',(_name,failures)=>{
+    it.each(['Pooler admission response timed out','Pooler admission transport failure (timeout)','Pooler admission transport failure (connection refused)',
+      'Pooler admission transport failure (connection lost)',http('502'),http('503'),http('504'),http('503: plugin is being replaced'),
+      http('503: native-guard-unavailable, Guard: timeout')])('is a lost connection: %s',reason=>expect(isCut(report(failures,failed(reason)))).toBe(true));
+    it.each([http('408'),http('429'),http('500'),http('503: POOL_MAINTENANCE'),http('503: native-guard-unavailable, Guard: invalid_decision'),http('503: native-guard-unavailable'),
+      http('503: native-guard-required'),http('503: native-storage-unavailable'),http('409: native-quota-exhausted, opens at 2026-12-30T20:00:00Z'),
+      'Pooler admission refused (HTTP 403)','Pooler admission refused (HTTP 403: native-guard-blocked)','Pooler admission refused (HTTP 403: native-lease-denied)',
+      'Pooler admission refused (HTTP 403: native-chat-account-unavailable)','Pooler admission refused (HTTP 409: native-chat-account-moved)','Pooler admission refused (HTTP 503: POOL_MAINTENANCE)',
+      'Invalid Pooler admission response','Pooler redirect refused','Pooler admission unavailable; no fallback or replay','Pooler admission deadline expired',
+      'Pooler admission deadline expired while queued: the machine is paused','Pooler admission response timed out: something new','','a new text'])
+      ('is something else: %s',reason=>{expect(isCut(report(failures,failed(reason)))).toBe(false);expect(isCut(report(failures,reason))).toBe(false);});
+    it.each(['Native session cancelled','Native admission poll unconfirmed','Native admission poll is no longer current','Native admission changed','AGY session-refused reason=other',
+      'AGY session-refused reason=paused','AGY session-refused reason=account-disabled','AGY session-refused reason=guard-denied','AGY session-refused reason=admission-timeout'])
+      ('is something else: %s',reason=>expect(isCut(report(failures,reason))).toBe(false));
+    it('is a lost connection when no time was left for another poll',()=>expect(isCut(report(failures,'Pooler active admission poll ran out of time'))).toBe(true));
+    it('is a lost connection when a server names only the poll',()=>expect(isCut(report(failures,'AGY session-refused reason=poll-failed'))).toBe(true));
+    it.each(['DNS failure','TLS failure','transport error'])('is a lost connection without a route: %s',kind=>{
+      const polls=failures.map((line,index)=>/phase=poll/.test(line)&&!/phase=poll/.test(failures[index+1]??'')?line.replace(/class=.*/,'class=refused-or-invalid'):line);
+      expect(isCut(report(polls,`Pooler admission transport failure (${kind})`))).toBe(true);
+    });
+  });
+  it('is not guessed when a server names only the poll and the report does not show that nobody answered',()=>{
+    const named='AGY session-refused reason=poll-failed';
+    for(const failures of [[],[release(1,'http httpStatus=403')],[poll(1,9000,4000,'http httpStatus=403')],[poll(1,9000,4000,'refused-or-invalid')],
+      [poll(1,9000,4000,'refused-or-invalid'),release(1,'transport-timeout'),release(2,'http httpStatus=403')],
+      [release(1,'http httpStatus=403'),release(2,'transport-timeout'),release(3,'transport-timeout')]])expect(isCut(report(failures,named))).toBe(false);
+  });
+  it('is no cut turn when the next message of a waiting process has not been admitted',()=>{
+    for(const kind of ['DNS failure','TLS failure','transport error'])
+      expect(isCut(report([ACQUIRE('transport-or-transient'),ACQUIRE('transport-or-transient')],`Pooler admission transport failure (${kind})`))).toBe(false);
+  });
+  it('needs the stop of a running process, also when its end is not known',()=>{
+    expect(isCut(PUSHED_OUT.replace('sigkill=no','sigkill=unknown'))).toBe(true);
+    expect(isCut(PUSHED_OUT.replace('Native stop ms=913 sigkill=no\n',''))).toBe(false);
+    expect(isCut(PUSHED_OUT.replace('code 70','code 1'))).toBe(false);
+  });
+});
+
 /** A chat whose running turn the launcher has ended. */
 async function cut(detail=CUT,options:{kept?:boolean;told?:boolean}={},by?:string){
   const f=await bb();
@@ -247,6 +300,26 @@ describe('a continuation is sent once',()=>{
       expect(f.sent()).toBe(1);
     }
   });
+  it.each([['seconds before the plugin is replaced',true],['while the plugin is replaced',false]])('although the turn was cut %s, and its polls are not in the report',async(_name,told)=>{
+    const f=await cut(PUSHED_OUT,{told});
+    f.pool.advance(3*SECOND);
+    await f.restart();
+    await f.pass(8*SECOND);
+    // The service has just found it, so the ten seconds begin now.
+    if(!told)await f.pass(11*SECOND);
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+  });
+  it('although BB does not answer when the new plugin looks for cut turns',async()=>{
+    const f=await cut(PUSHED_OUT,{told:false});
+    await f.restart();
+    f.silence(true);
+    const run=f.host().harness.behavior.runService('cut-turn-recovery');
+    await new Promise(resolve=>setTimeout(resolve,100));
+    f.silence(false);
+    await run.done;
+    await f.pass(11*SECOND);
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+  },15_000);
   it('although BB has lost the answer',async()=>{
     const f=await cut();
     f.failSend('after');
