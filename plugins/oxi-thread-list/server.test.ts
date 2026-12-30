@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import plugin, { migrateFromUiPreferences } from "./server.js";
 import { defaultPreferences } from "./shared/preferences.js";
 
@@ -11,7 +11,7 @@ function setup(
     uiPreferencesFail?: boolean;
   } = {},
 ) {
-  return createFakePluginHost({
+  const host = createFakePluginHost({
     pluginId: PLUGIN_ID,
     sdk: {
       plugins: { callRpc: async () => ({ preferences: defaultPreferences() }) },
@@ -25,6 +25,8 @@ function setup(
       },
     },
   });
+  onTestFinished(() => host.harness.lifecycle.dispose());
+  return host;
 }
 
 describe("thread-list preferences rpc", () => {
@@ -263,6 +265,7 @@ describe("bb thread-list prefs", () => {
     const copy = createFakePluginHost({ pluginId: "my-sidebar", sdk: {
       plugins: { callRpc: async () => ({ preferences: defaultPreferences() }) },
     } });
+    onTestFinished(() => copy.harness.lifecycle.dispose());
     await plugin(copy.bb);
     expect(copy.harness.inspection.registrations.cli?.name).toBe("my-sidebar");
   });

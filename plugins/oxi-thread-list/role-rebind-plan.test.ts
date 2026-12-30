@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import plugin from "./server.js";
 import { defaultPreferences } from "./shared/preferences.js";
 
@@ -73,6 +73,7 @@ async function setup(options: {
       },
     },
   });
+  onTestFinished(() => harness.lifecycle.dispose());
   await bb.storage.kv.set("orchestrators:v1", [NEW, OLD]);
   await bb.storage.kv.set("role-addresses:v1", {
     "demo:memory": { threadId: OLD, role: "orchestrator", revision: 4, updatedAt: 1, history: [] },

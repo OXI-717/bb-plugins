@@ -1,11 +1,13 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin, { importNativePreferences } from "./server.js";
 import { defaultPreferences } from "./shared/preferences.js";
 
 function setup(preferences: unknown) {
   const callRpc = vi.fn(async () => ({ preferences }));
-  return { ...createFakePluginHost({ pluginId: "oxi-thread-list", sdk: { plugins: { callRpc } } }), callRpc };
+  const host = createFakePluginHost({ pluginId: "oxi-thread-list", sdk: { plugins: { callRpc } } });
+  onTestFinished(() => host.harness.lifecycle.dispose());
+  return { ...host, callRpc };
 }
 
 describe("native list preference import", () => {

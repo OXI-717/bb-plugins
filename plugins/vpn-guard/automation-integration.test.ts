@@ -1,5 +1,5 @@
 import {verifiedHostResult} from './vpn-test-fixture.js';
-import {expect,it,vi} from 'vitest';
+import {expect,it,onTestFinished,vi} from 'vitest';
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import plugin from './server.js';
 import {statusSchema} from './contract.js';
@@ -13,6 +13,7 @@ it('retains ownership and retries when release leaves its hold active',async()=>
   if(args.action==='release')releases++;
   return {schema:'oxi-auto/protection-status/1',blocked:true,holds:owner?[{owner,reason:'Protection'}]:[],recoveryPending:!!owner,pausedCount:0,activeRuns:[],errors:args.action==='release'?['Release incomplete']:[],legacyBlocked:false};
  }});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  await plugin(fake.bb);
  await fake.harness.behavior.callRpc('setHosts',{hostIds:['host-a']});
  await fake.harness.behavior.callRpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});
@@ -29,6 +30,7 @@ it('requires both host proof and strict pool transport under verified enforcemen
  let poolPolicyVersion=1;
  let verified=true;
  const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{hosts:{list:async()=>[makeHostResponse({id:'host-a'})]},threads:{listRunning:async()=>[]},plugins:{callRpc:async()=>({vpnGuardEnabled:true,vpnPolicyVersion:poolPolicyVersion,vpnOnlyProviders:['codex']}) as never}},experimental_callHostRpc:async()=>({state:'connected',evidence:{state:'connected',assurance:verified?'verified_ipv4':'unverified',reason:'ok',updatedAt:Date.now(),probeAt:Date.now()}})});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  await plugin(fake.bb);
  await fake.harness.behavior.callRpc('setHosts',{hostIds:['host-a']});
  await fake.harness.behavior.callRpc('setMode',{mode:'enforce'});
@@ -51,6 +53,7 @@ it('coordinates a manual block and preserves an external manual pause',async()=>
   if(args.action==='pause'){controller.holds.push({owner:'manual',reason:'Raycast'});controller.blocked=true;}
   return {...controller};
  }});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  await plugin(fake.bb);
  await fake.harness.behavior.callRpc('setHosts',{hostIds:['host-a']});
  await fake.harness.behavior.callRpc('setAutomationCoordination',{enabled:true,executable:'/controller/oxi-auto'});
@@ -70,6 +73,7 @@ it('strict mode rejects an old host response and controller failures remain visi
   if(method==='readState')return {state:'connected'};
   throw Error('Controller offline');
  }});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  await plugin(fake.bb);
  await fake.harness.behavior.callRpc('setHosts',{hostIds:['host-a']});
  await fake.harness.behavior.callRpc('setMode',{mode:'enforce'});
@@ -94,6 +98,7 @@ it('only coordinates a machine block on the pinned controller host',async()=>{
   const args=input as {action:string;instanceId:string};actions.push(`${hostId}:${args.action}`);
   return {schema:'oxi-auto/protection-status/1',blocked:args.action==='hold',restoreRevision:'a'.repeat(64),holds:args.action==='hold'?[{owner:`vpn-guard:${args.instanceId}`,reason:'Protection'}]:[],recoveryPending:false,pausedCount:0,activeRuns:[],errors:[],legacyBlocked:false};
  }});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  await plugin(fake.bb);
  try {
   await fake.harness.behavior.callRpc('setHosts',{hostIds:['server','laptop']});

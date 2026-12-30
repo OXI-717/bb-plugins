@@ -1,4 +1,4 @@
-import {expect,it,vi} from 'vitest';
+import {expect,it,onTestFinished,vi} from 'vitest';
 import {createFakePluginHost} from '@get-bb/plugin-sdk/testing';
 import {setupControl} from './control-server';
 import {rulesSource} from './catalog-server';
@@ -7,6 +7,7 @@ it('reads cached snapshots by project; failed refresh preserves the sample time'
   const read=vi.fn().mockResolvedValue({state:'ok',summary:'rules',revision:'abc'});
   const spawn=vi.fn();
   const {bb,harness}=createFakePluginHost({sdk:{threads:{spawn}}});
+  onTestFinished(()=>harness.dispose());
   setupControl(bb,async()=>{},read,async()=>{});
   const input={projectId:'alpha',action:'rules'};
   const call=(method:string,target=input)=>harness.behavior.callRpc(method,target);
@@ -24,6 +25,7 @@ it('inspects memory only by project and reports offline without losing last read
   const state={projectId:'alpha',status:'linked',access:'available',read:true,mappingRevision:'rev'};
   const owner=vi.fn().mockResolvedValue(state);
   const {bb,harness}=createFakePluginHost({sdk:{plugins:{callRpc:owner}}});
+  onTestFinished(()=>harness.dispose());
   setupControl(bb,async()=>{},vi.fn(),async()=>{});
   const input={projectId:'alpha',action:'memory'};
   const before=await harness.behavior.callRpc('controlCheck',input);

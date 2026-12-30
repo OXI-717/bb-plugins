@@ -1,4 +1,4 @@
-import {expect,it,vi} from 'vitest';
+import {expect,it,onTestFinished,vi} from 'vitest';
 import {NativeQuota} from './native-quota.js';
 import {registerUsageSource} from './usage-source.js';
 import {usageFetchMethod,usageListMethod} from './usage-contract.js';
@@ -19,6 +19,7 @@ it('publishes one managed resource per enrolled account, with real zero and inde
   const collect=vi.fn(async () => report);
   const quotas=new NativeQuota(async()=>targets,collect,()=>now);
   const host=createFakePluginHost({pluginId:'account-pool'});
+  onTestFinished(()=>host.harness.lifecycle.dispose());
   const hub={status:async()=>({accounts:[]})} as unknown as AccountPoolHub;
   registerUsageSource(host.bb,hub,false,quotas);
   const {callRpc}=host.harness.behavior;
@@ -104,6 +105,7 @@ it('queues another account on the same host and fulfills its first widget reques
   });
   const quota=new NativeQuota(async()=>[primary,reserve],collect,()=>time);
   const host=createFakePluginHost({pluginId:'account-pool'});
+  onTestFinished(()=>host.harness.lifecycle.dispose());
   registerUsageSource(host.bb,{status:async()=>({accounts:[]})} as unknown as AccountPoolHub,false,quota);
   const first=quota.refreshAccount([primary]);
   const second=host.harness.behavior.callRpc(usageFetchMethod,{resourceId:'managed-agy:google-reserve',refresh:true});

@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeMessageDispatchHookContext, makeQueueEntry, makeThreadResponse, makeTurnFailedEvent } from '@get-bb/plugin-sdk/testing';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { registerNetworkRetry } from './network-retry.js';
 
 type DispatchOverrides = Omit<NonNullable<Parameters<typeof makeMessageDispatchHookContext>[0]>, 'queuedMessages'> & {
@@ -297,6 +297,7 @@ it.each(['wrong-provider','wrong-thread','wrong-request','bypass','assistant','s
 
 it('asks the external pool for the check of a starting turn and explains a refusal',async()=>{
  const fake=createFakePluginHost({pluginId:'account-pool-balanced'});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  const ready=vi.fn(async()=>true);
  await registerNetworkRetry(fake.bb,async()=>true,Date.now,Math.random,()=>({ready,refusal:()=>'closed'}));
  const hook=fake.harness.registrations.hooks['message.dispatch']!;
