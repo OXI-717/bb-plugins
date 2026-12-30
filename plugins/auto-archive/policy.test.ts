@@ -456,6 +456,30 @@ describe("child inactivity", () => {
     expect(ids(planSweep(branch({ status: "error", latestAttentionAt: now - 20 * DAY, unarchiveCount: 1 }), extChildLarger, now))).toEqual(["worker"]);
   });
 
+  describe("errorInactivityHours", () => {
+    const failed = (quietMs: number, extra: Partial<Snapshot> = {}) =>
+      branch({ status: "error", latestAttentionAt: now - quietMs, ...extra });
+    const cfg7d: Config = { ...config, inactivityDays: 7 };
+    const cfg24h: Config = { ...cfg7d, errorInactivityHours: 24 };
+
+    it("keeps the seven days of inactivityDays while it is unset", () => {
+      expect(ids(planSweep(failed(7 * DAY - 1), cfg7d, now))).toEqual([]);
+      expect(ids(planSweep(failed(7 * DAY), cfg7d, now))).toEqual(["worker"]);
+    });
+
+    it("never shortens a longer child threshold", () => {
+      const longChild: Config = { ...cfg24h, childInactivityHours: 48 };
+      expect(ids(planSweep(failed(47 * HOUR), longChild, now))).toEqual([]);
+      expect(ids(planSweep(failed(48 * HOUR), longChild, now))).toEqual(["worker"]);
+    });
+
+    it("is extended after an unarchive", () => {
+      const grace: Config = { ...cfg24h, unarchiveGraceMultiplier: 2 };
+      expect(ids(planSweep(failed(47 * HOUR, { unarchiveCount: 1 }), grace, now))).toEqual([]);
+      expect(ids(planSweep(failed(48 * HOUR, { unarchiveCount: 1 }), grace, now))).toEqual(["worker"]);
+    });
+  });
+
   it("keeps ancestors whose archive would take an errored descendant along", () => {
     const cfg7d: Config = { ...config, inactivityDays: 7 };
     const withGrandchild = (grandchildAt: number) => [

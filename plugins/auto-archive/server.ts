@@ -6,6 +6,7 @@ import {
   liveThreadProtection,
   runOperation,
   parseDays,
+  parseHours,
   parseKeep,
   parseChildMinDepth,
   parseMultiplier,
@@ -85,6 +86,11 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Legacy child branch inactivity threshold (days; used only when hours is empty)",
       default: "",
     },
+    errorInactivityHours: {
+      type: "string",
+      label: "Failed child thread inactivity threshold (hours; empty uses the inactivity threshold in days)",
+      default: "",
+    },
     keepThreadIds: {
       type: "string",
       label: "Never archive these thread IDs (JSON array)",
@@ -162,11 +168,15 @@ export default async function plugin(bb: BbPluginApi) {
       s.childInactivityHours,
       s.childInactivityDays,
     );
+    const errorHours = (s.errorInactivityHours ?? "").trim();
     return {
       inactivityDays: parseDays(s.inactivityDays, "inactivityDays"),
       childMinDepth: parseChildMinDepth(s.childMinDepth ?? "3"),
       childInactivityHours,
       ...(childInactivityDays !== undefined ? { childInactivityDays } : {}),
+      ...(errorHours
+        ? { errorInactivityHours: parseHours(errorHours, "errorInactivityHours") }
+        : {}),
       keepThreadIds: parseKeep(s.keepThreadIds),
       sinceInstallAt,
       detachActiveDescendants: s.detachActiveDescendants,
