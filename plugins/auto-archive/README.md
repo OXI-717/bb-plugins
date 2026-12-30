@@ -48,7 +48,7 @@ Permanent metadata protects a thread and its ancestors (📌 protection uses the
 
 ### Quiet child branches
 
-Once per UTC hour (deduplicated across reloads within the same hour, and serialized so two passes never run concurrently) the sweep also checks branches at depth 3 or deeper (the root has depth 1). The default child threshold is **6 hours** (`childInactivityHours`). Root threads and their 14-day threshold are unchanged. In this child pass, a child thread whose status is `error` waits for the larger of the child threshold and `inactivityDays` (with the same unarchive-grace extension), and holds any ancestor in the pass that would archive it along with the branch. The root pass is unchanged: it still archives a whole quiet tree after `inactivityDays`, even when the child threshold is larger. An active or permanent parent can keep working while its quiet child branch is archived. To preserve a child orchestrator, mark the child itself **Permanent thread**. Each live thread in a child archive must be idle or in error, have a clean workspace or one [confirmed missing](#missing-directories), and pass the protection, activity and unarchive-grace checks. A child archive leaves active work attached. An ambiguous ownership path is skipped. Every live thread in a child branch must have activity at or after installation.
+Once per UTC hour (deduplicated across reloads within the same hour, and serialized so two passes never run concurrently) the sweep also checks branches at depth 3 or deeper (the root has depth 1). The default child threshold is **6 hours** (`childInactivityHours`). Root threads and their 14-day threshold are unchanged. In this child pass, a child thread whose status is `error` waits for the larger of the child threshold and `inactivityDays`, or `errorInactivityHours` instead of `inactivityDays` when it is set (with the same unarchive-grace extension), and holds any ancestor in the pass that would archive it along with the branch. The root pass is unchanged: it still archives a whole quiet tree after `inactivityDays`, even when the child threshold is larger. An active or permanent parent can keep working while its quiet child branch is archived. To preserve a child orchestrator, mark the child itself **Permanent thread**. Each live thread in a child archive must be idle or in error, have a clean workspace or one [confirmed missing](#missing-directories), and pass the protection, activity and unarchive-grace checks. A child archive leaves active work attached. An ambiguous ownership path is skipped. Every live thread in a child branch must have activity at or after installation.
 
 Use `bb auto-archive run --dry-run --list-ids` to see every planned branch ID
 grouped by root and child. Regular previews report both counts even when the
@@ -62,6 +62,8 @@ bb plugin config auto-archive set childMinDepth 3
 bb plugin config auto-archive set childInactivityHours 6
 # Legacy override (used only when childInactivityHours is unset):
 # bb plugin config auto-archive set childInactivityDays 1
+# Shorter wait for failed child threads (empty: inactivityDays):
+# bb plugin config auto-archive set errorInactivityHours 24
 bb plugin config auto-archive set keepThreadIds '["thr_example"]'
 bb plugin config auto-archive set detachActiveDescendants false
 bb plugin config auto-archive set dryRun true
@@ -84,6 +86,9 @@ Precedence for child branch inactivity: explicit `childInactivityHours` wins;
 otherwise an explicit legacy `childInactivityDays` (`days * 24` hours) is kept
 so existing configurations do not silently change; otherwise the 6-hour default
 applies. Any non-empty setting is still validated fail-closed.
+`errorInactivityHours` (default empty) takes the same range. It applies only to
+threads in `error` in the child pass and never shortens the child threshold.
+Root trees still wait for `inactivityDays`.
 `childInactivityDays`, `inactivityDays`, `clearArchivedFilesAfterDays`, and
 `exportDeleteAfterDays` accept finite numbers from 1 through 36500.
 `unarchiveGraceMultiplier` accepts 1 through 10 (default `2`).

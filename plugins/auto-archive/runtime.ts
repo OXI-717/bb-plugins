@@ -28,6 +28,7 @@ export interface Report extends Plan {
     childMinDepth: number;
     childInactivityHours: number;
     childInactivityDays?: number;
+    errorInactivityHours?: number;
   };
   dryRun: boolean;
   /** Set when BB's automation list was unusable, so every thread was protected. */
@@ -310,6 +311,9 @@ async function operate(
       childInactivityHours,
       ...(config.childInactivityDays !== undefined
         ? { childInactivityDays: config.childInactivityDays }
+        : {}),
+      ...(config.errorInactivityHours !== undefined
+        ? { errorInactivityHours: config.errorInactivityHours }
         : {}),
     },
     dryRun,

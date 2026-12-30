@@ -627,6 +627,27 @@ it("keeps an errored child across preview and sweep while archiving an idle sibl
   expect(h.archive.mock.calls).toEqual([[{ threadId: "quiet-idle" }], [{ threadId: "errored" }]]);
 });
 
+it("archives a child that failed 25 hours ago but not 23 with errorInactivityHours=24, and leaves roots alone", async () => {
+  const cfg24h = { ...config, inactivityDays: 7, errorInactivityHours: 24 };
+  const failed = { parentThreadId: "child0", status: "error" };
+  const h = host({ latestAttentionAt: now }, [
+    { parentThreadId: "root", latestAttentionAt: now },
+    { ...failed, id: "failed-23h", latestAttentionAt: now - 23 * HOUR },
+    { ...failed, id: "failed-25h", latestAttentionAt: now - 25 * HOUR },
+    { id: "failed-root", parentThreadId: null, status: "error", latestAttentionAt: now - 25 * HOUR },
+  ]);
+  const preview = await runOperation(h.bb, cfg24h, { now, dryRun: true });
+  expect(preview.actions.map((a) => a.rootId)).toEqual(["failed-25h"]);
+  expect(preview.config).toMatchObject({ errorInactivityHours: 24 });
+  const thresholds: [string, number][] = [];
+  await runOperation(h.bb, cfg24h, {
+    now, announce: (b) => { thresholds.push(...b.thresholds); return () => {}; },
+  });
+  expect(h.archive.mock.calls).toEqual([[{ threadId: "failed-25h" }]]);
+  // The journal of failed threads gets the threshold that was applied.
+  expect(thresholds).toEqual([["failed-25h", 24]]);
+});
+
 it.each([
   ["pre-mutation inventory check", 2, "inventory changed"],
   ["per-action revalidation", 3, "Archive plan changed"],

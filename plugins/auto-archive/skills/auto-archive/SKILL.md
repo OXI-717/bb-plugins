@@ -11,7 +11,8 @@ Child branches are checked hourly from `childMinDepth=3` (root depth 1) after
 `childInactivityHours=6` (or legacy `childInactivityDays * 24` when
 `childInactivityHours` is unset and `childInactivityDays` was explicitly set).
 In this child pass, threads in `error` status wait for the larger of the child
-threshold and `inactivityDays` (with the same unarchive-grace extension) and hold
+threshold and `inactivityDays`, or `errorInactivityHours` instead of `inactivityDays`
+when it is set (with the same unarchive-grace extension), and hold
 any ancestor in the pass that would archive them. The root pass still archives a
 whole quiet tree after `inactivityDays`, even when the child threshold is larger.
 A permanent or active parent can have eligible quiet

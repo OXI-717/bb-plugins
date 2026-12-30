@@ -71,6 +71,8 @@ export interface Config {
   inactivityDays: number;
   childInactivityHours?: number;
   childInactivityDays?: number;
+  /** Replaces `inactivityDays` as the longer wait of a failed thread in the child pass. */
+  errorInactivityHours?: number;
   childMinDepth?: number;
   sinceInstallAt: number;
   keepThreadIds: string[];
@@ -78,6 +80,8 @@ export interface Config {
   unarchiveGraceMultiplier?: number;
 }
 
+const validHours = (hours: number) =>
+  Number.isFinite(hours) && hours >= 1 && hours <= MAX_RETENTION_HOURS;
 /**
  * Effective child branch threshold in hours. Explicit `childInactivityHours`
  * takes precedence over legacy `childInactivityDays` (days * 24); if neither
@@ -87,11 +91,7 @@ export function resolveChildInactivityHours(
   config: Pick<Config, "childInactivityHours" | "childInactivityDays">,
 ): number | null {
   if (config.childInactivityHours !== undefined) {
-    return Number.isFinite(config.childInactivityHours) &&
-      config.childInactivityHours >= 1 &&
-      config.childInactivityHours <= MAX_RETENTION_HOURS
-      ? config.childInactivityHours
-      : null;
+    return validHours(config.childInactivityHours) ? config.childInactivityHours : null;
   }
   if (config.childInactivityDays !== undefined) {
     return Number.isFinite(config.childInactivityDays) &&
@@ -277,14 +277,18 @@ const active = (t: Snapshot, now: number, c: Config) =>
   activeWithWindowMs(t, now, rootWindowMs(t, c));
 /** How long a thread has to be quiet for a pass; a failed one waits longer in the child pass. */
 export function quietWindowMs(t: Snapshot, c: Config, childHours?: number): number {
-  const rootMs = rootWindowMs(t, c);
-  if (childHours === undefined) return rootMs;
-  const childMs = effectiveRetentionMs(
-    childHours * HOUR,
+  if (childHours === undefined) return rootWindowMs(t, c);
+  const hoursMs = (hours: number) => effectiveRetentionMs(
+    hours * HOUR,
     t.unarchiveCount ?? 0,
     c.unarchiveGraceMultiplier ?? 1,
   );
-  return t.status === "error" ? Math.max(childMs, rootMs) : childMs;
+  const childMs = hoursMs(childHours);
+  if (t.status !== "error") return childMs;
+  return Math.max(
+    childMs,
+    c.errorInactivityHours === undefined ? rootWindowMs(t, c) : hoursMs(c.errorInactivityHours),
+  );
 }
 const activeChild = (t: Snapshot, now: number, childHours: number, c: Config) =>
   activeWithWindowMs(t, now, quietWindowMs(t, c, childHours));
@@ -362,6 +366,7 @@ function childActions(
   const minDepth = config.childMinDepth ?? 3;
   const hours = resolveChildInactivityHours(config);
   if (!Number.isSafeInteger(minDepth) || minDepth < 2 || hours === null) return [];
+  if (config.errorInactivityHours !== undefined && !validHours(config.errorInactivityHours)) return [];
   const counts = new Map<string, number>();
   const children = new Map<string, Snapshot[]>();
   const queue: { thread: Snapshot; depth: number }[] = [];

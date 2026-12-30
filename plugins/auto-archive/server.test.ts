@@ -44,6 +44,7 @@ it("starts observation-only and preserves install timestamp across reloads", asy
   expect(definitions.childMinDepth.default).toBe("3");
   expect(definitions.childInactivityHours.default).toBe("");
   expect(definitions.childInactivityDays.default).toBe("");
+  expect(definitions.errorInactivityHours.default).toBe("");
   expect(definitions.inactivityDays.default).toBe("14");
   expect(definitions.detachActiveDescendants.default).toBe(false);
   expect(definitions.keepThreadIds.default).toBe("[]");
@@ -309,6 +310,11 @@ it("resolves childInactivityHours with legacy childInactivityDays compatibility 
     expect(override6.config).toMatchObject({ childInactivityHours: 6, childInactivityDays: 2 });
     expect(override6.plannedBranches.child).toBe(1);
 
+    // An unset errorInactivityHours is not reported; a set one is.
+    expect(override6.config).not.toHaveProperty("errorInactivityHours");
+    expect((await runWithSettings({ errorInactivityHours: " 24 " }, 6)).config)
+      .toMatchObject({ errorInactivityHours: 24 });
+
     // Invalid values fail closed even when the other setting is valid.
     for (const bad of [
       { childInactivityHours: "0" },
@@ -317,6 +323,9 @@ it("resolves childInactivityHours with legacy childInactivityDays compatibility 
       { childInactivityHours: "876001" },
       { childInactivityHours: "6", childInactivityDays: "0" },
       { childInactivityDays: "nope" },
+      { errorInactivityHours: "0" },
+      { errorInactivityHours: "abc" },
+      { errorInactivityHours: "876001" },
     ]) {
       await expect(runWithSettings(bad, 24)).rejects.toThrow();
     }
