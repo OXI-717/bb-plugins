@@ -29,6 +29,8 @@ export interface ChatHomes {
   pause(scope: ChatScope, sentAt: number): Promise<{ until: number } | { room: true } | null>;
   /** When a pause refused the last start of this chat; undefined if none did. */
   refusedByPause(threadId: string): number | undefined;
+  /** Would a turn that was cut go on now, with the memory of the agent? `never`: the chat has moved, or no longer uses the pool. */
+  readmits(threadId: string): Promise<'now' | 'later' | 'never'>;
   /** Hands over what looks after the refused turns, once it is ready. */
   attach(recovery: TurnRecovery): void;
 }

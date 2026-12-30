@@ -9,7 +9,7 @@ const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{vi.useRealTimers();for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
 
 type Row={type:string;seq:number;createdAt:number;data:Record<string,unknown>};
-type Message={id:string;/** When it was sent; it keeps that while it waits. */at?:number;text:string;by?:string;retryOf?:string;reason?:string};
+type Message={id:string;/** Who BB says has sent it; a person by default. */initiator?:'user'|'agent'|'system';/** When it was sent; it keeps that while it waits. */at?:number;text:string;by?:string;retryOf?:string;reason?:string};
 type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;archivedAt:number|null;updatedAt:number;rows:Row[];
   queue:Array<Message&{waiting:string}>;delivered:string[];
   /** What the composer sends the next message with, and what BB has recorded for the last turn. */
@@ -18,7 +18,7 @@ type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;arc
 /** BB 0.52 as far as a message goes: the hook, its queue, the launch of the agent, the failed turn and its repeat. */
 export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const pool=await startNativeOwnerPool(executors);
-  let host=pool.host,seq=0,silent=false,unread=false,stopFails=0,onStop:(()=>Promise<unknown>)|undefined;
+  let host=pool.host,seq=0,silent=false,unread=false,slot=false,sendFails:'before'|'after'|null=null,stopFails=0,onStop:(()=>Promise<unknown>)|undefined;
   cleanups.push(()=>host===pool.host?pool.dispose():host.harness.lifecycle.dispose());
   /** Turns that go on until `finish`, and what the pool answered to every start. */
   const long=new Set<string>(),ends=new Map<string,()=>Promise<unknown>>(),starts:string[]=[];
@@ -32,16 +32,28 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const thread=(id:string)=>{const c=chat(id);return makeThreadResponse({id,providerId:'acp-agy',projectId:c.projectId,status:c.status,title:c.title,
     archivedAt:c.archivedAt,updatedAt:c.updatedAt,queuedMessageCount:c.queue.length});};
   const answers=<T>(value:T)=>{if(silent)throw Error('BB does not answer');return value;};
+  const contentOf=(message:Message)=>[{type:'text' as const,text:message.text,mentions:[]}];
+  /** What the hook says to this message, or to this group of the queue. */
+  const ask=(id:string,message:Message,group:Message[])=>{
+    const c=chat(id),content=contentOf(message);
+    return host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
+      project:{id:c.projectId},host:{id:c.host},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',
+      originPluginId:message.by??null,input:{blocks:content,text:message.text},queuedMessages:group.map(entry=>makeQueueEntry({id:entry.id,threadId:id,
+        createdAt:entry.at,content:contentOf(entry),initiator:entry.initiator??'user',payload:entry.reason===undefined?{kind:'inline'}:
+          {kind:'retry',retryOfTurnRequestId:entry.retryOf!,attempt:2,reason:entry.reason}}))} as never));
+  };
   const dispatch=async(id:string,message:Message,queued=false):Promise<'sent'|'queued'|'failed'|'rejected'>=>{
     const c=chat(id);
     message.at??=pool.now();
-    const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:message.at,payload:message.reason===undefined?{kind:'inline'}:
-      {kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}});
-    const answer=await host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
-      project:{id:c.projectId},host:{id:c.host},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',queuedMessages:queued?[entry]:[]} as never));
+    const answer=await ask(id,message,queued?[message]:[]);
+    if(slot&&answer.action==='proceed'){
+      if(!queued)c.queue.push({...message,waiting:'No free slot'});
+      return 'queued';
+    }
     const at=c.queue.findIndex(waiting=>waiting.id===message.id);
     if(answer.action==='wait'){
-      if(at>=0)c.queue[at]!.waiting=answer.reason;else c.queue.push({...message,waiting:answer.reason});
+      // Not again if the hook has removed it.
+      if(at>=0)c.queue[at]!.waiting=answer.reason;else if(!queued)c.queue.push({...message,waiting:answer.reason});
       return 'queued';
     }
     if(answer.action==='reject')return 'rejected';
@@ -51,7 +63,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   };
   const launch=async(id:string,message:Message):Promise<'sent'|'failed'>=>{
     const c=chat(id),requestId=randomUUID();
-    row(id,'client/turn/requested',{requestId,...(message.retryOf?{retryOfRequestId:message.retryOf}:{}),originPluginId:message.by??null,text:message.text});
+    row(id,'client/turn/requested',{requestId,...(message.retryOf?{retryOfRequestId:message.retryOf}:{}),originPluginId:message.by??null,text:message.text,input:[{type:'text',text:message.text,mentions:[]}]});
     c.status='active';c.lastModel=c.model;
     // BB resolves the instructions before it starts the agent.
     const hint=host.harness.registrations.instructionProvider!({threadId:id,projectId:c.projectId});
@@ -84,9 +96,32 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
       c.status='idle';
       await host.harness.behavior.emitThreadEvent('thread.idle',{thread:thread(id),lastAssistantText:null} as never);
     };
-    if(long.has(id))ends.set(id,end);else await end();
+    if(long.has(id)){ends.set(id,end);cuts.set(id,{requestId,release:()=>send({action:'release',leaseId:reply.leaseId,stopped:true})});}else await end();
     return 'sent';
   };
+  /** The turns that still run, for a launcher that ends one of them. */
+  const cuts=new Map<string,{requestId:string;release:()=>Promise<unknown>}>(),questions=new Map<string,object[]>();
+  /** The turn fails with this report of the launcher. `kept`: nobody has confirmed the end of its process. */
+  const breakOff=async(id:string,detail:string,{kept=false,told=true}:{kept?:boolean;told?:boolean}={})=>{
+    const c=chat(id),{requestId,release}=cuts.get(id)!,{behavior}=host.harness;
+    cuts.delete(id);ends.delete(id);
+    if(!kept)await release();
+    row(id,'provider/error',{message:'Provider error',detail});
+    c.status='error';
+    if(told){
+      await behavior.emitThreadEvent('thread.failed',{thread:thread(id),error:null} as never);
+      await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId:id,requestId,attemptNumber:1,errorInfo:null}));
+    }
+    return release;
+  };
+  const sendMessage=vi.fn(async({threadId,mode,input}:{threadId:string;mode:string;input:Array<{text:string}>})=>{
+    if(sendFails==='before'){sendFails=null;throw Error('BB is busy');}
+    if(mode==='start'&&chat(threadId).status==='active')throw Error('already_active');
+    const sent=await dispatch(threadId,{id:randomUUID(),text:input[0]!.text,by:'account-pool'});
+    if(sendFails==='after'){sendFails=null;throw Error('The answer was lost');}
+    if(sent==='rejected')throw Error('rejected');
+    return sent==='queued'?{ok:true,delivery:'queued',queuedMessage:{}}:{ok:true,delivery:'sent'};
+  });
   /** BB asks the hook again for every held message, in their order. */
   const recheck=async()=>{for(const [id,c] of chats)for(const message of [...c.queue])if(c.queue.includes(message))await dispatch(id,message,true);};
   const retry=vi.fn(async({threadId,turnRequestId,reason}:{threadId:string;turnRequestId:string;reason:string})=>{
@@ -104,10 +139,12 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     sdk.stub('threads.events.list',(async({threadId,types,limit}:{threadId:string;types:string[];limit:string})=>unread?Promise.reject(Error('BB does not answer')):answers(chat(threadId).rows
       .filter(entry=>types.includes(entry.type)).reverse().slice(0,Number(limit)).map(entry=>({threadId,...entry})))) as never);
     sdk.stub('threads.queue.list',(async({threadId}:{threadId?:string}={})=>answers([...chats].filter(([id])=>threadId===undefined||id===threadId)
-      .flatMap(([id,c])=>c.queue.map(message=>makeQueueEntry({id:message.id,threadId:id,waitingOn:{kind:'plugin',pluginId:'account-pool',reason:message.waiting},
+      .flatMap(([id,c])=>c.queue.map(message=>makeQueueEntry({id:message.id,threadId:id,content:[{type:'text',text:message.text,mentions:[]}],initiator:message.initiator??'user',waitingOn:{kind:'plugin',pluginId:'account-pool',reason:message.waiting},
         payload:message.reason===undefined?{kind:'inline'}:{kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}}))))) as never);
     sdk.stub('threads.stop',(async({threadId}:{threadId:string})=>{if(stopFails-->0)throw Error('Host is not connected');stops.push(threadId);await onStop?.();return {ok:true};}) as never);
     sdk.stub('threads.retry',retry as never);
+    sdk.stub('threads.send',sendMessage as never);
+    sdk.stub('threads.interactions.list',(async({threadId}:{threadId:string})=>answers(questions.get(threadId)??[])) as never);
     sdk.stub('threads.queuedMessages.delete',(async({threadId,queuedMessageId}:{threadId:string;queuedMessageId:string})=>{
       chat(threadId).queue=chat(threadId).queue.filter(message=>message.id!==queuedMessageId);return {ok:true};}) as never);
     (host.bb.experimental_hooks as {recheck:unknown}).recheck=recheck;
@@ -148,6 +185,23 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     /** What BB's stop does to the process of the chat. */
     whenStopped:(run:()=>Promise<unknown>)=>{onStop=run;},
     silence:(value:boolean)=>{silent=value;},
+    /** Puts back what a test has replaced. */
+    connect,breakOff,questions,row,sendMessage,
+    /** The whole queue goes out as one group. */
+    askGroup:(id:string)=>ask(id,chat(id).queue[0]!,[...chat(id).queue]),
+    /** BB asks the hook again for one held message only. */
+    recheckOne:(id:string,messageId:string)=>dispatch(id,chat(id).queue.find(message=>message.id===messageId)!,true),
+    /** Another plugin has no free slot for a new turn. */
+    fullSlots:(value:boolean)=>{slot=value;},
+    /** The next call of `threads.send` fails, before or after BB has taken the message. */
+    failSend:(when:'before'|'after')=>{sendFails=when;},
+    host:()=>host,
+    /** Time passes, and the plugin looks at the turns that were cut. */
+    pass:async(ms:number)=>{
+      pool.advance(ms);
+      await host.harness.behavior.runService('cut-turn-recovery').done;
+      await new Promise(resolve=>setTimeout(resolve,220));
+    },
     /** Only the log of the chat cannot be read. */
     hideLog:(value:boolean)=>{unread=value;},
     async restart(){host=await host.harness.lifecycle.reload(pool.plugin);pool.reloaded(host);connect();

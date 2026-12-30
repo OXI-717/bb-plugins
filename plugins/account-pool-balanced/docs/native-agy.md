@@ -637,6 +637,29 @@ refused with the time of the one that opens first. Only enabled accounts that th
 may use on that machine are considered. A chosen place is kept for 45 seconds, so that two
 starts do not both count on the last slot.
 
+### Turns that a lost connection has cut off
+
+The launcher ends a running turn when no `poll` was answered before its term. BB records the failure with exit code 70
+and the report of the launcher. Pooler continues such a turn, and only such a one: the report has to name the stop of a running
+session (`Native stop ms=…`), polls without an answer, and `Pooler active admission poll failed` or `reason=poll-failed`.
+A refusal in the report rules it out.
+
+The continuation is a message of Pooler (`threads.send`), not BB's retry. BB's retry of a turn that the agent has accepted
+says only `Please continue.`. The message of Pooler says that the turn was cut off and that the running command may have finished, partly
+finished or not run, so its result has to be checked first. The agent reads it in the same session; the chat does not show it.
+
+Before it is sent, Pooler checks:
+
+- the cut turn is still the last one, and nobody has written, asked for a retry, stopped or archived the chat;
+- no question is open, and the cut has not ended one;
+- the account of the chat has its history and takes the turn, the machine passes the network check, and no slot is held by the
+  old process.
+
+Otherwise it looks again every 15 seconds, after five minutes every minute, for six hours. One message gets at most three
+continuations, after 10 seconds, 2 minutes and 10 minutes. Pooler can check its own side of the connection only. If the launcher
+of a continuation does not reach Pooler at all, that continuation counts, and the next one follows. Turns of automations and workflows
+are left to them. The waiting turns are kept in the storage of the plugin.
+
 ### An account that ordinary chats never use
 
 Give it the role `reserve` and a cap of zero:
