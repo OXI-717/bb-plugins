@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.198
+
+**An account no longer counts as unready because its limits were read a moment ago.** The budget answers (`codex-budget`, `zai-budget` and those of the other providers) took the time first, then waited for the network check and the list of accounts, and only then read the limits. An observation stored during the wait was newer than that time, so it was refused as one from the future, and the account got `budgetReady: false` until the next question. The time is now taken after the last wait, and `observedAt` of the answer is this same time. An observation that is really from the future is refused as before. The readiness and the status of the pool had the same order and are corrected too.
+
 ## 0.4.197
 
 **A Codex account no longer counts as unready for some seconds every five minutes.** Its limits were read every five minutes and also expired after five minutes, so each time there was a gap until the new answer arrived. A program that asked `codex-budget` in it got `budgetReady: false` for every account at once. The limits of Codex are now read every three minutes. They still expire after five, so a check that really fails is seen as before. The limits of the other providers are read as often as before: those of ZAI already every two minutes, and the others are good for ten.
