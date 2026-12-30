@@ -87,6 +87,38 @@ describe('the permission to suspend a session',()=>{
     expect([status,body.state,body.pauseMs]).toEqual([200,'active',undefined]);
   });
 
+  it('is kept for both of two sessions that ask at the same moment',async()=>{
+    const target=await pool(),set=target.kv.set.getMockImplementation()!;
+    await target.sessions.configure({...executor,id:'second',accountId:'subscription-two'});
+    const first=await target.start({}),second=await target.post(other,
+      {action:'acquire',executorId:'second',sessionId:randomUUID(),kind:'task'},{'x-bb-native-task-process':`${boot}/5000`});
+    expect([first.body.state,second.body.state]).toEqual(['active','active']);
+    target.kv.set.mockImplementation(async(key,value)=>{await new Promise(done=>setImmediate(done));return set(key,value);});
+    const ask=[target.poll(first.body.leaseId),target.poll(second.body.leaseId,announce(`${boot}/5000`),other)];
+    for(const {body} of await Promise.all(ask))expect(body.pauseMs).toBe(NATIVE_LINK_PAUSE_MS);
+    for(const how of ['running','crash'] as const){
+      if(how==='crash')await target.restart(how);
+      target.pass(NATIVE_LEASE_MS+5000);
+      expect((await target.poll(first.body.leaseId,back())).status).toBe(200);
+      expect((await target.poll(second.body.leaseId,back(`${boot}/5000`),other)).status).toBe(200);
+    }
+  });
+
+  it('that could not be stored takes nothing from the next one',async()=>{
+    const target=await pool(),set=target.kv.set.getMockImplementation()!;
+    await target.sessions.configure({...executor,id:'second',accountId:'subscription-two'});
+    const first=await target.start({}),second=await target.post(other,
+      {action:'acquire',executorId:'second',sessionId:randomUUID(),kind:'task'},{'x-bb-native-task-process':`${boot}/5000`});
+    let fail=true;
+    target.kv.set.mockImplementation(async(key,value)=>{
+      if(key.includes('link-pauses')&&fail){fail=false;throw Error('storage');}
+      return set(key,value);
+    });
+    const [lost,kept]=await Promise.all([target.poll(first.body.leaseId),target.poll(second.body.leaseId,announce(`${boot}/5000`),other)]);
+    expect([lost.body.pauseMs,kept.body.pauseMs]).toEqual([undefined,NATIVE_LINK_PAUSE_MS]);
+    expect((await target.poll(first.body.leaseId)).body.pauseMs).toBe(NATIVE_LINK_PAUSE_MS);
+  });
+
   it('is stored once, and heartbeats write nothing',async()=>{
     const {target,leaseId}=await silent(5000);
     target.kv.set.mockClear();

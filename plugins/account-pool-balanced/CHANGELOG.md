@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.202
+## 0.4.203
 
 **A running Antigravity turn can wait for a lost connection instead of ending.** On a machine that reaches the pool through a VPN a turn ended 30 seconds after the last answer of Pooler. A launcher that can suspend its client now says so, and Pooler allows it to hold the turn for up to three minutes. Nothing of the client runs and nothing of it is sent meanwhile. When the connection is back, the same turn goes on.
 
