@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.199
+
+**A request no longer waits for the storage of BB.** On a busy server BB lets each read of its storage wait for a quiet moment. Before Pooler sent a request it read the accounts and their settings five to seven times, one read after another, and some of these reads also held up the other requests. A list of models could take several seconds that way. The accounts, their weekly limits, the temporary admission of all projects and the routing switch of each provider are now read once and then kept in memory. Only Pooler writes them, and each write also updates the memory. An account that was disabled, removed or closed to a project is no longer chosen from that write on, as before. A write that failed leaves nothing in memory, and a record that cannot be read admits nobody.
+
 ## 0.4.198
 
 **An account no longer counts as unready because its limits were read a moment ago.** The budget answers (`codex-budget`, `zai-budget` and those of the other providers) took the time first, then waited for the network check and the list of accounts, and only then read the limits. An observation stored during the wait was newer than that time, so it was refused as one from the future, and the account got `budgetReady: false` until the next question. The time is now taken after the last wait, and `observedAt` of the answer is this same time. An observation that is really from the future is refused as before. The readiness and the status of the pool had the same order and are corrected too.
