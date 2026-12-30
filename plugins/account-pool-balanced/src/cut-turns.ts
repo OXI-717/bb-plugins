@@ -35,6 +35,8 @@ const SENDING_MS = 60_000;
 /** Turns that were cut while the plugin was away. */
 const MISSED_WITHIN_MS = 10 * 60_000;
 const DECIDE_WITHIN_MS = 6_000;
+/** After its start the plugin looks for them again while BB does not answer. */
+const LOOKS = 5, LOOK_AGAIN_MS = 5_000;
 /** The cut ends a question that is open at that moment. */
 const QUESTION_SLACK_MS = 10_000;
 
@@ -44,12 +46,21 @@ export const CONTINUATION = [`Предыдущий ход прерван обр�
 The command or edit that was running then may have finished, partly finished or not run at all. Do not run it again blindly: check the state and its result first. Then go on from where the work stopped.`].join('\n\n');
 
 const EXIT = /^ACP agent "[^"\n]{1,80}" exited(?: unexpectedly)? \(code 70(?:, signal null)?\): /;
-const STOPPED = /^Native stop ms=\d+ sigkill=(?:yes|no)$/;
+const STOPPED = /^Native stop ms=\d+ sigkill=(?:yes|no|unknown)$/;
 const ATTEMPT = /^Pooler admission phase=([a-z]+) attempt=\d+ request=\S+ budgetMs=\d+ lastPollAgeMs=(?:\d+|none) class=(.+)$/;
+/** The launcher reports only its last three failed requests. */
+const REPORTED = 3;
 /** No answer, or none that decides anything. A refusal has another class. */
 const NO_ANSWER = /^(?:transport-timeout|transport-or-transient|http httpStatus=50[234])$/;
-const GAVE_UP = /^(?:Pooler active admission poll failed: .*|AGY session-refused reason=poll-failed)$/;
-const REFUSED = /\bnative-[a-z-]+-(?:blocked|denied|unavailable|moved|exhausted|reserved)\b|\bPOOL_MAINTENANCE\b/;
+/** The launcher has fixed texts for the reason of its last poll. Only these say that nobody has answered it: its term, the connection,
+ * a gateway, a Pooler that is being replaced, and a network check that has not come back in time. */
+const NOT_ANSWERED = new RegExp('^Pooler active admission poll (?:ran out of time|failed: Pooler admission (?:response timed out|' +
+  'transport failure \\((?:timeout|connection refused|connection lost)\\)|temporarily unavailable \\(HTTP (?:50[234]|' +
+  '503: plugin is being replaced|503: native-guard-unavailable, Guard: timeout)\\)))$');
+/** Without a name server or a route it ends the turn at the first failed poll and names only the failure. A launch reports the same. */
+const NO_ROUTE = /^Pooler admission transport failure \((?:DNS failure|TLS failure|transport error)\)$/;
+/** The launcher of a server gives no reason, only this name, also for a poll that was refused. */
+const POLL_FAILED = 'AGY session-refused reason=poll-failed';
 
 function launcherReport(text: string): { lines: string[]; attempts: { phase: string; result: string }[] } | null {
   const exit = EXIT.exec(text);
@@ -60,11 +71,15 @@ function launcherReport(text: string): { lines: string[]; attempts: { phase: str
 /** The launcher itself has ended a running session, because its polls got no answer. */
 export function isCut(text: string): boolean {
   const report = launcherReport(text);
-  if (!report) return false;
-  const polls = report.attempts.filter(({ phase }) => phase === 'poll');
-  return report.lines.some(line => STOPPED.test(line)) && report.lines.some(line => GAVE_UP.test(line)) &&
-    polls.length > 0 && polls.every(({ result }) => NO_ANSWER.test(result)) &&
-    !report.lines.some(line => REFUSED.test(line.replaceAll('native-guard-unavailable', '')));
+  if (!report || !report.lines.some(line => STOPPED.test(line))) return false;
+  const { lines, attempts } = report, results = (wanted: string) => attempts.filter(({ phase }) => phase === wanted).map(({ result }) => result);
+  const polls = results('poll'), releases = results('release'), unanswered = polls.every(result => NO_ANSWER.test(result));
+  // The slot is given back after the stop. How that went says nothing about the reason, but it may have pushed the polls out of the report.
+  if (lines.some(line => NOT_ANSWERED.test(line))) return unanswered;
+  const pushedOut = !polls.length && releases.length === REPORTED;
+  if (lines.some(line => NO_ROUTE.test(line))) return pushedOut || polls.length > 0;
+  // A refused poll has an answer, so the connection works and the slot is given back at once: no three attempts.
+  return lines.includes(POLL_FAILED) && (polls.length ? unanswered : pushedOut && releases.slice(0, -1).every(result => NO_ANSWER.test(result)));
 }
 /** The launcher has not reached Pooler at all, so nothing has started. Counts only for a continuation: a message of a person is not repeated here. */
 export function neverReached(text: string): boolean {
@@ -131,6 +146,11 @@ type Decision = Hold | { action: 'reject'; message: string } | { action: 'procee
 const STALE = 'Продолжение отменено: в чате уже есть новое сообщение или его остановили / Continuation cancelled: the chat has newer work or was stopped.';
 const LATER = 'Продолжение отложено: аккаунт чата сейчас не принимает ход / Continuation postponed: the account of the chat does not take a turn now.';
 const UNVERIFIED = 'Пул проверяет, можно ли продолжить ход / The pool checks whether the turn can go on';
+
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+  const end = () => { clearTimeout(timer); signal.removeEventListener('abort', end); resolve(); }, timer = setTimeout(end, ms);
+  signal.addEventListener('abort', end);
+});
 
 export interface CutTurns {
   /** True when this failure is a cut turn: nothing else has to look after it. */
@@ -275,17 +295,25 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     async start(signal) {
       started = true;
       watch();
-      try {
-        // BB does not report again what failed while the plugin was being replaced.
-        const since = now() - MISSED_WITHIN_MS;
-        const threads = (await bb.sdk.threads.list({ archived: false, includeHidden: true, signal }))
-          .filter(thread => thread.status === 'error' && thread.providerId === HOME_PROVIDER && thread.updatedAt >= since && !cuts.has(thread.id));
-        for (const thread of threads) {
-          if (disposed || signal.aborted) return;
-          const turn = await cutTurn(bb, thread, signal);
-          if (turn && !cuts.has(thread.id)) await failed(thread, turn.requestId);
-        }
-      } catch { if (!disposed && !signal.aborted) bb.log.warn('Не удалось найти ходы, прерванные во время обновления плагина / Could not look for turns that were cut while the plugin was being updated.'); }
+      // BB does not report again what failed while the plugin was being replaced. It has much to do then and may not answer at once.
+      const since = now() - MISSED_WITHIN_MS;
+      for (let tries = 1; !disposed && !signal.aborted; tries++) {
+        let missing = false;
+        try {
+          const threads = (await bb.sdk.threads.list({ archived: false, includeHidden: true, signal }))
+            .filter(thread => thread.status === 'error' && thread.providerId === HOME_PROVIDER && thread.updatedAt >= since && !cuts.has(thread.id));
+          for (const thread of threads) {
+            if (disposed || signal.aborted) return;
+            try {
+              const turn = await cutTurn(bb, thread, signal);
+              if (turn && !cuts.has(thread.id)) await failed(thread, turn.requestId);
+            } catch { missing = true; }
+          }
+        } catch { missing = true; }
+        if (!missing || disposed || signal.aborted) return;
+        if (tries === LOOKS) return bb.log.warn('Не удалось найти ходы, прерванные во время обновления плагина / Could not look for turns that were cut while the plugin was being updated.');
+        await pause(LOOK_AGAIN_MS, signal);
+      }
     },
   });
 
