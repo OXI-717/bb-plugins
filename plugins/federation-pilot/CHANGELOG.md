@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.26
+
+- `federation_send` and `federation_stop` work again in BB 0.52. BB now reports an ordinary message as `unlabeled`, and the plugin refused every such message with `federation_origin_unverified`. Any other label is still refused.
+- Threads with a parent can no longer send or stop. The plugin also refuses when BB does not say whether the thread has one.
+- The first message of a new thread no longer authorizes a send or stop. Request the action in a later message of that thread.
+- Permissions, limits and `requireApproval` are unchanged. The origin check does not replace `requireApproval`.
+
 ## 0.2.25
 
 - Remote threads open again in BB 0.52 when the remote server runs an older BB. Federation adds the fields that this interface expects and older servers do not send: to threads, thread lists, the timeline and its live updates.

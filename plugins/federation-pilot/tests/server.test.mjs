@@ -26,8 +26,8 @@ function harness(store=new Map(),filename=':memory:'){
  let rpc;const stops=[],approvals=[],sends=[];let sendResponse=()=>({delivery:'sent'}),settingsChanged=()=>{},tailSupported=false,readOrigin=threadId=>rootEvents(threadId);let approvalResponse=()=>{throw Error('Native approval unavailable');};let stopResponse=()=>({acknowledged:true}), remoteStatus='active',ownerStatus='active';
  const calls=[],routes=new Map(),signals=new Map(),sockets=new Map(),tools=new Map(),warnings=[],infos=[];let dispose,cli,configureAgent;
  const primaryIds=new Set(),primaryErrors=new Map(),remoteIds={alpha:new Set(['proj_alpha','thr_alpha','thr_relay','env_alpha']),beta:new Set(['proj_beta','thr_beta'])};
- const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},listRows=null;
- const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null,status:ownerStatus};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
+ const failures=new Map(),moved=new Set();let generation=0,onProbe=()=>{},onRemoteRequest=()=>{},onOwnerGet=()=>{},ownerFields={},listRows=null;
+ const get=async args=>{if(args.hostId==='host_bridge')return {id:args.hostId,status:'connected'};const id=Object.values(args)[0];if(id==='thr_owner'||id==='thr_fresh'){await onOwnerGet();return {id,projectId:'proj_owner',deletedAt:null,archivedAt:null,parentThreadId:null,status:ownerStatus,...ownerFields};}if(primaryErrors.has(id))throw primaryErrors.get(id);if(primaryIds.has(id))return {id};throw Object.assign(Error('not found'),{status:404});};
  const db=new DatabaseSync(filename);db.transaction=fn=>(...args)=>{db.exec('BEGIN IMMEDIATE');try{const result=fn(...args);db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}};
  const bb={ui:{requestInput:async(request,options)=>{approvals.push({request,options});return approvalResponse(request);}},rpc:{register:(_contract,handlers)=>{rpc=handlers;}},cli:{register:value=>cli=value},agents:{registerTool:value=>tools.set(value.name,value),configure:fn=>{configureAgent=fn;}},storage:{kv:{get:async key=>store.get(key),set:async(key,value)=>{store.set(key,value)},delete:async key=>store.delete(key)},database:()=>db,migrate},settings:{define:()=>({get:async()=>config,onChange:fn=>{settingsChanged=fn;}})},sdk:Object.fromEntries(['threads','projects','hosts','environments'].map(k=>[k,k==='threads'?{get,events:{list:async({threadId,types})=>(await readOrigin(threadId)).filter(row=>types.includes(row.type))}}:{get}])),log:{warn:msg=>warnings.push(msg),info:msg=>infos.push(msg)},onDispose:fn=>dispose=fn,
   hosts:{experimental_client:()=>({experimental_onSignal:(k,fn)=>signals.set(k,fn),experimental_onWorkerExit:()=>{},call:async(method,input)=>{
@@ -65,7 +65,7 @@ function harness(store=new Map(),filename=':memory:'){
   const raw=body===undefined?'':JSON.stringify(body);
   return routes.get(`${method} ${url.pathname}`)({req:{query:name=>url.searchParams.get(name),header:name=>name==='content-type'?contentType:null,text:async()=>raw},json:(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}})});
  }
- return {bb,db,rpc:()=>rpc,stops,sends,approvals,warnings,infos,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
+ return {bb,db,rpc:()=>rpc,stops,sends,approvals,warnings,infos,agentTools:()=>configureAgent().tools,setOrigin:fn=>readOrigin=fn,setSendResponse:fn=>sendResponse=fn,setTailSupported:()=>tailSupported=true,settingsChanged:()=>settingsChanged(),setApprovalResponse:fn=>approvalResponse=fn,setStopResponse:fn=>stopResponse=fn,setRemoteStatus:s=>remoteStatus=s,setOwnerStatus:s=>ownerStatus=s,setProbe:fn=>onProbe=fn,setRemoteRequest:fn=>onRemoteRequest=fn,setOwnerGet:fn=>onOwnerGet=fn,setOwnerFields:fields=>ownerFields=fields,setListRows:rows=>listRows=rows,config,calls,moved,primaryIds,primaryErrors,remoteIds,failures,signals,sockets,remotes,request,uiRequest,tools,cli,dispose:async()=>{await dispose();db.close();},next:()=>generation++};
 }
 test('UI detach preserves a binding when read permission is revoked before DELETE',async()=>{
  const h=harness();try{
@@ -474,6 +474,57 @@ test('send rejects foreign or self relays, unverified local author and policy ch
    if(scenario==='revoked')h.setProbe(()=>{h.remotes[0].permissions=[];h.config.servers=JSON.stringify(h.remotes);h.settingsChanged();});
    assert.equal((await send(sendInput())).isError,true,scenario);
    assert.equal(h.sends.length,0);
+  }finally{await h.dispose();}
+ }
+});
+
+// BB 0.52 fills absent request fields in when it reads a stored event.
+const read052={systemMessageKind:'unlabeled',systemMessageSubject:null};
+test('a later owner message in a root thread can send with and without the BB 0.52 label',async()=>{
+ for(const data of [{},read052]){
+  const h=harness();try{
+   const send=enableSend(h);h.setOrigin(id=>rootEvents(id,10,data));
+   const result=await send(sendInput());
+   assert.equal(typeof result,'string',JSON.stringify(result));
+   assert.equal(JSON.parse(result).outcome,'sent');assert.equal(h.sends.length,1);
+  }finally{await h.dispose();}
+ }
+});
+
+// Each case differs from an accepted request in one field, so each guards one condition.
+for(const [name,data] of [
+ ['a system label',{systemMessageKind:'child-completed'}],
+ ['an unknown label',{systemMessageKind:'future-label'}],
+ ['a null label',{systemMessageKind:null}],
+ ['a label that is not a string',{systemMessageKind:['unlabeled']}],
+ ['a system author',{initiator:'system'}],
+ ['an agent author',{initiator:'agent'}],
+ ['a sender thread',{senderThreadId:'thr_agent'}],
+ ['a plugin or automation',{originPluginId:'plugin-example'}],
+ ['a retried request',{retryOfRequestId:'request_1'}],
+ ['a retry attempt',{retryAttempt:2}],
+ ['grouped input',{inputGroups:[[]]}],
+ ['the first turn of a thread',{target:{kind:'thread-start'}}],
+])test(`send and stop refuse ${name}`,async()=>{
+ const h=harness();try{
+  const send=enableSend(h);h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+  h.setOrigin(id=>rootEvents(id,10,{...read052,...data}));
+  for(const result of [await send(sendInput()),await h.tools.get('federation_stop').execute(actionInput(),nativeOwner)])
+   assert.equal(errorCode(result),'federation_origin_unverified');
+  assert.equal(h.sends.length+h.stops.length,0);
+ }finally{await h.dispose();}
+});
+
+test('send and stop refuse a child thread and a thread whose parent is unknown',async()=>{
+ for(const scenario of ['child','absent','unreadable']){
+  const h=harness();try{
+   const send=enableSend(h);h.remotes[0].permissions.push('stop');h.config.servers=JSON.stringify(h.remotes);
+   h.setOrigin(id=>rootEvents(id,10,read052));
+   if(scenario==='unreadable')h.setOwnerGet(()=>{throw Error('Fixture thread read failed');});
+   else h.setOwnerFields({parentThreadId:scenario==='child'?'thr_parent':undefined});
+   for(const result of [await send(sendInput()),await h.tools.get('federation_stop').execute(actionInput(),nativeOwner)])
+    assert.equal(errorCode(result),'federation_owner',scenario);
+   assert.equal(h.sends.length+h.stops.length,0);
   }finally{await h.dispose();}
  }
 });

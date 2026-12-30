@@ -14,9 +14,15 @@ Automatic attach requires `read` and `allowAgentReads` on the same connection. I
 
 ### Completion notices and write admission
 
-The controller checks bounded BB event evidence for a local root with user attribution, a matching input acceptance, and no newer request. BB 0.50.1 omits the daemon turn ID from the plugin tool context. A single queued human input can also look like direct input in stored events, so the plugin cannot use a later root or a confirmation form to lift a notification barrier. [Native tool context](https://github.com/get-bb/bb/blob/desktop-v0.50.1/apps/server/src/internal/tool-calls.ts) · [Queue dispatch record](https://github.com/get-bb/bb/blob/desktop-v0.50.1/apps/server/src/services/threads/queued-messages.ts)
+The controller checks bounded BB event evidence for a local root turn with user attribution, a matching input acceptance, and no newer request. BB 0.52 reports a request without a system label as `unlabeled`; the plugin treats that value like an absent field and refuses every other label.
 
-Before local notification, the watcher records a durable per-thread barrier in the same transaction as its one-attempt claim. It tags the notification with the native plugin ID. The barrier applies to both send and stop, including after a later owner message, detachment, restart or uncertain delivery. To use either action again, the owner can directly start a fresh local thread. The final write transaction checks the barrier again. A notification claimed before that transaction prevents the write.
+Two kinds of turns never authorize an action: any turn of a thread that has a parent, and the first turn of a new thread. The owner starts a root thread and requests the action in a later message there. If BB does not return the thread record, or returns it without the parent field, the action is refused.
+
+The origin check is a safeguard against actions the owner did not ask for. It is not a proof of who wrote a message and does not replace `requireApproval`. Enable `requireApproval` where every send and stop needs an explicit decision.
+
+BB 0.50.1 omits the daemon turn ID from the plugin tool context. A single queued human input can also look like direct input in stored events, so the plugin cannot use a later root or a confirmation form to lift a notification barrier. [Native tool context](https://github.com/get-bb/bb/blob/desktop-v0.50.1/apps/server/src/internal/tool-calls.ts) · [Queue dispatch record](https://github.com/get-bb/bb/blob/desktop-v0.50.1/apps/server/src/services/threads/queued-messages.ts)
+
+Before local notification, the watcher records a durable per-thread barrier in the same transaction as its one-attempt claim. It tags the notification with the native plugin ID. The barrier applies to both send and stop, including after a later owner message, detachment, restart or uncertain delivery. To use either action again, the owner can directly start a fresh local thread and request the action after its first turn. The final write transaction checks the barrier again. A notification claimed before that transaction prevents the write.
 
 ## Stop and approval
 
