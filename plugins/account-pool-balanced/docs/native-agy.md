@@ -641,8 +641,15 @@ starts do not both count on the last slot.
 
 The launcher ends a running turn when no `poll` was answered before its term. BB records the failure with exit code 70
 and the report of the launcher. Pooler continues such a turn, and only such a one: the report has to name the stop of a running
-session (`Native stop ms=…`), polls without an answer, and `Pooler active admission poll failed` or `reason=poll-failed`.
-A refusal in the report rules it out.
+session (`Native stop ms=…`) and a reason that means that nobody has answered:
+
+- `Pooler active admission poll failed: …` with a term that ran out, `connection refused`, `connection lost`, HTTP 502, 503 or 504,
+  a plugin that is being replaced, or a Guard check that timed out; or `Pooler active admission poll ran out of time`.
+- `Pooler admission transport failure (…)` with `DNS failure`, `TLS failure` or `transport error`, if it was a poll.
+- `reason=poll-failed` of a server, if the failed requests in the report show that nobody has answered.
+
+Every other text, known or not, is no such turn. The report holds only the last three failed requests. Lines with `phase=release`
+may have pushed out the polls and do not count against the turn, also not HTTP 403: the slot was free already.
 
 The continuation is a message of Pooler (`threads.send`), not BB's retry. BB's retry of a turn that the agent has accepted
 says only `Please continue.`. The message of Pooler says that the turn was cut off and that the running command may have finished, partly
