@@ -4,6 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createAccountPoolPlugin} from './server.js';
+import {AccountStore} from './store.js';
 import {vpnProof} from './vpn-test-fixture.js';
 import type {PoolProvider,Account} from './contracts.js';
 const cleanup:Array<()=>Promise<void>>=[];afterEach(async()=>{while(cleanup.length)await cleanup.pop()!();});
@@ -19,7 +20,7 @@ async function setup(provider:PoolProvider,providerId:string){
  if(provider==='devin')await host.harness.behavior.callRpc('account.add',{provider:'claude',source:{kind:'api-key',apiKey:'synthetic-secondary'},label:'Secondary fixture',priority:0});
  const env=await host.harness.behavior.resolveProviderEnv(provider==='devin'?'claude-code':providerId,{threadId:'thread-one',projectId:'project-one',hostId:'host-one'});
  const key=env.find(entry=>['ANTHROPIC_AUTH_TOKEN','CURSOR_API_KEY','OXI_DEVIN_POOL_TOKEN','KIMI_API_KEY','ZAI_API_KEY','OPENCODE_API_KEY'].includes(entry.name));
- expect(typeof key?.value).toBe('string');return {host,account,token:key!.value as string};
+ expect(typeof key?.value).toBe('string');return {host,account,token:key!.value as string,dir};
 }
 it.each([
  ['claude','claude-code','/v1/messages'],['kimi','acp-opencode-kimi','/kimi/v1/messages'],['zai','acp-opencode-zai','/zai/v1/chat/completions'],['opencode-go','acp-opencode-go','/opencode-go/v1/chat/completions'],['cursor','acp-oxi-cursor','/cursor/rpc'],['devin','acp-oxi-devin-pool','/devin/exa.seat_management_pb.SeatManagementService/GetUserStatus'],
@@ -43,11 +44,11 @@ it('rejects invalid emails and conflicting edits without changing the prior addr
  expect((await host.harness.behavior.callRpc('account.list',null) as Account[])[0]?.email).toBeNull();
 });
 it('does not let a manually supplied address replace provider OAuth identity',async()=>{
- const {host,account}=await setup('claude','claude-code');
- const records=await host.bb.storage.kv.get<Account[]>('accounts:v1');
- await host.bb.storage.kv.set('accounts:v1',records!.map(value=>({...value,kind:'oauth',email:'verified@example.com'})));
+ const {host,dir}=await setup('claude','claude-code');
+ const account=await new AccountStore(host.bb.storage.kv,path.join(dir,'plugins',host.bb.pluginId,'secrets','accounts')).add({provider:'claude',kind:'oauth',label:'Synthetic sign-in',email:'verified@example.com',
+  accountUuid:null,subscriptionType:null,rateLimitTier:null,enabled:true,priority:0},{kind:'oauth',accessToken:'synthetic-access',refreshToken:'synthetic-refresh',expiresAt:null});
  await expect(host.harness.behavior.callRpc('account.setEmail',{accountId:account.id,email:'manual@example.com'})).rejects.toThrow('OAuth email');
- expect((await host.bb.storage.kv.get<Account[]>('accounts:v1'))![0]!.email).toBe('verified@example.com');
+ expect((await host.bb.storage.kv.get<Account[]>('accounts:v1'))!.find(value=>value.id===account.id)!.email).toBe('verified@example.com');
 });
 it.each(['bypass','routing-off','account-disabled'] as const)('cancels queued recovery after actual %s routing or availability changes',async change=>{
  const {host,account}=await setup('kimi','acp-opencode-kimi');

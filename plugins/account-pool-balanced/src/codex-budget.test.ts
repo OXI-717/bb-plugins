@@ -296,7 +296,7 @@ it('returns structured 503 when codex budget storage read fails', async () => {
   await createAccountPoolPlugin({ fetch: upstream, fetchIpv4: upstream, now: () => now })(host.bb);
   const env = await host.harness.behavior.resolveProviderEnv('codex', { hostId: 'fixture-host', threadId: null, projectId: 'project-one' } as never);
   const token = env.find(item => item.name === 'CODEX_POOL_AUTH_TOKEN')!.value as string;
-  const spy = vi.spyOn(host.bb.storage.kv, 'get').mockRejectedValue(new Error('synthetic storage failure'));
+  const spy = vi.spyOn(AccountStore.prototype, 'list').mockRejectedValue(new Error('synthetic storage failure'));
   try {
     const response = await host.harness.behavior.fetchHttp('GET', '/budget/codex', { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(503);

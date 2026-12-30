@@ -116,6 +116,58 @@ export function grokSignInEmail(account: Account | null | undefined): string {
   return account.email;
 }
 
+/**
+ * One record of the storage, read once and then kept in memory. On a busy server BB lets every read wait
+ * for a quiet moment, so a request must not repeat them. Only for records that nobody but this plugin
+ * writes, and only through here: BB refuses the storage to a version that it has stopped.
+ */
+class KeptRecord<T> {
+  private kept: { value: T } | null = null;
+  /** Changes when a write starts and when it ends. A read that overlaps either is not kept. */
+  private revision = 0;
+  private writing = 0;
+  private constructor(private readonly kv: PoolKvStorage, private readonly key: string, private readonly parse: (raw: unknown) => T) {}
+
+  private static readonly opened = new WeakMap<PoolKvStorage, Map<string, KeptRecord<unknown>>>();
+  /** One memory for each record of a storage, so that two stores on it cannot disagree. A key has one `parse`. */
+  static of<T>(kv: PoolKvStorage, key: string, parse: (raw: unknown) => T): KeptRecord<T> {
+    let records = KeptRecord.opened.get(kv);
+    if (!records) KeptRecord.opened.set(kv, records = new Map());
+    let record = records.get(key);
+    if (!record) records.set(key, record = new KeptRecord<unknown>(kv, key, parse));
+    return record as KeptRecord<T>;
+  }
+
+  /** The caller gets its own copy. A record that cannot be read or parsed is not kept. */
+  async read(): Promise<T> {
+    if (this.kept) return structuredClone(this.kept.value);
+    const { revision } = this;
+    const value = this.parse(await this.kv.get(this.key));
+    if (this.writing === 0 && revision === this.revision) this.kept = { value: structuredClone(value) };
+    return value;
+  }
+
+  /** Until the write has succeeded, and after a failed one, the storage alone tells what is saved. The same
+   * holds after writes that overlapped: only the storage knows which of them it applied last. */
+  async write(value: T): Promise<void> {
+    // Exactly what a later read would find.
+    const saved: unknown = JSON.parse(JSON.stringify(value));
+    const revision = ++this.revision;
+    this.writing++;
+    this.kept = null;
+    let written = false;
+    try {
+      await this.kv.set(this.key, value);
+      written = true;
+    } finally {
+      const alone = --this.writing === 0 && revision === this.revision;
+      this.revision++;
+      // A value that does not fit the record is reported by the next read, as before.
+      if (written && alone) try { this.kept = { value: this.parse(saved) }; } catch { /* Not kept. */ }
+    }
+  }
+}
+
 export class AccountStore {
   // Process-local fences include disable/re-enable and same-value credential replacement.
   private readonly revisions = new Map<string, number>();
@@ -123,39 +175,34 @@ export class AccountStore {
   private changed(id: string) { this.revisions.set(id, this.catalogRevision(id) + 1); }
 
   private mutationLock: Promise<void> | null = null;
+  private readonly metadata: KeptRecord<z.infer<typeof accountsSchema>>;
+  private readonly budgets: KeptRecord<SideSettings["budgets"]>;
+  private readonly drainAll: KeptRecord<SideSettings["drainAll"]>;
 
   constructor(
-    private readonly kv: PoolKvStorage,
+    kv: PoolKvStorage,
     private readonly secretsDir: string,
     /** Throws while a new account of this provider may not appear. Called under the mutation lock. */
     private readonly assertNewAccount: (provider: PoolProvider) => void = () => {},
-  ) {}
+  ) {
+    this.metadata = KeptRecord.of(kv, ACCOUNTS_KEY, raw => accountsSchema.parse(raw ?? []));
+    this.budgets = KeptRecord.of(kv, WEEKLY_BUDGETS_KEY, raw => weeklyBudgetsSchema.parse(raw ?? {}));
+    // A damaged record admits nobody; it must not hide the accounts themselves.
+    this.drainAll = KeptRecord.of(kv, DRAIN_ALL_PROJECTS_KEY, raw => drainAllProjectsSchema.safeParse(raw ?? {}).data ?? {});
+  }
 
   async initialize(): Promise<void> {
     await fs.mkdir(this.secretsDir, { recursive: true, mode: 0o700 });
     await fs.chmod(this.secretsDir, 0o700);
   }
 
-  private async listMetadata() {
-    return accountsSchema.parse(await this.kv.get(ACCOUNTS_KEY) ?? []);
-  }
-
-  private async weeklyBudgets() {
-    return weeklyBudgetsSchema.parse(await this.kv.get(WEEKLY_BUDGETS_KEY) ?? {});
-  }
-
-  // A damaged record admits nobody; it must not hide the accounts themselves.
-  private async drainAllProjects() {
-    return drainAllProjectsSchema.safeParse(await this.kv.get(DRAIN_ALL_PROJECTS_KEY) ?? {}).data ?? {};
-  }
-
   private async sideSettings(): Promise<SideSettings> {
-    const [budgets, drainAll] = await Promise.all([this.weeklyBudgets(), this.drainAllProjects()]);
+    const [budgets, drainAll] = await Promise.all([this.budgets.read(), this.drainAll.read()]);
     return { budgets, drainAll };
   }
 
   async list(): Promise<Account[]> {
-    const [accounts, settings] = await Promise.all([this.listMetadata(), this.sideSettings()]);
+    const [accounts, settings] = await Promise.all([this.metadata.read(), this.sideSettings()]);
     // A draft has no credential: report it disabled even if persisted state says otherwise.
     return accounts.map(stored => withSideSettings(stored.draft ? { ...stored, enabled: false } : stored, settings));
   }
@@ -182,9 +229,9 @@ export class AccountStore {
       });
       await this.writeSecret(account.id, secret);
       try {
-        const accounts = await this.listMetadata();
+        const accounts = await this.metadata.read();
         accounts.push(account);
-        await this.kv.set(ACCOUNTS_KEY, accounts);
+        await this.metadata.write(accounts);
       } catch (error) {
         await fs.rm(this.accountSecretPath(account.id), { force: true });
         throw error;
@@ -196,32 +243,32 @@ export class AccountStore {
   async addDraft(input: {provider:'claude'|'codex'|'grok';label:string;email:string;priority:number}):Promise<Account> {
     return this.serialized(async()=>{
       this.assertNewAccount(input.provider);
-      const accounts=await this.listMetadata();
+      const accounts=await this.metadata.read();
       const title={claude:'Claude',codex:'Codex',grok:'Grok'}[input.provider];
       if(accounts.some(a=>a.provider===input.provider&&a.email?.toLowerCase()===input.email.toLowerCase()))throw Error(`Этот аккаунт ${title} уже добавлен.`);
       const account=accountMetadataSchema.parse({...input,id:randomUUID(),kind:'oauth',draft:true,
         accountUuid:null,subscriptionType:null,rateLimitTier:null,enabled:false,createdAt:Date.now()});
-      accounts.push(account);await this.kv.set(ACCOUNTS_KEY,accounts);return account;
+      accounts.push(account);await this.metadata.write(accounts);return account;
     });
   }
 
   async remove(id: string): Promise<boolean> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const next = accounts.filter((account) => account.id !== id);
       if (next.length === accounts.length) return false;
-      await this.kv.set(ACCOUNTS_KEY, next);
+      await this.metadata.write(next);
       this.revisions.delete(id);
       await fs.rm(this.accountSecretPath(id), { force: true });
-      const budgets = await this.weeklyBudgets();
+      const budgets = await this.budgets.read();
       if (budgets[id] !== undefined) {
         delete budgets[id];
-        await this.kv.set(WEEKLY_BUDGETS_KEY, budgets);
+        await this.budgets.write(budgets);
       }
-      const drainAll = await this.drainAllProjects();
+      const drainAll = await this.drainAll.read();
       if (drainAll[id] !== undefined) {
         delete drainAll[id];
-        await this.kv.set(DRAIN_ALL_PROJECTS_KEY, drainAll);
+        await this.drainAll.write(drainAll);
       }
       return true;
     });
@@ -265,16 +312,16 @@ export class AccountStore {
 
   async updateWeeklyBudget(id: string, change: (account: Account) => Account["weeklyBudget"]): Promise<Account | null> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const account = accounts.find(candidate => candidate.id === id);
       if (!account) return null;
-      const budgets = await this.weeklyBudgets();
+      const budgets = await this.budgets.read();
       const weeklyBudget = change({ ...account, weeklyBudget: budgets[id] });
       if (weeklyBudget === undefined) delete budgets[id];
       else budgets[id] = weeklyBudget;
-      await this.kv.set(WEEKLY_BUDGETS_KEY, budgets);
+      await this.budgets.write(budgets);
       this.changed(id);
-      return withSideSettings(account, { budgets, drainAll: await this.drainAllProjects() });
+      return withSideSettings(account, { budgets, drainAll: await this.drainAll.read() });
     });
   }
 
@@ -290,7 +337,7 @@ export class AccountStore {
     const drainGeneration = enabled ? randomUUID() : null;
     // Recorded first: until the account carries this generation the record admits nothing.
     const admit = drainGeneration && allProjects
-      ? async () => this.kv.set(DRAIN_ALL_PROJECTS_KEY, { ...await this.drainAllProjects(), [id]: drainGeneration })
+      ? async () => this.drainAll.write({ ...await this.drainAll.read(), [id]: drainGeneration })
       : undefined;
     return this.update(id, (account) => ({ ...account, drainOnce: enabled, drainGeneration }), admit);
   }
@@ -334,7 +381,7 @@ export class AccountStore {
 
   async reorder(provider: PoolProvider, accountIds: string[]): Promise<void> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const current = accounts.filter(
         (account) => account.provider === provider,
       );
@@ -348,8 +395,7 @@ export class AccountStore {
           "Include every account for this provider exactly once. Refresh the account list and try again.",
         );
       }
-      await this.kv.set(
-        ACCOUNTS_KEY,
+      await this.metadata.write(
         accounts.map((account) => {
           const position = positions.get(account.id);
           return position === undefined
@@ -366,7 +412,7 @@ export class AccountStore {
     lastUsedHostId: string,
   ): Promise<boolean> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const index = accounts.findIndex((account) => account.id === id);
       const current = accounts[index];
       if (index < 0 || current === undefined) return false;
@@ -382,7 +428,7 @@ export class AccountStore {
         lastUsedAt,
         lastUsedHostId,
       });
-      await this.kv.set(ACCOUNTS_KEY, accounts);
+      await this.metadata.write(accounts);
       return true;
     });
   }
@@ -400,7 +446,7 @@ export class AccountStore {
     beforeSave?: () => Promise<void>,
   ): Promise<Account | null> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const index = accounts.findIndex((account) => account.id === id);
       const current = accounts[index];
       if (index < 0 || current === undefined) return null;
@@ -408,7 +454,7 @@ export class AccountStore {
       await beforeSave?.();
       const settings = await this.sideSettings();
       accounts[index] = updated;
-      await this.kv.set(ACCOUNTS_KEY, accounts);
+      await this.metadata.write(accounts);
       this.changed(id);
       return withSideSettings(updated, settings);
     });
@@ -427,7 +473,7 @@ export class AccountStore {
     secret: AccountSecret,
   ): Promise<Account> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const index = accounts.findIndex(account => account.id === id);
       const account = accounts[index];
       if (!account || account.provider !== "claude" || account.kind !== "oauth")
@@ -449,7 +495,7 @@ export class AccountStore {
       try {
         await this.writeSecret(id, secret);
         accounts[index] = updated;
-        await this.kv.set(ACCOUNTS_KEY, accounts);
+        await this.metadata.write(accounts);
       } catch (error) {
         try {
           if(previousSecret)await this.writeSecret(id, previousSecret);
@@ -467,7 +513,7 @@ export class AccountStore {
    * even if a parallel sign-in has already completed the draft. */
   async replaceCodexAuthorization(id: string, codexAccountId: string, secret: AccountSecret, identity?: {email: string | null; draftEmail?: string}): Promise<Account> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const index = accounts.findIndex(candidate => candidate.id === id);
       const account = accounts[index];
       if (account?.provider !== "codex" || account.kind !== "oauth") {
@@ -495,7 +541,7 @@ export class AccountStore {
       try {
         await this.writeSecret(id, secret);
         accounts[index] = updated;
-        await this.kv.set(ACCOUNTS_KEY, accounts);
+        await this.metadata.write(accounts);
       } catch (error) {
         try {
           await fs.rm(this.accountSecretPath(id), {force: true});
@@ -511,7 +557,7 @@ export class AccountStore {
   /** Grok reports no account id, so the email is the only identity a sign-in can be checked against. */
   async replaceGrokAuthorization(id: string, email: string | null, secret: AccountSecret): Promise<Account> {
     return this.serialized(async () => {
-      const accounts = await this.listMetadata();
+      const accounts = await this.metadata.read();
       const index = accounts.findIndex(candidate => candidate.id === id);
       const account = accounts[index];
       const expected = grokSignInEmail(account);
@@ -531,7 +577,7 @@ export class AccountStore {
       try {
         await this.writeSecret(id, secret);
         accounts[index] = updated;
-        await this.kv.set(ACCOUNTS_KEY, accounts);
+        await this.metadata.write(accounts);
       } catch (error) {
         try {
           await fs.rm(this.accountSecretPath(id), {force: true});
@@ -1453,13 +1499,17 @@ export class RoutingStore {
     return (await this.kv.get(this.bypassKey(threadId))) === true;
   }
 
+  private switchOf(provider: PoolProvider): KeptRecord<unknown> {
+    return KeptRecord.of(this.kv, `routing.${provider}`, raw => raw);
+  }
+
   async isProviderEnabled(provider: PoolProvider): Promise<boolean> {
-    return (await this.kv.get(`routing.${provider}`)) !== false;
+    return (await this.switchOf(provider).read()) !== false;
   }
 
   /** The saved routing switch, or null when the owner never set it. */
   async providerSetting(provider: PoolProvider): Promise<boolean | null> {
-    const value = await this.kv.get(`routing.${provider}`);
+    const value = await this.switchOf(provider).read();
     return typeof value === "boolean" ? value : null;
   }
 
@@ -1467,7 +1517,7 @@ export class RoutingStore {
     provider: PoolProvider,
     enabled: boolean,
   ): Promise<void> {
-    await this.kv.set(`routing.${provider}`, enabled);
+    await this.switchOf(provider).write(enabled);
   }
 
   async setBypassed(threadId: string, bypassed: boolean): Promise<void> {

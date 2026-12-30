@@ -30,6 +30,11 @@ function delayedAccountReads(kv: PluginKvStorage): PluginKvStorage {
   };
 }
 
+/** The same storage as a restarted plugin gets it: nothing of it is in memory yet. */
+function restarted(kv: PluginKvStorage): PluginKvStorage {
+  return { get: key => kv.get(key), set: (key, value) => kv.set(key, value), delete: key => kv.delete(key), list: prefix => kv.list(prefix) };
+}
+
 describe("AccountStore", () => {
   it('creates metadata-only disabled drafts, preserves settings and checks identity on authorization',async()=>{
     const dir=await mkdtemp(path.join(tmpdir(),'pool-draft-'));
@@ -89,8 +94,9 @@ describe("AccountStore", () => {
     const draft=await store.addDraft({provider:'codex',label:'Prepared',email:'prepared@example.test',priority:1});
     const stored=await host.bb.storage.kv.get('accounts:v1') as Array<Record<string,unknown>>;
     await host.bb.storage.kv.set('accounts:v1',stored.map(item=>({...item,enabled:true})));
-    expect(await store.get(draft.id)).toMatchObject({draft:true,enabled:false});
-    expect((await store.list()).filter(item=>item.enabled)).toEqual([]);
+    const reopened=new AccountStore(restarted(host.bb.storage.kv),path.join(dir,'secrets'));
+    expect(await reopened.get(draft.id)).toMatchObject({draft:true,enabled:false});
+    expect((await reopened.list()).filter(item=>item.enabled)).toEqual([]);
   });
 
   it("restores previous authorization when reauthorization metadata cannot be persisted", async () => {
@@ -185,7 +191,7 @@ describe("AccountStore", () => {
       await host.harness.lifecycle.dispose();
       await fs.rm(dataDir, { recursive: true, force: true });
     });
-    const open = () => new AccountStore(host.bb.storage.kv, path.join(dataDir, "secrets"));
+    const open = () => new AccountStore(restarted(host.bb.storage.kv), path.join(dataDir, "secrets"));
     const raw = async () => (await host.bb.storage.kv.get<Array<Record<string, unknown>>>("accounts:v1"))!;
     const store = open();
     const added = await store.add({
@@ -243,10 +249,10 @@ describe("AccountStore", () => {
     await host.bb.storage.kv.set("drain-all-projects:v1", "damaged");
     expect(await open().list()).toHaveLength(1);
     expect(await admitted()).toBe(false);
-    await store.setDrainOnce(added.id, true, true);
+    await open().setDrainOnce(added.id, true, true);
     expect(await admitted()).toBe(true);
 
-    await store.remove(added.id);
+    await open().remove(added.id);
     expect(await host.bb.storage.kv.get("drain-all-projects:v1")).toEqual({});
   });
 
