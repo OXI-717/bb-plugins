@@ -411,6 +411,27 @@ leases, up to 64, so a full queue of ordinary waiters cannot turn such a thread 
 Metadata serialization is bounded independently of request history. No additional
 scheduler, account policy toggle or model request is introduced.
 
+### A pause after a lost connection
+
+A launcher that can suspend its client sends `X-BB-Native-Link-Pause: 180000/<bootId>/<groupId>`
+with `acquire` and `poll`. The process must be the one of `X-BB-Native-Task-Process` of the
+same session. Pooler answers a running task session with `pauseMs: 180000`; without the header, for
+another process, for a session with the 90-second term and for catalog, diagnostic and external
+sessions the reply is the same as before. The permission is stored once per session, before it is
+given. An older Pooler ignores the header, and a launcher without `pauseMs` in the last reply ends
+its turn as before.
+
+The permission does not extend `ttlMs`. When the term ends without a poll, the lease becomes
+`uncertain`, holds its slot and is checked on the host like any other. For another 195 seconds a
+`poll` with `X-BB-Native-Link-Pause: 180000/<bootId>/<groupId>/suspended` of the same caller makes it
+active again, after all checks of an ordinary poll including a new Guard decision. A temporary Guard
+failure leaves the lease as it is. A poll without `/suspended` gets `409 native-stop-unconfirmed`: its
+launcher has not held the client, for example because the machine was asleep.
+
+The launcher is responsible for what the pause means: no process of the client runs, no byte of it
+is sent, and before it goes on the launcher itself has checked the VPN of its machine between two
+confirmed polls.
+
 ## Account session capacity
 
 A managed account takes between 1 and 24 task sessions. The default for a newly

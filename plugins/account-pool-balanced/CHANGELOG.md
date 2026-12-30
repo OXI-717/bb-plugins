@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.202
+
+**A running Antigravity turn can wait for a lost connection instead of ending.** On a machine that reaches the pool through a VPN a turn ended 30 seconds after the last answer of Pooler. A launcher that can suspend its client now says so, and Pooler allows it to hold the turn for up to three minutes. Nothing of the client runs and nothing of it is sent meanwhile. When the connection is back, the same turn goes on.
+
+- The term of a session is not longer than before. After 30 seconds without an answer it counts as unconfirmed, as before, and keeps its place.
+- Only the launcher of exactly this process brings it back, only from a pause, and only with a new permission of VPN Guard. A refusal ends the turn at once.
+- It holds over an update or a crash of Pooler during the pause.
+- After the three minutes the turn ends as before and is continued by a message.
+- Launchers that do not ask for it, sessions with the long term of 90 seconds, lists of models and external clients work as before.
+
 ## 0.4.201
 
 **An Antigravity turn goes on also when the report of its launcher has no poll left.** The launcher keeps its last three failed requests. On a bad connection, or while Pooler was being replaced, the attempts to give back the slot pushed the polls out of the report, and the turn was not recognised as cut off.

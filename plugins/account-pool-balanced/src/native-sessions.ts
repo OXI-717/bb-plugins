@@ -58,6 +58,7 @@ export type NativeStopVerifier = (hostId:string, binding:NativeTaskProcess)=>Pro
 /** Asks the assigned executor host about one external launch. The reply is
  * validated again here; anything but a well-formed verdict keeps the lease. */
 export type NativeExternalTaskVerifier = (hostId:string, check:NativeExternalTaskCheck)=>Promise<NativeExternalTaskVerdict>;
+interface LinkPause {process:NativeTaskProcess;suspended:boolean}
 interface NativeReply {
   diagnostic?:NativeProbeInput&{sessionId:string;reservationId:string};
   released?:boolean;leaseId?:string;state?:'queued'|'active';ttlMs?:number;heartbeatMs?:number;accountId?:string;hostId?:string;
@@ -66,6 +67,8 @@ interface NativeReply {
   requestId?:string;deadline?:number;stopped?:boolean;wait?:NativeAdmissionView;guardPending?:NativeGuardDenial;
   /** Only for a launcher that announced it: stop now if no prompt is waiting or running, else ignore this. */
   stopIfIdle?:true;
+  /** Only for a launcher that announced it: how long it may hold the session suspended when its polls get no answer. */
+  pauseMs?:number;
 }
 function sameCaller(a:NativeCaller,b:NativeCaller){return a.hostId===b.hostId&&a.projectId===b.projectId&&a.threadId===b.threadId&&a.purpose===b.purpose;}
 /** Zero for a group that takes chats, otherwise when it opens. */
@@ -198,6 +201,7 @@ const CLOSING_USED_KEY='native-agy-closing-used-v1';
 // Leases that were promised the long term. Heartbeats are not stored, so after a crash only this list tells.
 const LONG_TERMS_KEY='native-agy-long-terms-v1';
 const longTermsSchema=z.object({leases:z.array(z.string()).max(1000)});
+const LINK_PAUSES_KEY='native-agy-link-pauses-v1';
 // The caps have a key of their own: a release before them refuses unknown fields in the records above.
 const CAPS_KEY='native-agy-caps-v1';
 const capsSchema=z.object({caps:z.record(id,nativeAccountCapSchema.unwrap()).refine(value=>Object.keys(value).length<=32)}).strict();
@@ -259,6 +263,14 @@ export const NATIVE_LEASE_MS=30_000;
  * for it. It only lets the session outlast a silent server: every refusal still ends it at once.
  */
 export const NATIVE_LONG_LEASE_MS=90_000;
+/**
+ * A launcher that lost the connection may suspend its session for so long instead of ending it: nothing
+ * runs and nothing is sent meanwhile. The term itself does not grow. The lease becomes unconfirmed when
+ * it ends, keeps its place, and only a poll that Guard admits afresh makes it active again.
+ */
+export const NATIVE_LINK_PAUSE_MS=180_000;
+/** The launcher counts from its last confirmed poll or later, the server from the reply to it. */
+const LINK_PAUSE_GRACE_MS=15_000;
 // One heartbeat must stop waiting before the next 5 s poll. Charge time
 // already spent authenticating and decoding the request to the same budget.
 export const NATIVE_REQUEST_MS=4500;
@@ -267,7 +279,8 @@ type NativeDeadline={signal:AbortSignal;deadline:number;check:()=>void};
 /** `renews`: the poll of a task session that runs, not one that waits or comes back after a restart. */
 type PollBudget=NativeDeadline&{active:boolean;renews?:boolean;
   /** The launcher can hold the long term; set by it. `direct`: its machine is confirmed as direct; set by `admit`. */
-  longLease?:boolean;direct?:boolean;onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
+  longLease?:boolean;direct?:boolean;
+  onCheck?:(checkId:string)=>void;recheckPolicy?:()=>void;undo?:()=>void};
 
 async function withNativeDeadline<T>(deadline:number,caller:AbortSignal|undefined,
   timeout:()=>Error,work:(budget:NativeDeadline)=>Promise<T>){
@@ -347,6 +360,8 @@ export class NativeSessions {
   /** Leases that only the restart of Pooler made uncertain. The next poll of the owner
    * within the deadline proves that the process runs, and the lease is active again. */
   private interrupted=new Set<string>();
+  /** Leases whose launcher was told that it may suspend the session. Stored before it is told. */
+  private linkPauses=new Set<string>();
   /** Set when this version starts to stop: what it cannot finish is worth repeating. */
   stopping=false;
   private managementAudit:NativeManagementAudit[]=[];
@@ -483,6 +498,8 @@ export class NativeSessions {
     const closing=stop&&!isDeepStrictEqual(stop,used)?stop:undefined;
     const longTerms=longTermsSchema.safeParse(await this.storage.get(LONG_TERMS_KEY));
     if(longTerms.success)this.longTerms=new Set(longTerms.data.leases);
+    const linkPauses=longTermsSchema.safeParse(await this.storage.get(LINK_PAUSES_KEY));
+    if(linkPauses.success)this.linkPauses=new Set(linkPauses.data.leases);
     for(const lease of this.state.leases){
       if(lease.state!=='active')continue;
       this.uncertain(lease);
@@ -1091,11 +1108,28 @@ export class NativeSessions {
   }
   private uncertain(lease:Lease){
     lease.state='uncertain';this.event(lease,'uncertain');
+    // A poll under way may still bring a suspended session back; it is checked again before it does.
+    if(this.suspended(lease))return;
     this.interruptPolls(lease.id,new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)}));
   }
   /** Only a restart made this lease uncertain, and its owner can still claim it. */
   private awaitsOwner(lease:Lease){
     return lease.state==='uncertain'&&this.interrupted.has(lease.id)&&lease.deadline>this.now();
+  }
+  /** Until then a poll of the owner can count. */
+  private claimableUntil(lease:Lease){
+    return lease.deadline+(this.linkPauses.has(lease.id)?NATIVE_LINK_PAUSE_MS+LINK_PAUSE_GRACE_MS:0);
+  }
+  /** The term ran out without an answer, and the launcher may be holding the session suspended. */
+  private suspended(lease:Lease){
+    // Nothing has noticed the end of the term yet when this poll is the first thing after it.
+    return (lease.state==='uncertain'||(lease.state==='active'&&lease.deadline<=this.now()))&&lease.kind==='task'&&
+      this.linkPauses.has(lease.id)&&!unlockUnfinished(lease)&&this.claimableUntil(lease)>this.now();
+  }
+  /** Only the launcher that started exactly this process brings its session back, and only from a pause:
+   * one that slept through the end of the term has let its session run. */
+  private returns(lease:Lease,link:LinkPause|undefined){
+    return link!==undefined&&link.suspended&&sameProcess(lease.taskProcess,link.process)&&this.suspended(lease);
   }
   private interruptPolls(leaseId:string,error:NativeSessionError){
     const watchers=this.pollingLeases.get(leaseId);
@@ -2391,17 +2425,19 @@ export class NativeSessions {
   }
   admissionCheck: (activePoll?:()=>boolean) => void = () => {};
   async request(caller:NativeCaller,raw:unknown,diagnosticToken?:string,taskProcess?:NativeTaskProcess,
-    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean;quotaReading?:string;model?:string}):Promise<NativeReply>{
+    http?:{signal:AbortSignal;started:number;onCheck:(checkId:string)=>void;stopsIfIdle?:boolean;longLease?:boolean;
+      linkPause?:LinkPause;quotaReading?:string;model?:string}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
-    const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget,http?.quotaReading,http?.model);
+    const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget,http?.quotaReading,http?.model,http?.linkPause);
     if(input.action==='acquire')return run().catch(error=>{void this.noteStaleLaunch(caller,input,error);throw error;});
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
     this.stoppable.set(lease.id,http?.stopsIfIdle===true);
-    const active=lease.kind==='task'&&((lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease))&&!diagnosticToken;
+    const active=lease.kind==='task'&&((lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease)||
+      this.returns(lease,http?.linkPause))&&!diagnosticToken;
     // A check must not outlive the lease it is for: the answer would be about a lease that is gone.
     const deadline=Math.min((http?.started??performance.now())+(active?NATIVE_POLL_MS:NATIVE_REQUEST_MS),
-      active?performance.now()+lease.deadline-this.now():Infinity);
+      active?performance.now()+this.claimableUntil(lease)-this.now():Infinity);
     const revoked=new AbortController();
     const watchers=this.pollingLeases.get(lease.id)??new Set<AbortController>();
     watchers.add(revoked);this.pollingLeases.set(lease.id,watchers);
@@ -2409,13 +2445,13 @@ export class NativeSessions {
       const signal=http?AbortSignal.any([http.signal,revoked.signal]):revoked.signal;
       return await withNativeDeadline(deadline,signal,
         ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
-        budget=>run({...budget,active,renews:active&&lease.state==='active',longLease:http?.longLease,onCheck:http?.onCheck}));
+        budget=>run({...budget,active,renews:active&&lease.state==='active'&&lease.deadline>this.now(),longLease:http?.longLease,onCheck:http?.onCheck}));
     }finally{
       watchers.delete(revoked);
       if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
     }
   }
-  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget,quotaReading?:string,model?:string):Promise<NativeReply>{
+  private async handleRequest(caller:NativeCaller,input:z.infer<typeof nativeRequestSchema>,diagnosticToken:string|undefined,allowDrainPoll:boolean,taskProcess?:NativeTaskProcess,budget?:PollBudget,quotaReading?:string,model?:string,linkPause?:LinkPause):Promise<NativeReply>{
     if(taskProcess&&(input.action!=='acquire'||input.kind!=='task'||diagnosticToken))
       throw new NativeSessionError(403,'native-task-process-denied');
     if(input.action==='acquire'&&input.catalogProcess&&input.kind!=='catalog')
@@ -2431,7 +2467,7 @@ export class NativeSessions {
     }
     const activePoll=allowDrainPoll&&input.action==='poll'?()=>{
       const lease=this.owned(caller,input.leaseId);
-      return (lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease);
+      return (lease.state==='active'&&lease.deadline>this.now())||this.awaitsOwner(lease)||this.returns(lease,linkPause);
     }:undefined;
     if(input.action!=='release'&&input.action!=='unlock-cancel')this.admissionCheck(activePoll);
     if(diagnosticToken&&(input.action==='unlock-start'||input.action==='unlock-cancel'))throw new NativeSessionError(403,'native-diagnostic-only');
@@ -2562,7 +2598,8 @@ export class NativeSessions {
     }else lease=this.owned(caller,input.leaseId);
     if(group!==undefined&&!this.leaseGroups.has(lease.id))this.leaseGroups.set(lease.id,group);
     if(lease.kind==='diagnostic'&&lease.sessionId!==reservation?.sessionId)throw new NativeSessionError(403,'native-diagnostic-denied');
-    const interrupted=this.awaitsOwner(lease);
+    const restarted=this.awaitsOwner(lease);
+    const interrupted=restarted||(input.action==='poll'&&this.returns(lease,linkPause));
     if(lease.state==='uncertain'&&!interrupted)throw new NativeSessionError(409,'native-stop-unconfirmed',{sessionId:lease.sessionId,admission:this.queueView(lease)});
     const executor=this.state.executors.find(e=>e.id===lease.executor.id);
     if(!executor||executor.hostId!==checkedHost||!this.mayGoOn(executor,caller,lease,lease.state!=='queued'))throw new NativeSessionError(403,'native-executor-denied');
@@ -2581,7 +2618,7 @@ export class NativeSessions {
       budget.undo=()=>{
         lease.state=state;
         lease.deadline=deadline;
-        if(interrupted)this.interrupted.add(lease.id);
+        if(restarted)this.interrupted.add(lease.id);
         this.state.events=events;
         if(waiting)this.guardWaiting.add(lease.id);
         else this.guardWaiting.delete(lease.id);
@@ -2629,9 +2666,12 @@ export class NativeSessions {
       : {};
     if(wait.wait?.reason==='account-capacity')this.searchIdle(lease.executor.accountId);
     const stop=input.action==='poll'&&this.askToStop(lease,idle)?{stopIfIdle:true as const}:{};
+    const pause=state==='active'&&linkPause&&lease.kind==='task'&&!this.longTerms.has(lease.id)&&!unlockUnfinished(lease)&&
+      localTaskProcessScope(lease.caller,lease.executor)&&sameProcess(lease.taskProcess,linkPause.process)&&
+      await this.promiseLinkPause(lease.id)?{pauseMs:NATIVE_LINK_PAUSE_MS}:{};
     const guard=guardPending?.nativeDenial?{guardPending:guardPending.nativeDenial}:{};
     return {...(lease.kind==='diagnostic'?{diagnostic:{...reservation!.input,reservationId:reservation!.reservationId,sessionId:lease.sessionId}}:{}),leaseId:lease.id,state,ttlMs,heartbeatMs:5000,accountId:lease.executor.accountId,hostId:lease.executor.hostId,
-      ...wait,...guard,...stop,
+      ...wait,...guard,...stop,...pause,
       ...(lease.executor.unlock?{unlock:{mode:'automatic' as const,state:lease.unlock?.state??'idle',...(lease.unlock?{requestId:lease.unlock.requestId,deadline:lease.unlock.deadline}:{})}}:{}),
       ...(lease.executor.execution?{binding:{schema:'bb-account-pool/native-execution/1' as const,
         leaseId:lease.id,sessionId:lease.sessionId,executorId:lease.executor.id,accountId:lease.executor.accountId,
@@ -2643,6 +2683,14 @@ export class NativeSessions {
     const leases=[...this.longTerms].filter(id=>this.state.leases.some(lease=>lease.id===id)).concat(leaseId);
     try{await this.storage.set(LONG_TERMS_KEY,{leases});}catch{return false;}
     this.longTerms=new Set(leases);
+    return true;
+  }
+  /** Stored once per session, before the launcher is told. Without the record it ends its turn as before. */
+  private async promiseLinkPause(leaseId:string){
+    if(this.linkPauses.has(leaseId))return true;
+    const leases=[...this.linkPauses].filter(id=>this.state.leases.some(lease=>lease.id===id)).concat(leaseId);
+    try{await this.storage.set(LINK_PAUSES_KEY,{leases});}catch{return false;}
+    this.linkPauses=new Set(leases);
     return true;
   }
   private noteResting({caller:{threadId},executor,taskProcess}:Lease,completed:boolean){
@@ -2911,6 +2959,13 @@ function parseTaskProcessHeaders(headers:Headers){
   return nativeCatalogProcessSchema.parse({bootId:match[1],groupId:Number(match[2])});
 }
 
+/** A launcher that can suspend its session names the process that it would suspend, and says when it has done so. Anything else is no announcement. */
+function parseLinkPauseHeader(header:string|null){
+  const match=/^180000\/([a-f0-9-]{36})\/([1-9][0-9]{0,9})(\/suspended)?$/.exec(header??'');
+  const process=match&&nativeCatalogProcessSchema.safeParse({bootId:match[1],groupId:Number(match[2])}).data;
+  return process?{process,suspended:match[3]!==undefined}:undefined;
+}
+
 export async function nativeHttp(
   request:Request,
   sessions:NativeSessions,
@@ -2986,6 +3041,7 @@ export async function nativeHttp(
       stopsIfIdle:request.headers.get('x-bb-native-stop-if-idle')==='1',
       quotaReading:request.headers.get('x-bb-native-quota-reading')??undefined,
       model:declaredModel(request.headers.get('x-bb-native-model')),
+      linkPause:parseLinkPauseHeader(request.headers.get('x-bb-native-link-pause')),
       longLease:request.headers.get('x-bb-native-max-lease-ms')===String(NATIVE_LONG_LEASE_MS),onCheck:value=>{checkId=value;}});
     if(guardPending)emit(200,'native-guard-pending',{guardDecision:guardPending});
     else if(checkId!==undefined)emit(200,'native-guard-check',{durationMs:Math.max(0,Math.round(performance.now()-started))});
