@@ -646,10 +646,18 @@ session (`Native stop ms=…`) and a reason that means that nobody has answered:
 - `Pooler active admission poll failed: …` with a term that ran out, `connection refused`, `connection lost`, HTTP 502, 503 or 504,
   a plugin that is being replaced, or a Guard check that timed out; or `Pooler active admission poll ran out of time`.
 - `Pooler admission transport failure (…)` with `DNS failure`, `TLS failure` or `transport error`, if it was a poll.
+- `Pooler admission deadline expired`, word for word and nothing after it: the term ran out before the launcher could ask again. The
+  report has to show that this was a poll (`phase=poll … class=deadline`), or the release has pushed the polls out. A poll that
+  met HTTP 503 before does not count, because a pause or a refused network check may be behind it. The same words with `while queued`
+  mean a queue. A server says `reason=admission-timeout` for this and for a launch that took too long; there the poll has to be in the report.
 - `reason=poll-failed` of a server, if the failed requests in the report show that nobody has answered.
 
 Every other text, known or not, is no such turn. The report holds only the last three failed requests. Lines with `phase=release`
 may have pushed out the polls and do not count against the turn, also not HTTP 403: the slot was free already.
+
+The agent must have got the message of the turn. BB writes `exited unexpectedly` only when the agent had its session; a launch
+that ends before that is `exited (code 70, signal null)`. The launcher of a server keeps its slot between two messages and hands over the next one
+only after a new answer of Pooler. If the last answer (`lastPollAgeMs`) is older than the message, the agent does not have it.
 
 The continuation is a message of Pooler (`threads.send`), not BB's retry. BB's retry of a turn that the agent has accepted
 says only `Please continue.`. The message of Pooler says that the turn was cut off and that the running command may have finished, partly
@@ -662,7 +670,9 @@ Before it is sent, Pooler checks:
 - the account of the chat has its history and takes the turn, the machine passes the network check, and no slot is held by the
   old process.
 
-Otherwise it looks again every 15 seconds, after five minutes every minute, for six hours. One message gets at most three
+Otherwise it looks again every 15 seconds, after five minutes every minute, for six hours. These count
+from the cut by the clock of the server: from the end of the last term that Pooler has confirmed, or from the failure in BB if that came first or
+the term is not known. One message gets at most three
 continuations, after 10 seconds, 2 minutes and 10 minutes. Pooler can check its own side of the connection only. If the launcher
 of a continuation does not reach Pooler at all, that continuation counts, and the next one follows. Turns of automations and workflows
 are left to them. The waiting turns are kept in the storage of the plugin.
