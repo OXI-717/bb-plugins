@@ -1343,10 +1343,11 @@ export class AccountPoolHub {
   }
 
   async providerReadiness(provider: PoolProvider, projectId: string | null): Promise<ProviderReadiness> {
-    const now = this.options.now();
+    let now = this.options.now();
     const result = (reason: ProviderReadiness["reason"]): ProviderReadiness => ({provider, projectId, checkedAt: now, ready: reason === "ready", reason});
     if (!this.modelAdmissionOpen()) return result("paused");
     const accounts = await this.options.accounts.list();
+    now = this.options.now();
     if (!accounts.some(account => account.provider === provider && account.enabled)) return result("no-enabled-account");
     const inspectable = accounts.filter(account => !this.drainExhausted(account));
     const eligible = this.eligibleEntries(provider, projectId, inspectable, "other", now).eligible;
@@ -1362,7 +1363,6 @@ export class AccountPoolHub {
 
   async status(): Promise<Omit<PoolStatus, "routing">> {
     const settings = this.options.getSettings();
-    const now = this.options.now();
     const vpnEvidence=await this.vpn.evidence();
     const vpnState=vpnEvidence.state;
     const providers = [...new Set<PoolProvider>(["codex","claude","cursor","devin","opencode-go",...providerSchema.options])];
@@ -1373,6 +1373,8 @@ export class AccountPoolHub {
     const accounts = (await this.routingAccounts()).sort(
       (left, right) => left.priority - right.priority,
     );
+    const hosts = await this.options.hubTokens.list();
+    const now = this.options.now();
     const workWeek = {
       restDays: settings.restDays,
       offsetMinutes: -new Date(now).getTimezoneOffset(),
@@ -1407,7 +1409,6 @@ export class AccountPoolHub {
     };
     const activeFor = (provider: PoolProvider) => this.activeAccounts.get(provider)?.accountId ??
       [...this.activeAccounts].filter(([key]) => key.startsWith(`${provider}:`)).at(-1)?.[1].accountId ?? null;
-    const hosts = await this.options.hubTokens.list();
     const day = this.options.journal?.codexUsageDay();
     const customUpstreams = this.options.upstreamHosts.custom(settings);
     return {
@@ -2573,12 +2574,13 @@ export class AccountPoolHub {
       if (!context.projectId) return reply({ error: 'A project-bound pool client is required.' }, 403);
       const expected = new URL(request.url).searchParams.get('projectId');
       if (expected !== null && expected !== context.projectId) return reply({ error: 'Pool project binding mismatch.' }, 403);
-      const now = this.options.now();
       let networkAllowed = true;
       try { await this.assertNetworkAllowed('codex'); } catch { networkAllowed = false; }
       const threadBypassed = context.threadId ? await bypassed(context.threadId) : false;
       const routeReady = !context.accountScope && this.modelAdmissionOpen() && routingEnabled && networkAllowed && !threadBypassed;
       const accounts = (await this.options.accounts.list()).filter(a => a.provider === 'codex' && a.enabled && inClientScope(a.id,context.accountScope) && projectTier(a, context.projectId) !== null);
+      // Read the clock after the last wait: an observation stored meanwhile must not look like one from the future.
+      const now = this.options.now();
       const eligible = new Set(this.eligibleEntries('codex', context.projectId, accounts, 'other', now, context.purpose).eligible.map(({ account }) => account.id));
       return reply({
         schema: 'bb-account-pool/codex-budget/1', observedAt: now, maxAgeMs: CODEX_BUDGET_MAX_AGE_MS,
@@ -2605,12 +2607,13 @@ export class AccountPoolHub {
     if (!context.projectId) return reply({error:'A project-bound pool client is required.'},403);
     const expected = new URL(request.url).searchParams.get('projectId');
     if (expected !== null && expected !== context.projectId) return reply({error:'Pool project binding mismatch.'},403);
-    const now=this.options.now();
     let networkAllowed=true;
     try {await this.assertNetworkAllowed('zai');} catch {networkAllowed=false;}
     const threadBypassed=context.threadId?await bypassed(context.threadId):false;
     const routeReady=!context.accountScope && this.modelAdmissionOpen() && routingEnabled && networkAllowed && !threadBypassed;
     const accounts=(await this.options.accounts.list()).filter(a=>a.provider==='zai' && a.enabled && inClientScope(a.id,context.accountScope) && projectTier(a,context.projectId)!==null);
+    // Read the clock after the last wait: an observation stored meanwhile must not look like one from the future.
+    const now=this.options.now();
     const eligible=new Set(this.eligibleEntries('zai',context.projectId,accounts,'other',now,context.purpose).eligible.map(({account})=>account.id));
     return reply({schema:'bb-account-pool/zai-budget/1',observedAt:now,maxAgeMs:ZAI_BUDGET_MAX_AGE_MS,projectId:context.projectId,
       ...(context.purpose?{purpose:context.purpose}:{}),
@@ -2633,11 +2636,12 @@ export class AccountPoolHub {
       if(!context.projectId)return reply({error:'A project-bound pool client is required.'},403);
       const requested=new URL(request.url).searchParams.get('projectId');
       if(requested!==null&&requested!==context.projectId)return reply({error:'Pool project binding mismatch.'},403);
-      const now=this.options.now();
       let networkAllowed=true;try{await this.assertNetworkAllowed(provider);}catch{networkAllowed=false;}
       const threadBypassed=context.threadId?await bypassed(context.threadId):false;
       const ready=!context.accountScope&&this.modelAdmissionOpen()&&routingEnabled&&networkAllowed&&!threadBypassed;
       const accounts=(await this.options.accounts.list()).filter(a=>a.provider===provider&&a.enabled&&inClientScope(a.id,context.accountScope)&&projectTier(a,context.projectId)!==null);
+      // Read the clock after the last wait: an observation stored meanwhile must not look like one from the future.
+      const now=this.options.now();
       // Available applies shared project/purpose/policy gates before any family filter.
       // A blocked 'other' family must not hide an account selectable by Sonnet.
       const eligible=new Set(this.eligibleEntries(provider,context.projectId,accounts,'other',now,context.purpose).available.map(e=>e.account.id));
