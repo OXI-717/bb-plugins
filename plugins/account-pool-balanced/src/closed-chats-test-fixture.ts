@@ -180,6 +180,8 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     whenStopped:(run:()=>Promise<unknown>)=>{onStop=run;},
     silence:(value:boolean)=>{silent=value;},
     breakOff,questions,row,sendMessage,
+    /** BB asks the hook again for one held message only. */
+    recheckOne:(id:string,messageId:string)=>dispatch(id,chat(id).queue.find(message=>message.id===messageId)!,true),
     /** Another plugin has no free slot for a new turn. */
     fullSlots:(value:boolean)=>{slot=value;},
     /** The next call of `threads.send` fails, before or after BB has taken the message. */

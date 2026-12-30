@@ -38,11 +38,9 @@ const MISSED_WITHIN_MS = 10 * 60_000;
 const QUESTION_SLACK_MS = 10_000;
 
 /** What the agent reads. BB does not show it in the chat, as it does with the text of its own retry. */
-export const CONTINUATION = `Предыдущий ход прерван обрывом связи. Это сообщение отправил Account Pooler, а не пользователь.
-Команда или правка, которая шла в момент обрыва, могла выполниться целиком, частично или не выполниться совсем. Не запускай её повторно вслепую: сначала проверь состояние и результат. Затем продолжай с того места, где работа остановилась.
-
-The previous turn was cut off by a lost connection. Account Pooler sent this message, not the user.
-The command or edit that was running then may have finished, partly finished or not run at all. Do not run it again blindly: check the state and its result first. Then go on from where the work stopped.`;
+export const CONTINUATION = [`Предыдущий ход прерван обрывом связи. Это сообщение отправил Account Pooler, а не пользователь.
+Команда или правка, которая шла в момент обрыва, могла выполниться целиком, частично или не выполниться совсем. Не запускай её повторно вслепую: сначала проверь состояние и результат. Затем продолжай с того места, где работа остановилась.`, `The previous turn was cut off by a lost connection. Account Pooler sent this message, not the user.
+The command or edit that was running then may have finished, partly finished or not run at all. Do not run it again blindly: check the state and its result first. Then go on from where the work stopped.`].join('\n\n');
 
 const EXIT = /^ACP agent "[^"\n]{1,80}" exited(?: unexpectedly)? \(code 70(?:, signal null)?\): /;
 const STOPPED = /^Native stop ms=\d+ sigkill=(?:yes|no)$/;
@@ -153,7 +151,7 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     return saved;
   };
   const label = (threadId: string) => /^[a-zA-Z0-9_-]{1,160}$/.test(threadId) ? threadId : '?';
-  const say = (threadId: string, ru: string, en: string, level: 'info' | 'warn' = 'info') => bb.log[level](`Чат ${label(threadId)}: ${ru} / Chat ${label(threadId)}: ${en}`);
+  const say = (threadId: string, [ru, en]: readonly [string, string], level: 'info' | 'warn' = 'info') => bb.log[level](`Чат ${label(threadId)}: ${ru} / Chat ${label(threadId)}: ${en}`);
 
   function watch() {
     clearTimeout(timer);
@@ -205,13 +203,16 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     }
     if (cut.at + CONTINUE_WITHIN_MS <= now()) {
       if (waiting) await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: waiting.id });
-      say(threadId, 'связь не вернулась за 6 часов, прерванный ход не продолжен', 'the connection was not back within 6 hours, the cut turn was not continued', 'warn');
+      say(threadId, ['связь не вернулась за 6 часов, прерванный ход не продолжен', 'the connection was not back within 6 hours, the cut turn was not continued'], 'warn');
       return drop(cut);
+    }
+    // Somebody repeats the turn already.
+    if (queue.some(isLiveRetry)) {
+      if (waiting) await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: waiting.id });
+      return later(cut);
     }
     // BB has it already. It asks the hook of this plugin before it sends it.
     if (waiting) { cut.queued = true; cut.sending ??= now(); cut.next = now() + LATER_RECHECK_MS; return save(); }
-    // Somebody repeats the turn already.
-    if (queue.some(isLiveRetry)) return later(cut);
     if ((await bb.sdk.threads.interactions.list({ threadId })).length) return later(cut, LATER_RECHECK_MS);
     const admission = await homes.readmits(threadId);
     if (admission === 'never') return drop(cut);
@@ -225,7 +226,7 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     try {
       // `start`: a chat that has begun to work meanwhile refuses it.
       const result = await bb.sdk.threads.send({ threadId, mode: 'start', input: [{ type: 'text', text: CONTINUATION, mentions: [], visibility: 'agent-only' }] });
-      say(threadId, `ход прервала потеря связи с Pooler, он продолжен (${count})`, `its turn was cut by a lost connection to Pooler and goes on (${count})`);
+      say(threadId, [`ход прервала потеря связи с Pooler, он продолжен (${count})`, `its turn was cut by a lost connection to Pooler and goes on (${count})`]);
       if (result.delivery !== 'queued') return drop(cut);
       if (mine(cut)) { cut.queued = true; await save(); }
     } catch {
@@ -247,7 +248,7 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     if (known?.requestId === requestId) return true;
     if (turn.at + CONTINUE_WITHIN_MS <= now()) return true;
     if (turn.continued >= MOST_CONTINUATIONS) {
-      say(thread.id, `ход снова прерван после ${MOST_CONTINUATIONS} продолжений, дальше только вручную`, `its turn was cut again after ${MOST_CONTINUATIONS} continuations, a person has to go on`, 'warn');
+      say(thread.id, [`ход снова прерван после ${MOST_CONTINUATIONS} продолжений, дальше только вручную`, `its turn was cut again after ${MOST_CONTINUATIONS} continuations, a person has to go on`], 'warn');
       return true;
     }
     if (!known && cuts.size >= MOST) { bb.log.warn('Журнал прерванных ходов полон / The journal of cut turns is full.'); return true; }
@@ -294,7 +295,9 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
       if (!ours) return null;
       const inQueue = queued.length > 0, cut = cuts.get(threadId);
       try {
-        if (!cut || cut.sending === undefined || !await stands(cut)) {
+        // Read here again: this message may have waited for a slot since the last look, and a newer one stands behind it.
+        const newer = [...queued, ...await queueOf(threadId)].some(row => isPersons(row) || isLiveRetry(row));
+        if (newer || !cut || cut.sending === undefined || !await stands(cut)) {
           if (queued.length <= 1) return { action: 'reject', message: STALE };
           // Together with other messages it cannot be refused alone.
           await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: queued.find(isOurs)!.id });

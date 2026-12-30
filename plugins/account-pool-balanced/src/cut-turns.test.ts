@@ -290,6 +290,19 @@ describe('a continuation is sent once',()=>{
     f.fullSlots(false);await f.recheck();
     expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
   });
+  it.each([['a message of a person',{}],['a retry',{retryOf:'first',reason:'Provider unavailable'}]] as const)('and gives way to %s that came while it waited for a slot',async(_name,more)=>{
+    const f=await cut();
+    f.fullSlots(true);await f.pass(11*SECOND);
+    f.chat('one').queue.push({id:'newer',text:'second',waiting:'No free slot',...more});
+    f.fullSlots(false);
+    const [ours]=f.chat('one').queue;
+    expect(ours!.text).toBe(CONTINUATION);
+    // The slot opens before Pooler looks at the chat again.
+    await f.recheckOne('one',ours!.id);
+    expect(f.chat('one').delivered).toEqual([FIRST]);
+    await f.pass(MINUTE);
+    expect(f.chat('one').queue.map(row=>row.id)).toEqual(['newer']);
+  });
   it('and leaves the queue when a person was faster',async()=>{
     const f=await cut();
     f.fullSlots(true);await f.pass(11*SECOND);f.fullSlots(false);
