@@ -32,22 +32,28 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
   const thread=(id:string)=>{const c=chat(id);return makeThreadResponse({id,providerId:'acp-agy',projectId:c.projectId,status:c.status,title:c.title,
     archivedAt:c.archivedAt,updatedAt:c.updatedAt,queuedMessageCount:c.queue.length});};
   const answers=<T>(value:T)=>{if(silent)throw Error('BB does not answer');return value;};
+  const contentOf=(message:Message)=>[{type:'text' as const,text:message.text,mentions:[]}];
+  /** What the hook says to this message, or to this group of the queue. */
+  const ask=(id:string,message:Message,group:Message[])=>{
+    const c=chat(id),content=contentOf(message);
+    return host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
+      project:{id:c.projectId},host:{id:c.host},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',
+      originPluginId:message.by??null,input:{blocks:content,text:message.text},queuedMessages:group.map(entry=>makeQueueEntry({id:entry.id,threadId:id,
+        createdAt:entry.at,content:contentOf(entry),initiator:entry.initiator??'user',payload:entry.reason===undefined?{kind:'inline'}:
+          {kind:'retry',retryOfTurnRequestId:entry.retryOf!,attempt:2,reason:entry.reason}}))} as never));
+  };
   const dispatch=async(id:string,message:Message,queued=false):Promise<'sent'|'queued'|'failed'|'rejected'>=>{
     const c=chat(id);
     message.at??=pool.now();
-    const content=[{type:'text' as const,text:message.text,mentions:[]}];
-    const entry=makeQueueEntry({id:message.id,threadId:id,createdAt:message.at,content,initiator:message.initiator??'user',payload:message.reason===undefined?{kind:'inline'}:
-      {kind:'retry',retryOfTurnRequestId:message.retryOf!,attempt:2,reason:message.reason}});
-    const answer=await host.harness.registrations.hooks['message.dispatch']!(makeMessageDispatchHookContext({thread:{id,status:c.status},
-      project:{id:c.projectId},host:{id:c.host},requestedExecution:{providerId:'acp-agy',model:c.model},attempt:'start-turn',
-      originPluginId:message.by??null,input:{blocks:content,text:message.text},queuedMessages:queued?[entry]:[]} as never));
+    const answer=await ask(id,message,queued?[message]:[]);
     if(slot&&answer.action==='proceed'){
       if(!queued)c.queue.push({...message,waiting:'No free slot'});
       return 'queued';
     }
     const at=c.queue.findIndex(waiting=>waiting.id===message.id);
     if(answer.action==='wait'){
-      if(at>=0)c.queue[at]!.waiting=answer.reason;else c.queue.push({...message,waiting:answer.reason});
+      // Not again if the hook has removed it.
+      if(at>=0)c.queue[at]!.waiting=answer.reason;else if(!queued)c.queue.push({...message,waiting:answer.reason});
       return 'queued';
     }
     if(answer.action==='reject')return 'rejected';
@@ -179,7 +185,10 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     /** What BB's stop does to the process of the chat. */
     whenStopped:(run:()=>Promise<unknown>)=>{onStop=run;},
     silence:(value:boolean)=>{silent=value;},
-    breakOff,questions,row,sendMessage,
+    /** Puts back what a test has replaced. */
+    connect,breakOff,questions,row,sendMessage,
+    /** The whole queue goes out as one group. */
+    askGroup:(id:string)=>ask(id,chat(id).queue[0]!,[...chat(id).queue]),
     /** BB asks the hook again for one held message only. */
     recheckOne:(id:string,messageId:string)=>dispatch(id,chat(id).queue.find(message=>message.id===messageId)!,true),
     /** Another plugin has no free slot for a new turn. */

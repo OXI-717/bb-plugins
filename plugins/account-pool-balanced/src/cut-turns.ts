@@ -34,6 +34,7 @@ export const CONTINUE_WITHIN_MS = 6 * 3_600_000;
 const SENDING_MS = 60_000;
 /** Turns that were cut while the plugin was away. */
 const MISSED_WITHIN_MS = 10 * 60_000;
+const DECIDE_WITHIN_MS = 6_000;
 /** The cut ends a question that is open at that moment. */
 const QUESTION_SLACK_MS = 10_000;
 
@@ -294,20 +295,26 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
       const ours = queued.length ? queued.some(isOurs) : originPluginId === bb.pluginId && isContinuation(input);
       if (!ours) return null;
       const inQueue = queued.length > 0, cut = cuts.get(threadId);
-      try {
-        // Read here again: this message may have waited for a slot since the last look, and a newer one stands behind it.
-        const newer = [...queued, ...await queueOf(threadId)].some(row => isPersons(row) || isLiveRetry(row));
-        if (newer || !cut || cut.sending === undefined || !await stands(cut)) {
-          if (queued.length <= 1) return { action: 'reject', message: STALE };
-          // Together with other messages it cannot be refused alone.
+      const unsure: Decision = inQueue ? { action: 'wait', reason: UNVERIFIED, sendAt: now() + 10_000 } : { action: 'reject', message: LATER };
+      const decide = async (): Promise<Decision> => {
+        const valid = cut && cut.sending !== undefined && await stands(cut);
+        const held = valid ? await hold() : null;
+        // Last, because `hold` takes a while and this message may have waited for a slot before: a newer one of a person goes alone.
+        const [queue, questions] = await Promise.all([queueOf(threadId), bb.sdk.threads.interactions.list({ threadId })]);
+        if (!valid || !mine(cut) || cut.at + CONTINUE_WITHIN_MS <= now() || questions.length || [...queued, ...queue].some(row => isPersons(row) || isLiveRetry(row))) {
+          if (!inQueue) return { action: 'reject', message: STALE };
+          // BB repeats a refused message of the queue and then reports it as failed. What stands beside this one is asked again.
           await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: queued.find(isOurs)!.id });
           return { action: 'wait', reason: UNVERIFIED, sendAt: now() + 2_000 };
         }
-        const held = await hold();
         if (!held) return { action: 'proceed' };
         // Not into the queue for that: there a person would find a message that nobody has written.
         return inQueue ? held : { action: 'reject', message: LATER };
-      } catch { return inQueue ? { action: 'wait', reason: UNVERIFIED, sendAt: now() + 10_000 } : { action: 'reject', message: LATER }; }
+      };
+      // BB itself waits 10 seconds for the answer of the hook, and takes none for a failure.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try { return await Promise.race([decide(), new Promise<Decision>(resolve => { timer = setTimeout(() => resolve(unsure), DECIDE_WITHIN_MS); })]); }
+      catch { return unsure; } finally { clearTimeout(timer); }
     },
   };
 }

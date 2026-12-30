@@ -1,5 +1,5 @@
 import {makeHostResponse} from '@get-bb/plugin-sdk/testing';
-import {describe,expect,it} from 'vitest';
+import {describe,expect,it,vi} from 'vitest';
 import {bb,OTHER} from './closed-chats-test-fixture.js';
 import {CONTINUATION,CONTINUE_WITHIN_MS,isCut,neverReached} from './cut-turns.js';
 import {EXECUTOR} from './native-owner-test-fixture.js';
@@ -290,19 +290,68 @@ describe('a continuation is sent once',()=>{
     f.fullSlots(false);await f.recheck();
     expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
   });
-  it.each([['a message of a person',{}],['a retry',{retryOf:'first',reason:'Provider unavailable'}]] as const)('and gives way to %s that came while it waited for a slot',async(_name,more)=>{
+  /** The continuation waits for a slot, and Pooler does not look at the chat again by itself. */
+  async function waiting(){
     const f=await cut();
-    f.fullSlots(true);await f.pass(11*SECOND);
-    f.chat('one').queue.push({id:'newer',text:'second',waiting:'No free slot',...more});
-    f.fullSlots(false);
+    f.fullSlots(true);await f.pass(11*SECOND);f.fullSlots(false);
     const [ours]=f.chat('one').queue;
     expect(ours!.text).toBe(CONTINUATION);
-    // The slot opens before Pooler looks at the chat again.
-    await f.recheckOne('one',ours!.id);
-    expect(f.chat('one').delivered).toEqual([FIRST]);
-    await f.pass(MINUTE);
-    expect(f.chat('one').queue.map(row=>row.id)).toEqual(['newer']);
+    return {...f,ours:ours!.id,left:()=>f.chat('one').queue.map(row=>row.id),
+      newer:(more:object={})=>{f.chat('one').queue.push({id:'newer',text:'second',waiting:'No free slot',...more});},
+      /** The message of the person goes out next, by itself. */
+      alone:async()=>{
+        expect(f.chat('one').queue.map(row=>row.id)).toEqual(['newer']);
+        await f.recheck();
+        expect(f.chat('one').delivered).toEqual([FIRST,`second @ ${EXECUTOR.id}`]);
+        expect(f.sent()).toBe(1);
+      }};
+  }
+  it('and gives way to a message of a person that came while it waited for a slot',async()=>{
+    const f=await waiting();
+    f.newer();
+    await f.recheckOne('one',f.ours);
+    await f.alone();
   });
+  it('and gives way to a message of a person in the same group',async()=>{
+    const f=await waiting();
+    f.newer();
+    expect(await f.askGroup('one')).toMatchObject({action:'wait'});
+    await f.alone();
+  });
+  it('and gives way to a message of a person that comes while the pool checks the account',async()=>{
+    const f=await waiting(),{kv}=f.host().bb.storage,read=kv.get.bind(kv);
+    let came=0;
+    // Only the check of the account reads the storage.
+    const spy=vi.spyOn(kv,'get').mockImplementation((async(key:string)=>{if(!came++)f.newer();return read(key);}) as never);
+    await f.recheckOne('one',f.ours);
+    spy.mockRestore();
+    expect(came).toBeGreaterThan(0);
+    await f.alone();
+  });
+  it('and gives way to a retry that came while it waited for a slot',async()=>{
+    const f=await waiting();
+    f.newer({retryOf:'first',reason:'Provider unavailable'});
+    await f.recheckOne('one',f.ours);
+    expect(f.chat('one').delivered).toEqual([FIRST]);
+    expect(f.left()).toEqual(['newer']);
+  });
+  it.each([['six hours have passed',(f:Awaited<ReturnType<typeof waiting>>)=>{f.pool.advance(6*60*MINUTE);}],
+    ['a question is open',(f:Awaited<ReturnType<typeof waiting>>)=>{f.questions.set('one',[{id:'question'}]);}]] as const)('and leaves the queue when %s before the slot opens',async(_name,change)=>{
+    const f=await waiting();
+    change(f);
+    await f.recheckOne('one',f.ours);
+    expect(f.chat('one').delivered).toEqual([FIRST]);
+    expect(f.left()).toEqual([]);
+  });
+  it.each([['refuses to answer',false],['does not answer in time',true]])('and stays in the queue while BB %s',async(_name,hangs)=>{
+    const f=await waiting();
+    if(hangs)f.host().harness.sdk.stub('threads.queue.list',(()=>new Promise(()=>{})) as never);else f.silence(true);
+    await f.recheckOne('one',f.ours);
+    f.silence(false);if(hangs)f.connect();
+    expect(f.left()).toEqual([f.ours]);
+    await f.recheck();
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+  },15_000);
   it('and leaves the queue when a person was faster',async()=>{
     const f=await cut();
     f.fullSlots(true);await f.pass(11*SECOND);f.fullSlots(false);
