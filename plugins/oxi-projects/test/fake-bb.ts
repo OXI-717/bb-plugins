@@ -57,6 +57,7 @@ export interface FakeServer {
     ctx?: Record<string, unknown>
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   store: ReturnType<typeof createWorkItemStore>;
+  internalReads: string[];
   dispose(): Promise<void>;
 }
 
@@ -142,6 +143,21 @@ export async function startServer(options: {
       }
     }
   });
+  // Since BB 0.52 the plugin API has internal getters that throw for plugins outside BB.
+  const internalReads: string[] = [];
+  for (const [name, target] of Object.entries({
+    bb,
+    sdk: bb.sdk,
+    plugins: bb.sdk.plugins
+  })) {
+    Object.defineProperty(target, 'internal_field', {
+      enumerable: true,
+      get() {
+        internalReads.push(name);
+        throw new Error(`Internal field of ${name} was read`);
+      }
+    });
+  }
   await plugin(bb);
   const service = harness.runService('sync');
   const call = (method: string, input?: unknown) =>
@@ -165,6 +181,7 @@ export async function startServer(options: {
         stderr: string;
       }>,
     store,
+    internalReads,
     async dispose() {
       service.controller.abort();
       await service.done.catch(() => undefined);

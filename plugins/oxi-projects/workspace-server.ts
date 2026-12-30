@@ -11,6 +11,10 @@ import {accounts,accountClient,listProject,readItem,makeRunner} from './github/a
 import {rpcContract as autopilotContract} from './autopilot/contract.js';
 import {copy,GITHUB_CLI_FALLBACK_LABEL} from './copy.js';
 import {workspaceContract} from './workspace-contract.js';
+
+// Never spread a BB object: since BB 0.52 it has internal getters that throw when a plugin reads them.
+const inherit=<T extends object>(base:T,own:object):T=>Object.create(base,Object.getOwnPropertyDescriptors(own));
+
 export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=setupIntegrations(bb), selectedExtension:()=>Promise<string>=async()=>'') {
  setupMemory(bb,()=>integrations.require('memory'));
  const settings=bb.settings.define({githubAccountTokenDirectory:{type:'string',label:'GitHub account credential directory',default:''},githubAccountCliFallback:{type:'boolean',label:GITHUB_CLI_FALLBACK_LABEL,default:false},projects:{type:'string',label:'Project connections',experimental_multiline:true,default:'[]'}});
@@ -84,7 +88,7 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
  async function githubStatus(){const all=await read();return {ghOk:true,ghState:'ready' as const,ghError:null,lastSyncedAt:null,repos:all.flatMap(p=>p.repositories.map(r=>({repo:r.repo,projectId:p.bbProjectId})))};}
  async function ghForRepo(projectId:string,repo:string){const p=await forBb(projectId);const r=p.repositories.find(r=>r.repo===repo);if(!r)throw Error(copy.ru.server.repositoryNotLinked);return accountClient(r.account,runner);}
  function scopedGithub(projectId:string):BbPluginApi {
-  return {...bb,sdk:{...bb.sdk,plugins:{...bb.sdk.plugins,callRpc:async(args:any)=>{
+  return inherit(bb,{sdk:inherit(bb.sdk,{plugins:inherit(bb.sdk.plugins,{callRpc:async(args:any)=>{
    if(args.pluginId!=='github')return bb.sdk.plugins.callRpc(args);
    const input=args.input??{};let result:any;
    if(args.method==='status')result=await githubStatus();
@@ -100,7 +104,7 @@ export async function setupWorkspace(bb:BbPluginApi,integrations:Integrations=se
    else if(args.method==='setIssueState') {const gh=await ghForRepo(projectId,input.repo);await gh(['issue',input.state==='closed'?'close':'reopen',String(input.number),'-R',input.repo]);result={ok:true};}
    else throw Error(`Unsupported project GitHub method: ${args.method}`);
    return args.outputSchema.parse(result);
-  }}}} as BbPluginApi;
+  }})})});
  }
  function cli(projectId:string){return async(args:string[],timeout?:number)=>{const endpoint=args.find(a=>a.startsWith('repos/'));const repo=endpoint?.match(/^repos\/([^/]+\/[^/?]+)/)?.[1];if(!repo)throw Error(copy.ru.server.requestWithoutRepository);return (await ghForRepo(projectId,repo))(args,timeout);};}
  return {read,forBb,readGithubItem:async(id:string,input:Parameters<typeof readItem>[1])=>readItem(await forBb(id),input,runner),notesRead,githubStatus,scopedGithub,cli,onCatalogChange:(fn:(ids:string[])=>void)=>{onChange=fn;}};
