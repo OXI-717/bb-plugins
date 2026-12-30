@@ -10251,19 +10251,19 @@ it('skips Guard RPC checks on background usage ticks while accounts are not due'
     usageCalls.mockClear();
     const service = host.harness.behavior.runService('hub');
     try {
-      // Initial hub tick + four 60-second ticks inside the 5-minute refresh interval must not invoke Guard or upstream.
-      await vi.advanceTimersByTimeAsync(4 * 60_000 + 10);
+      // Initial hub tick + two 60-second ticks inside the 3-minute refresh interval must not invoke Guard or upstream.
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 10);
       expect(guardCalls).not.toHaveBeenCalled();
       expect(usageCalls).not.toHaveBeenCalled();
 
-      // Once the 5-minute interval elapses, Guard and usage refresh run again.
+      // Once the 3-minute interval elapses, Guard and usage refresh run again.
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.waitFor(() => expect(usageCalls).toHaveBeenCalledTimes(1));
       const afterDueGuardCalls = guardCalls.mock.calls.length;
       expect(afterDueGuardCalls).toBeGreaterThan(0);
 
-      // Subsequent ticks inside the new 5-minute window stay silent as well.
-      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      // Subsequent ticks inside the new 3-minute window stay silent as well.
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
       await new Promise(resolve => setImmediate(resolve));
       expect(guardCalls.mock.calls.length).toBe(afterDueGuardCalls);
       expect(usageCalls).toHaveBeenCalledTimes(1);

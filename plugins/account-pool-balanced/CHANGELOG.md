@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.197
+
+**A Codex account no longer counts as unready for some seconds every five minutes.** Its limits were read every five minutes and also expired after five minutes, so each time there was a gap until the new answer arrived. A program that asked `codex-budget` in it got `budgetReady: false` for every account at once. The limits of Codex are now read every three minutes. They still expire after five, so a check that really fails is seen as before. The limits of the other providers are read as often as before: those of ZAI already every two minutes, and the others are good for ten.
+
 ## 0.4.196
 
 **A large Devin request no longer holds up the other chats.** Its key is inside the body, so Pooler unpacks the body, puts the key of the account into it and packs it again. Anything above 256 KB unpacked is now done in a thread of its own, one body after another and within the limits of memory for large requests. The thread ends with the request, after 10 seconds at the latest. Devin gets the same bytes as before. All frames of one body together may unpack to 128 MB.

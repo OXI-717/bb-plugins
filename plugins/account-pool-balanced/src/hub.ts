@@ -128,10 +128,14 @@ const DEFAULT_CURSOR_EXCHANGE_URL =
 const DEFAULT_CURSOR_USAGE_URL =
   "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
 const DEFAULT_USAGE_REFRESH_INTERVAL_MS = 5 * 60 * 1_000;
-// Strict ZAI proof expires after five minutes; collect with headroom for latency
-// and manual refreshes between scheduler passes. Other provider due times stay intact.
 const USAGE_SCHEDULER_TICK_MS = 60 * 1_000;
+// The proofs of Codex and ZAI expire after five minutes, those of the others after ten. A check that is not yet
+// due in one pass waits for the next: a tick and the slowest account of that pass. Then it takes its own time.
+// So Codex is due two ticks before its proof ends, and ZAI three.
+const CODEX_USAGE_REFRESH_INTERVAL_MS = CODEX_BUDGET_MAX_AGE_MS - 2 * USAGE_SCHEDULER_TICK_MS;
 const ZAI_USAGE_REFRESH_INTERVAL_MS = 2 * 60 * 1_000;
+const usageRefreshInterval = (provider: PoolProvider) => provider === "zai" ? ZAI_USAGE_REFRESH_INTERVAL_MS
+  : provider === "codex" ? CODEX_USAGE_REFRESH_INTERVAL_MS : DEFAULT_USAGE_REFRESH_INTERVAL_MS;
 const MAX_INLINE_HOLD_MS = 20_000;
 const ASSIGNED_RATE_LIMIT_MS = 30_000;
 const MAX_REFRESH_BACKOFF_MS = 60_000;
@@ -1186,7 +1190,7 @@ export class AccountPoolHub {
     backgroundCursor: boolean,
   ): Promise<void> {
     const adapter = this.adapter(account.provider);
-    const interval = account.provider === "zai" ? ZAI_USAGE_REFRESH_INTERVAL_MS : DEFAULT_USAGE_REFRESH_INTERVAL_MS;
+    const interval = usageRefreshInterval(account.provider);
     if (backgroundCursor && this.stopped.signal.aborted) return;
     if (!force) {
       if (!adapter.refreshesUsageWhileBusy && (this.inFlightByAccount.get(account.id) ?? 0) > 0) return;

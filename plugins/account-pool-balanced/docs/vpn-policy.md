@@ -53,7 +53,7 @@ This gate protects **the pool's traffic**. BB's built-in Codex/Claude usage sour
 
 ## Recovery
 
-Network failures and OAuth HTTP 403 use bounded retry backoff rather than permanent credential rejection. HTML HTTP 403 edge-block pages pause an account for one minute and permit a later attempt. The periodic five-minute quota refresh can recheck legacy saved OAuth-403/HTML edge errors; a successful provider quota response clears them. Manual refresh can also recover them without toggling the account.
+Network failures and OAuth HTTP 403 use bounded retry backoff rather than permanent credential rejection. HTML HTTP 403 edge-block pages pause an account for one minute and permit a later attempt. The periodic quota refresh can recheck legacy saved OAuth-403/HTML edge errors; a successful provider quota response clears them. Manual refresh can also recover them without toggling the account.
 
 OAuth HTTP 400/401 remains an authentication error. Quota exhaustion remains a provider limit. No automatic reset credits are consumed, and client requests are never resent after an uncertain successful outcome.
 
