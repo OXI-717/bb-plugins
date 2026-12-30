@@ -40,14 +40,18 @@ const LOOKS = 5, LOOK_AGAIN_MS = 5_000;
 /** The cut ends a question that is open at that moment. */
 const QUESTION_SLACK_MS = 10_000;
 
+/** From the last line of the launcher until BB has recorded the failure. */
+const REPORT_DELAY_MS = 1_000;
+
 /** What the agent reads. BB does not show it in the chat, as it does with the text of its own retry. */
 export const CONTINUATION = [`Предыдущий ход прерван обрывом связи. Это сообщение отправил Account Pooler, а не пользователь.
 Команда или правка, которая шла в момент обрыва, могла выполниться целиком, частично или не выполниться совсем. Не запускай её повторно вслепую: сначала проверь состояние и результат. Затем продолжай с того места, где работа остановилась.`, `The previous turn was cut off by a lost connection. Account Pooler sent this message, not the user.
 The command or edit that was running then may have finished, partly finished or not run at all. Do not run it again blindly: check the state and its result first. Then go on from where the work stopped.`].join('\n\n');
 
-const EXIT = /^ACP agent "[^"\n]{1,80}" exited(?: unexpectedly)? \(code 70(?:, signal null)?\): /;
-const STOPPED = /^Native stop ms=\d+ sigkill=(?:yes|no|unknown)$/;
-const ATTEMPT = /^Pooler admission phase=([a-z]+) attempt=\d+ request=\S+ budgetMs=\d+ lastPollAgeMs=(?:\d+|none) class=(.+)$/;
+/** BB writes `unexpectedly` only when the agent had its session already. A launch that has not come that far ends without this word. */
+const EXIT = /^ACP agent "[^"\n]{1,80}" exited( unexpectedly)? \(code 70(?:, signal null)?\): /;
+const STOPPED = /^Native stop ms=(\d+) sigkill=(?:yes|no|unknown)$/;
+const ATTEMPT = /^Pooler admission phase=([a-z]+) attempt=\d+ request=\S+ budgetMs=\d+ lastPollAgeMs=(\d+|none) class=(.+)$/;
 /** The launcher reports only its last three failed requests. */
 const REPORTED = 3;
 /** No answer, or none that decides anything. A refusal has another class. */
@@ -60,13 +64,22 @@ const NOT_ANSWERED = new RegExp('^Pooler active admission poll (?:ran out of tim
 /** Without a name server or a route it ends the turn at the first failed poll and names only the failure. A launch reports the same. */
 const NO_ROUTE = /^Pooler admission transport failure \((?:DNS failure|TLS failure|transport error)\)$/;
 /** The launcher of a server gives no reason, only this name, also for a poll that was refused. */
-const POLL_FAILED = 'AGY session-refused reason=poll-failed';
+const ON_SERVER = 'AGY session-refused reason=', POLL_FAILED = `${ON_SERVER}poll-failed`;
+/** The term of a session ran out before the launcher could ask again, for example because it stood still itself. A launch, a queue
+ * and a prompt that waits for its admission have a term too, and a server has one name for all of them. */
+const TERM_OVER = 'Pooler admission deadline expired', TERM_OVER_ON_SERVER = `${ON_SERVER}admission-timeout`;
+/** Behind HTTP 503 there may be a pause or a refused network check, and this text does not tell. */
+const SILENCE = /^(?:transport-timeout|transport-or-transient|http httpStatus=50[24])$/;
 
-function launcherReport(text: string): { lines: string[]; attempts: { phase: string; result: string }[] } | null {
+interface LauncherReport { running: boolean; lines: string[]; attempts: { phase: string; age: number | null; result: string }[] }
+function launcherReport(text: string): LauncherReport | null {
   const exit = EXIT.exec(text);
   if (!exit) return null;
   const lines = text.slice(exit[0].length).split('\n').map(line => line.trim()).filter(Boolean);
-  return { lines, attempts: lines.flatMap(line => { const found = ATTEMPT.exec(line); return found ? [{ phase: found[1]!, result: found[2]! }] : []; }) };
+  return { running: exit[1] !== undefined, lines, attempts: lines.flatMap(line => {
+    const found = ATTEMPT.exec(line);
+    return found ? [{ phase: found[1]!, age: found[2] === 'none' ? null : Number(found[2]), result: found[3]! }] : [];
+  }) };
 }
 /** The launcher itself has ended a running session, because its polls got no answer. */
 export function isCut(text: string): boolean {
@@ -78,8 +91,23 @@ export function isCut(text: string): boolean {
   if (lines.some(line => NOT_ANSWERED.test(line))) return unanswered;
   const pushedOut = !polls.length && releases.length === REPORTED;
   if (lines.some(line => NO_ROUTE.test(line))) return pushedOut || polls.length > 0;
+  const termOver = polls.at(-1) === 'deadline' && polls.slice(0, -1).every(result => SILENCE.test(result));
+  // A launcher that is no server has no term between two messages, so here the text itself says that a turn was running.
+  if (lines.includes(TERM_OVER)) return termOver || pushedOut;
+  if (lines.includes(TERM_OVER_ON_SERVER)) return termOver;
   // A refused poll has an answer, so the connection works and the slot is given back at once: no three attempts.
   return lines.includes(POLL_FAILED) && (polls.length ? unanswered : pushedOut && releases.slice(0, -1).every(result => NO_ANSWER.test(result)));
+}
+/** Did the agent get the message of this turn? A launch that was cut had no session yet. The launcher of a server keeps its slot
+ * between two messages and hands over the next one only after a new answer of Pooler: without one since then, it still had the message.
+ * Elsewhere each message is admitted anew, and the first answer to a poll comes later. */
+export function wasHandedOver(text: string, requestedAt: number, failedAt: number): boolean {
+  const report = launcherReport(text);
+  if (!report?.running) return false;
+  const last = report.attempts.at(-1);
+  if (!last || last.age === null) return !report.lines.some(line => line.startsWith(ON_SERVER));
+  const stop = last.phase === 'poll' ? Number(report.lines.map(line => STOPPED.exec(line)?.[1]).find(Boolean) ?? 0) : 0;
+  return failedAt - last.age - stop >= requestedAt + REPORT_DELAY_MS;
 }
 /** The launcher has not reached Pooler at all, so nothing has started. Counts only for a continuation: a message of a person is not repeated here. */
 export function neverReached(text: string): boolean {
@@ -92,6 +120,8 @@ const isContinuation = (input: unknown) => Array.isArray(input) && input.length 
 
 export interface CutTurn {
   requestId: string;
+  /** When BB has recorded the message and the failure. */
+  requestedAt: number;
   at: number;
   /** How often this work has been continued already, since the message that began it. */
   continued: number;
@@ -112,7 +142,8 @@ export async function cutTurn(bb: BbPluginApi, thread: ChatState, signal?: Abort
   if (!failure || after.some(row => row.type === 'system/thread/interrupted')) return null;
   if (failure.type !== 'provider/error' && failure.type !== 'system/error') return null;
   const text = typeof failure.data.detail === 'string' ? failure.data.detail : failure.data.message;
-  if (!isCut(text) && !(isContinuation(last.data.input) && neverReached(text))) return null;
+  // Only what the agent has got can go on. The message of Pooler itself may be sent again.
+  if (isContinuation(last.data.input) ? !isCut(text) && !neverReached(text) : !isCut(text) || !wasHandedOver(text, last.createdAt, failure.createdAt)) return null;
   const seen = new Set<string>();
   for (const row of questions) {
     if (row.type !== 'system/interaction/lifecycle' || row.seq < last.seq) continue;
@@ -133,7 +164,7 @@ export async function cutTurn(bb: BbPluginApi, thread: ChatState, signal?: Abort
   const sender = (original?.data as { originPluginId?: string | null } | undefined)?.originPluginId;
   // Automations and workflows repeat their failed work themselves.
   if (REPEATS_ITSELF.has((sender === undefined ? thread.originPluginId : sender) ?? '')) return null;
-  return { requestId: last.data.requestId, at: failure.createdAt, continued };
+  return { requestId: last.data.requestId, requestedAt: last.createdAt, at: failure.createdAt, continued };
 }
 
 type QueueEntry = Awaited<ReturnType<BbPluginApi['sdk']['threads']['queue']['list']>>[number];
@@ -159,7 +190,7 @@ export interface CutTurns {
   dispatch(asked: { threadId: string; originPluginId: string | null; input: unknown; queued: readonly QueueEntry[] }, hold: () => Promise<Hold | null>): Promise<Decision | null>;
 }
 
-export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, 'readmits'>, now: () => number): Promise<CutTurns> {
+export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, 'readmits' | 'heldUntil'>, now: () => number): Promise<CutTurns> {
   const loaded = savedSchema.safeParse((await bb.storage.kv.get(KEY)) ?? []);
   if (!loaded.success) bb.log.warn('Журнал прерванных ходов повреждён и начат заново / The journal of cut turns is malformed and was started anew.');
   const cuts = new Map((loaded.success ? loaded.data : []).map(cut => [cut.threadId, cut]));
@@ -267,13 +298,18 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     if (!turn || turn.requestId !== requestId) return false;
     const known = cuts.get(thread.id);
     if (known?.requestId === requestId) return true;
-    if (turn.at + CONTINUE_WITHIN_MS <= now()) return true;
+    // A computer that slept reports the cut when it wakes up. The hours count from the end of its last confirmed term.
+    const held = homes.heldUntil(thread.id), at = held !== undefined && held >= turn.requestedAt ? Math.min(turn.at, held) : turn.at;
+    if (at + CONTINUE_WITHIN_MS <= now()) {
+      say(thread.id, ['ход прерван больше 6 часов назад и не продолжен', 'its turn was cut more than 6 hours ago and was not continued'], 'warn');
+      return true;
+    }
     if (turn.continued >= MOST_CONTINUATIONS) {
       say(thread.id, [`ход снова прерван после ${MOST_CONTINUATIONS} продолжений, дальше только вручную`, `its turn was cut again after ${MOST_CONTINUATIONS} continuations, a person has to go on`], 'warn');
       return true;
     }
     if (!known && cuts.size >= MOST) { bb.log.warn('Журнал прерванных ходов полон / The journal of cut turns is full.'); return true; }
-    cuts.set(thread.id, { threadId: thread.id, requestId, at: turn.at, next: Math.max(now(), turn.at) + CONTINUE_AFTER_MS[turn.continued]! });
+    cuts.set(thread.id, { threadId: thread.id, requestId, at, next: Math.max(now(), turn.at) + CONTINUE_AFTER_MS[turn.continued]! });
     await save();
     watch();
     return true;

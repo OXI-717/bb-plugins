@@ -23,10 +23,13 @@ export async function inspectWriteOrigin(events: ThreadEvents, threadId: string,
   const turnId = start.scope.turnId;
   const {data} = request;
   if (data.initiator !== 'user' || data.senderThreadId !== null ||
-      data.originPluginId !== undefined || data.systemMessageKind !== undefined ||
+      data.originPluginId !== undefined ||
+      // BB 0.52 reads a request without a label as 'unlabeled'. It names no author.
+      (data.systemMessageKind !== undefined && data.systemMessageKind !== 'unlabeled') ||
       data.inputGroups !== undefined || data.retryOfRequestId !== undefined ||
       data.retryAttempt !== undefined ||
-      !(data.target.kind === 'thread-start' || data.target.kind === 'new-turn' ||
+      // Only a later message authorizes an action, not the request that starts a thread.
+      !(data.target.kind === 'new-turn' ||
         (data.target.kind === 'auto' && data.target.expectedTurnId === null))) return null;
 
   let acceptedSeq: number | undefined;

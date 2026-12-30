@@ -380,6 +380,8 @@ export class NativeSessions {
   /** Homes that are not stored yet; asked before the store. */
   private unsavedHomes=new Map<string,ThreadHome>();
   private resting=new Map<string,{executorId:string;process:NativeTaskProcess}>();
+  /** When the last confirmed term of a chat's former session ended. */
+  private lastTerms=new Map<string,number>();
   /** Accounts chosen for threads whose launcher has not asked yet: two starts must not share the last slot. */
   private plans=new Map<string,{threadId:string;executorId:string;accountId:string;until:number}>();
   private refusals=new Map<string,NonNullable<NativeThreadAccount['refused']>&{accountId:string}>();
@@ -856,6 +858,11 @@ export class NativeSessions {
     const {accountId}=route.executor,label=this.labelOf(accountId);
     return {because,...models,to:{accountId,...(label?{label}:{})},...(at!==undefined&&at>this.now()?{at}:{})};
   }
+  /** The end of the last term that was confirmed for a session of this chat. */
+  heldUntil(threadId:string):number|undefined{
+    const terms=this.state.leases.filter(({kind,state,caller})=>kind==='task'&&state!=='queued'&&caller.threadId===threadId).map(({deadline})=>deadline);
+    return terms.length?Math.max(...terms):this.lastTerms.get(threadId);
+  }
   /** Would a launch of this chat be admitted now, on the account that has its history? For a turn that was cut: its
    * process must be confirmed as stopped first. `never`: the history is elsewhere. */
   async readmits(scope:NativeThreadScope):Promise<'now'|'later'|'never'>{
@@ -1164,6 +1171,12 @@ export class NativeSessions {
     if(how!=='lapsed')this.event(lease,event);
     if(event==='released'&&how==='released')this.used(lease);
     this.state.leases=this.state.leases.filter(l=>l!==lease);
+    const {threadId}=lease.caller;
+    if(lease.kind==='task'&&lease.state!=='queued'&&threadId!==undefined){
+      this.lastTerms.delete(threadId);
+      if(this.lastTerms.size>=MAX_LEASES)this.lastTerms.delete(this.lastTerms.keys().next().value!);
+      this.lastTerms.set(threadId,lease.deadline);
+    }
     this.interruptPolls(lease.id,new NativeSessionError(403,'native-lease-denied'));
     this.guardWaiting.delete(lease.id);
     this.kept.delete(lease.id);

@@ -19,6 +19,8 @@ export function createBindings(bb:BbPluginApi,db:ReturnType<BbPluginApi["storage
  async function validateOwner(ctx:{threadId:string,projectId:string},forWrite=false){
   const o=ownerSchema.parse(ctx),thread=await bb.sdk.threads.get({threadId:o.threadId});
   if(thread.id!==o.threadId||thread.projectId!==o.projectId||thread.deletedAt!==null||thread.archivedAt!==null)throw new ReadError('federation_owner','Current live local thread/project could not be verified.');
+  // An absent field is refused too: only an explicit null names a root thread.
+  if(forWrite&&thread.parentThreadId!==null)throw new ReadError('federation_owner','The local thread is not a root thread.');
   if(forWrite&&thread.status==='stopping')throw new ReadError('federation_owner','The local thread is stopping.');
   return o;
  }

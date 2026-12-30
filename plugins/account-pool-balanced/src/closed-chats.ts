@@ -31,6 +31,8 @@ export interface ChatHomes {
   refusedByPause(threadId: string): number | undefined;
   /** Would a turn that was cut go on now, with the memory of the agent? `never`: the chat has moved, or no longer uses the pool. */
   readmits(threadId: string): Promise<'now' | 'later' | 'never'>;
+  /** The end of the last term that Pooler has confirmed for a session of this chat, by the clock of Pooler. Undefined: not known. */
+  heldUntil(threadId: string): number | undefined;
   /** Hands over what looks after the refused turns, once it is ready. */
   attach(recovery: TurnRecovery): void;
 }
