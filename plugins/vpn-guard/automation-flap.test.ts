@@ -1,5 +1,5 @@
 import {verifiedHostResult} from './vpn-test-fixture.js';
-import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,expect,it,onTestFinished,vi} from 'vitest';
 import {createFakePluginHost,makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import plugin from './server.js';
 import {statusSchema} from './contract.js';
@@ -16,6 +16,7 @@ async function setup() {
   if(failing)throw Object.assign(Error('synthetic controller outage'),{code:'rpc_error'});
   return {schema:'oxi-auto/protection-status/1',blocked:false,holds:[],recoveryPending:false,pausedCount:0,activeRuns:[],errors:[],legacyBlocked:false};
  }});
+ onTestFinished(()=>fake.harness.lifecycle.dispose());
  await plugin(fake.bb);
  const rpc=fake.harness.behavior.callRpc;
  await rpc('setHosts',{hostIds:['host-a']});

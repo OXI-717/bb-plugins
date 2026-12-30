@@ -2,7 +2,7 @@ import fs, { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { codexLoginPollSchema, codexLoginStartSchema, type AccountSummary } from "./contracts.js";
 import { GROK_REFRESH_URL } from "./grok-oauth.js";
 import { createAccountPoolPlugin } from "./server.js";
@@ -244,7 +244,9 @@ describe("Grok sign-in from the CLI", () => {
 it("restores the draft when its first Grok sign-in cannot be saved", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "bb-pool-grok-store-"));
   cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
-  const { kv } = createFakePluginHost({ pluginId: "account-pool", dataDir: dir }).bb.storage;
+  const host = createFakePluginHost({ pluginId: "account-pool", dataDir: dir });
+  onTestFinished(() => host.harness.lifecycle.dispose());
+  const { kv } = host.bb.storage;
   const store = new AccountStore(kv, path.join(dir, "accounts"));
   const draft = await store.addDraft({ provider: "grok", label: "Prepared", email: "owner@example.test", priority: 100 });
   const save = vi.spyOn(kv, "set").mockRejectedValueOnce(new Error("synthetic storage failure"));

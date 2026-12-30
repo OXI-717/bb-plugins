@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import plugin from "./server.js";
 import { defaultPreferences } from "./shared/preferences.js";
 import { ROLE_ADDRESS_HISTORY_MAX, ROLE_ADDRESSES_KV_KEY } from "./role-addresses.js";
@@ -32,6 +32,7 @@ async function setup(options: { seed?: unknown } = {}) {
       },
     },
   });
+  onTestFinished(() => harness.lifecycle.dispose());
   await bb.storage.kv.set("conductors:v1", ["thr_one"]);
   await bb.storage.kv.set("orchestrators:v1", ["thr_three", "thr_two"]);
   if (options.seed !== undefined) await bb.storage.kv.set(ROLE_ADDRESSES_KV_KEY, options.seed);
