@@ -71,7 +71,8 @@ prior token valid for ten minutes. Pipe API keys to
 `--api-key-stdin`. Use `--import` for
 an existing Claude Code login. The CLI Codex import path reads
 `~/.codex/auth.json` on the bb server host. OAuth quota refreshes on add or
-enable and every five minutes while an account is idle. Use
+enable, then every three minutes for Codex and every five minutes for an idle
+Claude account. Use
 `bb pool account refresh <id>` to request an immediate refresh for one account.
 Account tables add columns for observed model-family buckets; JSON status
 exposes their utilization, reset, status, observation time, and source under

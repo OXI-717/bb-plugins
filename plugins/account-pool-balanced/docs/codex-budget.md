@@ -41,7 +41,8 @@ own. Old database rows have unknown evidence until normal usage collection runs.
 Windows are identified by duration: 300 minutes and 10080 minutes. Primary does
 not mean five hours, and secondary does not mean weekly. Quota observations older
 than five minutes are not suitable for new budget authorization; request time does
-not refresh an old observation. Custom durations remain visible but budget readiness
+not refresh an old observation. Pooler checks the usage of an account every three
+minutes, so an observation is replaced before it gets that old. Custom durations remain visible but budget readiness
 fails closed for clients of this two-window contract.
 
 ## Consumer obligations
