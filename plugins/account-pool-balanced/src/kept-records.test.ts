@@ -10,15 +10,16 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 const projects = { onlySelected: true, rules: [{ projectId: 'project-one', role: 'primary' as const }] };
 const budget = { rule: { mode: 'fixed' as const, ceiling: 50 }, override: null };
 
-/** A storage that keeps JSON, as BB does. `hold` runs before each operation takes effect. */
+/** A storage that keeps JSON, as BB does. `hold.get` runs after a read took its value, `hold.set` before a write takes effect
+ * and `hold.saved` after it did. */
 async function fixture() {
   const secrets = await fs.mkdtemp(path.join(os.tmpdir(), 'kept-records-'));
   cleanup.push(() => fs.rm(secrets, { recursive: true, force: true }));
   const data = new Map<string, string>();
-  const hold = { get: async () => {}, set: async () => {} };
+  const hold = { get: async () => {}, set: async () => {}, saved: async () => {} };
   const kv = {
     get: vi.fn(async (key: string) => { const raw = data.get(key); await hold.get(); return raw === undefined ? undefined : JSON.parse(raw); }),
-    set: vi.fn(async (key: string, value: unknown) => { const raw = JSON.stringify(value); await hold.set(); data.set(key, raw); }),
+    set: vi.fn(async (key: string, value: unknown) => { const raw = JSON.stringify(value); await hold.set(); data.set(key, raw); await hold.saved(); }),
     delete: async (key: string) => { data.delete(key); },
     list: async (prefix?: string) => [...data.keys()].filter(key => key.startsWith(prefix ?? '')),
   };
@@ -153,4 +154,51 @@ it('keeps one memory for all stores of a storage', async () => {
   await other.accounts.setEnabled(f.id, false);
   await other.routing.setProviderEnabled('codex', false);
   expect(await seen(f)).toMatchObject({ accounts: [{ enabled: false }], enabled: false });
+});
+
+/** Lets a test decide when each write takes effect and, separately, when its caller hears of it. */
+function steps(f: Fixture) {
+  const apply: Array<() => void> = [], end: Array<() => void> = [];
+  f.hold.set = () => new Promise(resolve => { apply.push(resolve); });
+  f.hold.saved = () => new Promise(resolve => { end.push(resolve); });
+  return { apply, end };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+it.each([[0, 1], [1, 0]].flatMap(applied => [[0, 1], [1, 0]].map(ended => [applied, ended] as const)))(
+  'follows the storage when two writes overlap: applied %j, ended %j', async (applied, ended) => {
+    const f = await fixture();
+    const { apply, end } = steps(f);
+    const writes = [f.routing.setProviderEnabled('codex', false), f.routing.setProviderEnabled('codex', true)];
+    const agrees = async () => { expect(await f.routing.isProviderEnabled('codex')).toBe(await f.open().routing.isProviderEnabled('codex')); };
+    for (const index of applied) { apply[index]!(); await settle(); await agrees(); }
+    // `end` is in the order in which the writes took effect.
+    for (const index of ended) { end[applied.indexOf(index)]!(); await writes[index]; await agrees(); }
+    expect(await f.routing.isProviderEnabled('codex')).toBe(applied[1] === 1);
+  });
+
+it('follows the storage when one of two overlapping writes ends before the other takes effect', async () => {
+  const f = await fixture();
+  const { apply, end } = steps(f);
+  const writes = [f.routing.setProviderEnabled('codex', false), f.routing.setProviderEnabled('codex', true)];
+  apply[1]!(); await settle(); end[0]!(); await writes[1];
+  expect(await f.routing.isProviderEnabled('codex')).toBe(true);
+  apply[0]!(); await settle();
+  // The storage has the earlier write now, although its caller has not heard of it.
+  end[1]!(); await writes[0];
+  expect(await f.routing.isProviderEnabled('codex')).toBe(false);
+});
+
+it('does not keep what a read found during a write that ended first', async () => {
+  const f = await fixture();
+  const { apply, end } = steps(f);
+  const written = f.routing.setProviderEnabled('codex', false);
+  let release!: () => void;
+  f.hold.get = () => new Promise(resolve => { release = resolve; });
+  const early = f.routing.isProviderEnabled('codex');
+  f.hold.get = async () => {};
+  apply[0]!(); await settle(); end[0]!(); await written;
+  release();
+  expect(await early).toBe(true);
+  expect(await f.routing.isProviderEnabled('codex')).toBe(false);
 });

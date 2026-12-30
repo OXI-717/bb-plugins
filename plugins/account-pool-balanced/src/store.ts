@@ -125,6 +125,7 @@ class KeptRecord<T> {
   private kept: { value: T } | null = null;
   /** Changes when a write starts and when it ends. A read that overlaps either is not kept. */
   private revision = 0;
+  private writing = 0;
   private constructor(private readonly kv: PoolKvStorage, private readonly key: string, private readonly parse: (raw: unknown) => T) {}
 
   private static readonly opened = new WeakMap<PoolKvStorage, Map<string, KeptRecord<unknown>>>();
@@ -142,27 +143,27 @@ class KeptRecord<T> {
     if (this.kept) return structuredClone(this.kept.value);
     const { revision } = this;
     const value = this.parse(await this.kv.get(this.key));
-    if (revision === this.revision) this.kept = { value: structuredClone(value) };
+    if (this.writing === 0 && revision === this.revision) this.kept = { value: structuredClone(value) };
     return value;
   }
 
-  /** Until the write has succeeded, and after a failed one, the storage alone tells what is saved. */
+  /** Until the write has succeeded, and after a failed one, the storage alone tells what is saved. The same
+   * holds after writes that overlapped: only the storage knows which of them it applied last. */
   async write(value: T): Promise<void> {
-    const revision = ++this.revision;
-    this.kept = null;
     // Exactly what a later read would find.
     const saved: unknown = JSON.parse(JSON.stringify(value));
+    const revision = ++this.revision;
+    this.writing++;
+    this.kept = null;
     let written = false;
     try {
       await this.kv.set(this.key, value);
       written = true;
     } finally {
-      // A write that started later decides instead.
-      if (revision === this.revision) {
-        this.revision++;
-        // A value that does not fit the record is reported by the next read, as before.
-        if (written) try { this.kept = { value: this.parse(saved) }; } catch { /* Not kept. */ }
-      }
+      const alone = --this.writing === 0 && revision === this.revision;
+      this.revision++;
+      // A value that does not fit the record is reported by the next read, as before.
+      if (written && alone) try { this.kept = { value: this.parse(saved) }; } catch { /* Not kept. */ }
     }
   }
 }
