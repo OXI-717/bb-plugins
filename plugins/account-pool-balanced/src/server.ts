@@ -865,6 +865,10 @@ export function createAccountPoolPlugin(
       pause: async (scope, sentAt) => nativeSessions.managed() && !await routing.isBypassed(scope.threadId) &&
         await operations.isRoutingEnabled("agy") ? nativeSessions.pauseHold(scope, sentAt) : null,
       refusedByPause: threadId => nativeSessions.refusedByPause(threadId),
+      readmits: async threadId => {
+        const scope = await nativeScope(threadId);
+        return scope ? nativeSessions.readmits(scope) : "never";
+      },
       attach: value => { recovery = value; },
     };
     await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{

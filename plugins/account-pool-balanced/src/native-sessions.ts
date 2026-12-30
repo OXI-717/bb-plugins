@@ -839,6 +839,28 @@ export class NativeSessions {
     const {accountId}=route.executor,label=this.labelOf(accountId);
     return {because,...models,to:{accountId,...(label?{label}:{})},...(at!==undefined&&at>this.now()?{at}:{})};
   }
+  /** Would a launch of this chat be admitted now, on the account that has its history? For a turn that was cut: its
+   * process must be confirmed as stopped first. `never`: the history is elsewhere. */
+  async readmits(scope:NativeThreadScope):Promise<'now'|'later'|'never'>{
+    if(this.failed||!this.state.managed)return 'later';
+    const caller=await this.asking(scope);
+    const look=async()=>{
+      const home=await this.threadHome(caller);
+      if(!home||home.moved)return 'never' as const;
+      const executor=this.homeExecutor(home,caller);
+      return !executor||!this.allowed(executor,caller)||this.launchRefusal(executor,caller,true)||this.paused(executor)||this.threadLeases(caller).length?'later' as const:executor;
+    };
+    const first=await look();
+    if(typeof first==='string')return first;
+    try{
+      this.admissionCheck();
+      await withNativeDeadline(performance.now()+NATIVE_REQUEST_MS,undefined,()=>new GuardRequiredError('agy',true,'timeout'),
+        budget=>this.admit(first.hostId,caller,{...budget,active:false}));
+      this.admissionCheck();
+    }catch{return 'later';}
+    const last=await look();
+    return typeof last==='string'?last:'now';
+  }
   /** Moves a chat that has something to do and whose account does not take it. Null: nothing was moved, because
    * nothing has to be or because it cannot be now. Throws when the network check has not agreed. */
   async autoMove(scope:NativeThreadScope):Promise<{because:NativeMoveCause;from:string;to:string}|null>{

@@ -1,5 +1,6 @@
 import type { BbPluginApi, PluginTurnFailedEvent } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
+import { registerCutTurns } from './cut-turns.js';
 import { releasedService } from './released-service.js';
 import { CLOSED_REASON, CLOSED_RECHECK_MS, HOME_PROVIDER, isRepeatReason, MOVE_FAILED_REASON, MOVED_REASON, moveReason, moveRecheckAt, MOVING_REASON, PAUSED_REASON, pauseReason, refusedTurn, REPEAT_REASON, REPEAT_WITHIN_MS, ROOM_REASON, ROOM_RECHECK_MS, UNSURE_REASON, type ChatHomes, type ChatPlace, type ChatScope, type ChatState, type RefusedTurn, type Reopened } from './closed-chats.js';
 import { isLostReason, LATE_REASON, LOST_REASON, lostTurn, MissedSettings, PoolPauses, type LostTurn } from './lost-turns.js';
@@ -70,6 +71,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
   homes: ChatHomes | null = null,
   /** Knows the chats whose settings came too late for their turn. */
   missed: MissedSettings = new MissedSettings(bb.storage.kv, now)) {
+  const cut=homes?await registerCutTurns(bb,homes,now):null;
   const loaded=claimsSchema.safeParse((await bb.storage.kv.get(KEY))??[]);
   let claims=loaded.success?loaded.data:null;
   let disposed=false;
@@ -401,10 +403,16 @@ export async function registerNetworkRetry(bb:BbPluginApi,
      const withGroup=context as typeof context&{queuedMessages?:readonly NonNullable<(typeof context)['queuedMessage']>[]};
      const queued:readonly NonNullable<(typeof context)['queuedMessage']>[]=(withGroup.queuedMessages??[]).
        length?withGroup.queuedMessages!:(context.queuedMessage?[context.queuedMessage]:[]);
-     const held = context.attempt === 'start-turn' ? await holdForAccount(context, queued[0]?.createdAt ?? now()) : null;
+     const hold = async () => {
+       if (context.attempt !== 'start-turn') return null;
+       const held = await holdForAccount(context, queued[0]?.createdAt ?? now());
+       if (held) return held;
+       return await released(context.thread.id) ? null : { action: 'wait' as const, reason: MOVING_REASON, sendAt: now() + 5_000 };
+     };
+     const continued = await cut?.dispatch({ threadId: context.thread.id, originPluginId: context.originPluginId, input: context.input.blocks, queued }, hold);
+     if (continued) return continued;
+     const held = await hold();
      if (held) return held;
-     if (context.attempt === 'start-turn' && !await released(context.thread.id))
-       return { action: 'wait', reason: MOVING_REASON, sendAt: now() + 5_000 };
      const external = context.requestedExecution.providerId === 'codex' ? remoteCodex() : null;
      if (external) {
        // A thread may have no machine yet. An empty ID never matches a pinned machine.
@@ -552,6 +560,7 @@ export async function registerNetworkRetry(bb:BbPluginApi,
     observe('thread');
     try {
       const thread=await bb.sdk.threads.get({threadId:failure.threadId});
+      if(cut&&thread.id===failure.threadId&&thread.deletedAt==null&&await cut.failed(thread,failure.requestId)){outcome='cut-turn';return;}
       if(retrySlot&&thread.id===failure.threadId&&thread.deletedAt==null&&(await resumeLost(thread,failure.requestId)||await resumeRefused(thread,failure.requestId))){outcome='lost-turn';return;}
       const cursor=thread.providerId==='acp-oxi-cursor';
       const need=retrySlot?quota?.refusal(thread.id,thread.providerId)??null:null;

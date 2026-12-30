@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.200
+
+**An Antigravity turn that a lost connection has cut off goes on by itself.** The launcher ends a running turn when Pooler has not confirmed its session in time. The chat then stayed failed until a person asked for a retry. Pooler now recognises this one failure by the report of the launcher and sends the chat a short message of its own: the turn was cut off, check what the last command has done, then go on. The agent keeps its session, and the first message is not sent again.
+
+- It is sent only when the machine is admitted again, the account takes the turn, and the old process is confirmed as stopped.
+- One message gets at most three continuations, after 10 seconds, 2 minutes and 10 minutes. Six hours after the cut none is sent.
+- A person comes first. Nothing is sent after a new message, a retry, a stop or an archive, nor to a chat with an open question or one that was moved to another account.
+- Refused sessions, closed accounts, pauses of a machine and other failures with the same exit code are left as they were.
+- It survives a reload of the plugin, and a turn that was cut off during the reload is found afterwards.
+
 ## 0.4.199
 
 **A request no longer waits for the storage of BB.** On a busy server BB lets each read of its storage wait for a quiet moment. Before Pooler sent a request it read the accounts and their settings five to seven times, one read after another, and some of these reads also held up the other requests. A list of models could take several seconds that way. The accounts, their weekly limits, the temporary admission of all projects and the routing switch of each provider are now read once and then kept in memory. Only Pooler writes them, and each write also updates the memory. An account that was disabled, removed or closed to a project is no longer chosen from that write on, as before. A write that failed leaves nothing in memory, and a record that cannot be read admits nobody.
