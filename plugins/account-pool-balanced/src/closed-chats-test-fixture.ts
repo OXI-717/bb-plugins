@@ -96,14 +96,17 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
       c.status='idle';
       await host.harness.behavior.emitThreadEvent('thread.idle',{thread:thread(id),lastAssistantText:null} as never);
     };
-    if(long.has(id)){ends.set(id,end);cuts.set(id,{requestId,release:()=>send({action:'release',leaseId:reply.leaseId,stopped:true})});}else await end();
+    if(long.has(id)){ends.set(id,end);cuts.set(id,{requestId,release:()=>send({action:'release',leaseId:reply.leaseId,stopped:true}),poll:()=>send({action:'poll',leaseId:reply.leaseId})});}else await end();
     return 'sent';
   };
   /** The turns that still run, for a launcher that ends one of them. */
-  const cuts=new Map<string,{requestId:string;release:()=>Promise<unknown>}>(),questions=new Map<string,object[]>();
-  /** The turn fails with this report of the launcher. `kept`: nobody has confirmed the end of its process. */
-  const breakOff=async(id:string,detail:string,{kept=false,told=true}:{kept?:boolean;told?:boolean}={})=>{
-    const c=chat(id),{requestId,release}=cuts.get(id)!,{behavior}=host.harness;
+  const cuts=new Map<string,{requestId:string;release:()=>Promise<unknown>;poll:()=>Promise<unknown>}>(),questions=new Map<string,object[]>();
+  /** The turn fails with this report of the launcher. `kept`: nobody has confirmed the end of its process. `ran`: how long the
+   * turn has worked before, confirmed all the time. `slept`: how long the computer then slept before BB heard of the failure. */
+  const breakOff=async(id:string,detail:string,{kept=false,told=true,ran=100_000,slept=0}:{kept?:boolean;told?:boolean;ran?:number;slept?:number}={})=>{
+    const c=chat(id),{requestId,release,poll}=cuts.get(id)!,{behavior}=host.harness;
+    for(let left=ran;left>0;left-=20_000){pool.advance(Math.min(left,20_000));await poll();}
+    pool.advance(slept);
     cuts.delete(id);ends.delete(id);
     if(!kept)await release();
     row(id,'provider/error',{message:'Provider error',detail});

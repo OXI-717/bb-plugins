@@ -1,7 +1,7 @@
 import {makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {describe,expect,it,vi} from 'vitest';
 import {bb,OTHER} from './closed-chats-test-fixture.js';
-import {CONTINUATION,CONTINUE_WITHIN_MS,isCut,neverReached} from './cut-turns.js';
+import {CONTINUATION,CONTINUE_WITHIN_MS,isCut,neverReached,wasHandedOver} from './cut-turns.js';
 import {EXECUTOR} from './native-owner-test-fixture.js';
 
 const SECOND=1_000,MINUTE=60*SECOND;
@@ -61,12 +61,13 @@ describe('the reason of the launcher',()=>{
       http('503: native-guard-required'),http('503: native-storage-unavailable'),http('409: native-quota-exhausted, opens at 2026-12-30T20:00:00Z'),
       'Pooler admission refused (HTTP 403)','Pooler admission refused (HTTP 403: native-guard-blocked)','Pooler admission refused (HTTP 403: native-lease-denied)',
       'Pooler admission refused (HTTP 403: native-chat-account-unavailable)','Pooler admission refused (HTTP 409: native-chat-account-moved)','Pooler admission refused (HTTP 503: POOL_MAINTENANCE)',
-      'Invalid Pooler admission response','Pooler redirect refused','Pooler admission unavailable; no fallback or replay','Pooler admission deadline expired',
+      'Invalid Pooler admission response','Pooler redirect refused','Pooler admission unavailable; no fallback or replay',
       'Pooler admission deadline expired while queued: the machine is paused','Pooler admission response timed out: something new','','a new text'])
       ('is something else: %s',reason=>{expect(isCut(report(failures,failed(reason)))).toBe(false);expect(isCut(report(failures,reason))).toBe(false);});
     it.each(['Native session cancelled','Native admission poll unconfirmed','Native admission poll is no longer current','Native admission changed','AGY session-refused reason=other',
       'AGY session-refused reason=paused','AGY session-refused reason=account-disabled','AGY session-refused reason=guard-denied','AGY session-refused reason=admission-timeout'])
       ('is something else: %s',reason=>expect(isCut(report(failures,reason))).toBe(false));
+    it('is no poll that the term of a launch has ended',()=>expect(isCut(report(failures,failed('Pooler admission deadline expired')))).toBe(false));
     it('is a lost connection when no time was left for another poll',()=>expect(isCut(report(failures,'Pooler active admission poll ran out of time'))).toBe(true));
     it('is a lost connection when a server names only the poll',()=>expect(isCut(report(failures,'AGY session-refused reason=poll-failed'))).toBe(true));
     it.each(['DNS failure','TLS failure','transport error'])('is a lost connection without a route: %s',kind=>{
@@ -91,8 +92,60 @@ describe('the reason of the launcher',()=>{
   });
 });
 
+/** As BB has recorded them: a launcher that stood still for 80 seconds, and one that was stopped again and again. Of the second
+ * the numbers of the first poll are made up. */
+const TERM_OVER=`ACP agent "agy-managed acp" exited unexpectedly (code 70): Native stop ms=50 sigkill=no\n${poll(1,0,83402,'deadline')}\nPooler admission deadline expired`;
+const TERM_OVER_SECOND=`ACP agent "agy-managed acp" exited unexpectedly (code 70): Native stop ms=1060 sigkill=no\n${poll(1,8712,16240)}\n${poll(2,0,29239,'deadline')}\nPooler admission deadline expired`;
+const TERM_OVER_SERVER=TERM_OVER.replace('Pooler admission deadline expired','AGY session-refused reason=admission-timeout');
+describe('a term that ran out',()=>{
+  const OVER='Pooler admission deadline expired',NAMED='AGY session-refused reason=admission-timeout';
+  const report=(...lines:string[])=>['ACP agent "agy-managed acp" exited unexpectedly (code 70): Native stop ms=50 sigkill=no',...lines].join('\n');
+  const lost=[release(1,'transport-timeout'),release(2,'transport-or-transient'),release(3,'transport-timeout')];
+  it.each([['after a long stop',TERM_OVER],['after a poll without an answer',TERM_OVER_SECOND],['on a server',TERM_OVER_SERVER],
+    ['when the slot could not be given back at once',report(poll(2,0,29239,'deadline'),...lost.slice(1),OVER)],
+    ['when that has pushed the polls out',report(...lost,OVER)],
+    ['behind a gateway without an answer',report(poll(1,8000,16000,'http httpStatus=502'),poll(2,0,29239,'deadline'),OVER)]])
+    ('is a cut turn: %s',(_name,text)=>expect(isCut(text)).toBe(true));
+  it.each([
+    ['a queue',report(poll(1,0,0,'deadline').replace('=0 class','=none class'),`${OVER} while queued for a native slot`)],
+    ['a queue behind other chats',report(poll(1,0,0,'deadline'),`${OVER} while queued: account capacity reached (1/1)`)],
+    ['a pause of the machine',report(poll(1,0,0,'deadline'),`${OVER} while queued: the machine is paused`)],
+    ['a queue of a server',report(poll(1,0,0,'deadline'),'AGY session-refused reason=queue-timeout')],
+    ['a pause of a server',report(poll(1,0,0,'deadline'),'AGY session-refused reason=paused')],
+    ['a prompt that was not admitted',report(ACQUIRE('deadline'),'Pooler acquire deadline expired')],
+    ['the same on a server',report(ACQUIRE('deadline'),NAMED)],
+    ['no request in the report',report(OVER)],['no request in the report of a server',report(NAMED)],
+    ['a server that may have meant its launch',report(...lost,NAMED)],
+    ['a refused poll before',report(poll(1,9000,4000,'http httpStatus=403'),poll(2,0,29239,'deadline'),OVER)],
+    ['a poll that met a pause or Guard before',report(poll(1,9000,4000,'http httpStatus=503'),poll(2,0,29239,'deadline'),OVER)],
+    ['no stop of a running session',TERM_OVER.replace('Native stop ms=50 sigkill=no\n','')],
+    ['another exit code',TERM_OVER.replace('code 70','code 1')],
+  ])('is something else: %s',(_name,text)=>expect(isCut(text)).toBe(false));
+});
+describe('the message of the turn',()=>{
+  const AT=1_000_000_000,LAUNCH=(text:string)=>text.replace('exited unexpectedly (code 70)','exited (code 70, signal null)');
+  const handed=(text:string,ran:number)=>wasHandedOver(text,AT-ran,AT);
+  it('has not reached the agent when its launch was cut',()=>{
+    for(const text of [CUT,CUT_DIRECT,PUSHED_OUT,TERM_OVER,TERM_OVER_SERVER]){
+      expect(handed(text,10*MINUTE)).toBe(true);
+      expect(handed(LAUNCH(text),10*MINUTE)).toBe(false);
+    }
+  });
+  it('was still with the launcher of a server when Pooler has not answered since',()=>{
+    // The last answer came 88.8 seconds before the end; here 83.4 seconds and the stop before it. BB hears of the end a moment later.
+    expect(handed(CUT_DIRECT,89_817)).toBe(false);expect(handed(CUT_DIRECT,89_818)).toBe(true);
+    expect(handed(TERM_OVER_SERVER,84_451)).toBe(false);expect(handed(TERM_OVER_SERVER,84_452)).toBe(true);
+  });
+  it('was still with the launcher of a server when Pooler has never answered a poll',()=>{
+    const never=(text:string)=>text.replace(/lastPollAgeMs=\d+/g,'lastPollAgeMs=none');
+    expect(handed(never(TERM_OVER_SERVER),MINUTE)).toBe(false);
+    // Elsewhere the first poll follows the message.
+    expect(handed(never(TERM_OVER),MINUTE)).toBe(true);
+  });
+});
+
 /** A chat whose running turn the launcher has ended. */
-async function cut(detail=CUT,options:{kept?:boolean;told?:boolean}={},by?:string){
+async function cut(detail=CUT,options:{kept?:boolean;told?:boolean;ran?:number;slept?:number}={},by?:string){
   const f=await bb();
   f.long.add('one');
   await f.send('one','first',by);
@@ -118,6 +171,29 @@ describe('a turn that the launcher has cut off',()=>{
   it('tells the agent that the command may have run already',()=>{
     expect(CONTINUATION).toMatch(/прерван обрывом связи[\s\S]*Не запускай её повторно вслепую[\s\S]*проверь состояние[\s\S]*продолжай/);
     expect(CONTINUATION).toMatch(/cut off by a lost connection[\s\S]*Do not run it again blindly[\s\S]*check the state/);
+  });
+  it.each([['after a long stop',TERM_OVER],['after a poll without an answer',TERM_OVER_SECOND],['on a server',TERM_OVER_SERVER]])('goes on when its term ran out: %s',async(_name,detail)=>{
+    const f=await cut(detail);
+    await f.pass(11*SECOND);
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+  });
+  it.each([CUT,TERM_OVER])('is left alone when the launch was cut and the agent has not got the message',async text=>{
+    const f=await cut(text.replace('exited unexpectedly (code 70)','exited (code 70, signal null)'));
+    await f.pass(MINUTE);
+    expect(f.sent()).toBe(0);
+  });
+  it.each([CUT_DIRECT,TERM_OVER_SERVER])('is left alone when a server has not handed over the message yet',async text=>{
+    const f=await cut(text,{ran:40*SECOND});
+    await f.pass(MINUTE);
+    expect(f.sent()).toBe(0);
+  });
+  it('gets the message of Pooler again when that has not reached the agent',async()=>{
+    const f=await cut(TERM_OVER_SERVER);
+    await f.pass(11*SECOND);
+    await f.breakOff('one',TERM_OVER_SERVER,{ran:40*SECOND});
+    await f.pass(2*MINUTE+SECOND);
+    expect(f.sent()).toBe(2);
+    expect(f.logs()).toContain('(2/3)');
   });
   it.each([['a closed account','agy: httpStatus=403 code=native-lease-denied'],['a sign-in','Not logged in'],['a launch that did not reach Pooler',NOT_REACHED]])('leaves other failures alone: %s',async(_name,detail)=>{
     const f=await cut(detail);
@@ -165,6 +241,28 @@ describe('the admission of the machine',()=>{
     await f.pass(CONTINUE_WITHIN_MS);
     expect(f.sent()).toBe(0);
     expect(f.logs()).toContain('6 hours');
+  });
+  it('counts the six hours from the cut, not from the report of a computer that has slept',async()=>{
+    for(const detail of [CUT,TERM_OVER])for(const [slept,times] of [[5*60*MINUTE,1],[9*60*MINUTE,0]] as const){
+      const f=await cut(detail,{slept});
+      // BB has recorded the failure just now.
+      expect(f.chat('one').rows.at(-1)!.createdAt).toBe(f.pool.now());
+      await f.pass(11*SECOND);await f.pass(MINUTE);
+      expect(f.sent()).toBe(times);
+      expect(f.logs().includes('more than 6 hours ago')).toBe(times===0);
+    }
+  });
+  it('and goes on counting from the cut while the computer is not admitted yet',async()=>{
+    const f=await cut(TERM_OVER,{slept:5*60*MINUTE});
+    f.offline(true);await f.pass(11*SECOND);await f.pass(61*MINUTE);f.offline(false);
+    await f.pass(MINUTE);
+    expect(f.sent()).toBe(0);
+  });
+  it('counts them also when nobody has confirmed the end of the old process',async()=>{
+    const f=await cut(TERM_OVER,{kept:true,slept:9*60*MINUTE});
+    await f.release();
+    await f.pass(11*SECOND);await f.pass(MINUTE);
+    expect(f.sent()).toBe(0);
   });
 });
 
@@ -264,9 +362,10 @@ describe('a person comes first',()=>{
   it.each([['interrupted',0],['resolved',1]] as const)('whose question the cut has left %s',async(status,times)=>{
     const f=await bb();
     f.long.add('one');await f.send('one','first');
+    f.pool.advance(100*SECOND);
     f.row('one','system/interaction/lifecycle',{interaction:{id:'question',status:'pending'}});
     f.row('one','system/interaction/lifecycle',{interaction:{id:'question',status}});
-    await f.breakOff('one',CUT);
+    await f.breakOff('one',CUT,{ran:0});
     await f.pass(11*SECOND);
     expect(f.sendMessage).toHaveBeenCalledTimes(times);
   });

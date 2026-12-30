@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.202
+
+**An Antigravity turn goes on also when the term of its session ran out before the launcher could ask again.** That happens when the launcher itself stood still, or its last answer came too late. It then reports `Pooler admission deadline expired` instead of a failed poll, and the chat stayed failed.
+
+- The text counts only for a turn that was already running. The same words from a queue, a launch, a pause of the machine or a refused session do not count.
+- A turn is continued only if the agent has got its message. A launch that was cut before that, and a message that the launcher of a server had not handed over yet, are left to the person. Until now such a chat could be told to go on with work that it had never received.
+- The six hours count from the end of the last term that Pooler has confirmed. BB hears of a cut on a sleeping computer only when that wakes up, so a turn from the evening before looked new in the morning.
+
 ## 0.4.201
 
 **An Antigravity turn goes on also when the report of its launcher has no poll left.** The launcher keeps its last three failed requests. On a bad connection, or while Pooler was being replaced, the attempts to give back the slot pushed the polls out of the report, and the turn was not recognised as cut off.
