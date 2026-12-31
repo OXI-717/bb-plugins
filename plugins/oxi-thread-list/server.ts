@@ -50,6 +50,11 @@ import {
   RoleAddressError,
   roleAddressSchema,
 } from "./role-addresses.js";
+import {
+  ROLE_NOTE_PROVIDER_ID,
+  ROLE_NOTE_SETTING_MAX_CHARS,
+  roleNote,
+} from "./role-note.js";
 
 const PREFERENCE_KV_PREFIX = "preference:";
 const MIGRATION_KV_KEY = "migration:ui-preferences:v1";
@@ -256,6 +261,8 @@ interface StoredRoleLists {
  */
 export function createThreadRoleStore(bb: BbPluginApi) {
   let queue: Promise<unknown> = Promise.resolve();
+  // `agents.configure` is synchronous, so it reads this copy, not the storage.
+  let known: ThreadRoleMap = new Map();
 
   function serialize<T>(task: () => Promise<T>): Promise<T> {
     const run = queue.then(task, task);
@@ -284,6 +291,17 @@ export function createThreadRoleStore(bb: BbPluginApi) {
   async function roles(): Promise<ThreadRoleMap> {
     const lists = await readLists();
     return roleMapFromLists(lists.conductors, lists.orchestrators);
+  }
+
+  /** Fill the copy that `knownRole` reads. Later writes keep it current. */
+  function load(): Promise<void> {
+    return serialize(async () => {
+      known = await roles();
+    });
+  }
+
+  function knownRole(threadId: string): AssignedThreadRole | undefined {
+    return known.get(threadId);
   }
 
   async function writeList(
@@ -341,6 +359,7 @@ export function createThreadRoleStore(bb: BbPluginApi) {
       for (const [key, before, after] of writes) await writeList(key, before, after);
 
       const roles = roleMapFromLists(next.conductors, next.orchestrators);
+      known = roles;
       // Publish idempotent writes too: each request's signal, in order, lets
       // windows tell their own write from newer ones.
       bb.realtime.publish(THREAD_ROLES_CHANGED_CHANNEL, {
@@ -385,7 +404,7 @@ export function createThreadRoleStore(bb: BbPluginApi) {
     return readList(CONDUCTORS_KV_KEY, "conductor");
   }
 
-  return { roles, setRole, setConductor, listConductors, serialize };
+  return { roles, setRole, setConductor, listConductors, serialize, load, knownRole };
 }
 
 export class PreferenceValidationError extends Error {
@@ -520,11 +539,56 @@ const JSON_OPTION = {
   description: "Emit machine-readable JSON",
 } as const;
 
+/** Every skill of this plugin. `configure` hides the ones it does not name. */
+export const PLUGIN_SKILLS = ["session-tree"];
+
+async function registerRoleNote(
+  bb: BbPluginApi,
+  roleStore: ReturnType<typeof createThreadRoleStore>,
+  addressStore: ReturnType<typeof createRoleAddressStore>,
+) {
+  const settings = bb.settings.define({
+    roleRecoveryNote: {
+      type: "string",
+      label: "Where a role thread finds its rules and track",
+      description: `Added to the role reminder that ${ROLE_NOTE_PROVIDER_ID} threads with a role get with every message, because a summary of the chat drops the rules of the role. Name the commands or files to reread and the machine to use. Keep it the same for all threads and put no task content here.`,
+      experimental_multiline: true,
+      experimental_schema: z
+        .string()
+        .max(
+          ROLE_NOTE_SETTING_MAX_CHARS,
+          `At most ${ROLE_NOTE_SETTING_MAX_CHARS} characters`,
+        ),
+      default: "",
+    },
+  });
+  let recovery = (await settings.get()).roleRecoveryNote;
+  settings.onChange((next) => {
+    recovery = next.roleRecoveryNote;
+  });
+  for (const store of [roleStore, addressStore]) {
+    await store.load().catch(() => {
+      bb.log.warn("role data could not be read; role reminders wait for the next change");
+    });
+  }
+  bb.agents.configure(({ provider, thread }) => {
+    const selection = { tools: [], skills: PLUGIN_SKILLS };
+    if (provider.id !== ROLE_NOTE_PROVIDER_ID) return selection;
+    const role = roleStore.knownRole(thread.id);
+    if (role === undefined) return selection;
+    return {
+      ...selection,
+      instructions: roleNote(role, addressStore.knownAddress(thread.id), recovery),
+    };
+  });
+}
+
 export default async function threadListPlugin(bb: BbPluginApi) {
   await importNativePreferences(bb);
   const store = createPreferenceStore(bb);
   const roleStore = createThreadRoleStore(bb);
   const addressStore = createRoleAddressStore(bb, roleStore);
+  await registerRoleNote(bb, roleStore, addressStore);
 
   bb.rpc.register(threadListRpcContract, {
     async listPreferences() {

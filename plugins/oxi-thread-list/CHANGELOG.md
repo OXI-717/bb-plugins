@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16
+
+A thread with a role that runs on `bb-harness` now gets a short reminder of that role with every message: the role, its address if it has one, and the text of the new **Where a role thread finds its rules and track** setting (`roleRecoveryNote`, up to 320 characters, empty by default). That provider summarizes long chats by itself, and the summary drops the text of a role skill read earlier. The reminder is at most 600 characters, stays the same between messages and never contains the track. Threads without a role and all other providers get exactly what they got before.
+
 ## 0.1.15
 
 The thread menu no longer has **Check executor admission**, and its report dialog is gone. **Restart session** is unchanged. A row action setting that still names the removed action is safe: the row skips it, and the row action editor shows its key until you replace or hide it.
