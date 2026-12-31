@@ -20,7 +20,7 @@ async function pool(fetch: typeof globalThis.fetch, secret: AccountSecret = { ki
   for (const sql of QUOTA_MIGRATIONS) db.exec(sql);
   const account = await accounts.add({ provider: "claude", kind: secret.kind, label: "Fixture", email: null, accountUuid: null,
     subscriptionType: null, rateLimitTier: null, enabled: true, priority: 100 }, secret);
-  const settings = accountPoolConfigSchema.parse({ vpnOnlyProviders: [] });
+  const settings = accountPoolConfigSchema.parse({ vpnOnlyProviders: [], maxConcurrentRequestsPerAccount: 4 });
   const quotas = new QuotaStore(db, Date.now);
   const hub = createHub({ route: "/pool", accounts, quotas, affinity: new PoolAffinityStore(db), getSettings: () => settings,
     hubTokens: { authenticate: async () => "host", list: async () => [] }, fetch, refreshStopMs });
@@ -64,6 +64,34 @@ it("releases a request that still waits for the provider, so that the client can
     .toEqual([503, "POOL_SHUTTING_DOWN", "1"]);
   expect(upstream.aborted).toBe(true);
   expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it.each(["is cut off by the stop", "ends after the stop"])("leaves no timer behind while a long response stays open, the account recovers from a hold and another request %s", async ending => {
+  const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const sent = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => sent.mock.calls.length === 2 && ending === "is cut off by the stop"
+    ? new Promise<Response>((_resolve, reject) => { init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true }); })
+    : Promise.resolve(new Response(new ReadableStream<Uint8Array>({ start(c) { bodies.push(c); } }), { headers: { "content-type": "text/event-stream" } })));
+  const { hub, send, quotas, account } = await pool(sent as typeof fetch);
+  const long = (await send()).text();
+  const other = send();
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+  if (bodies[1]) await other;
+  quotas.put({ ...quotas.get(account.id), heldUntil: Date.now() - 1_000 });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await hub.stop();
+  if (bodies[1]) {
+    const body = (await other).text();
+    bodies[1].close();
+    await body;
+  }
+  expect((await other).status).toBe(bodies[1] ? 200 : 503);
+  // Then BB closes the database, and the recovery of the account ends.
+  const read = vi.spyOn(quotas, "get").mockImplementation(() => { throw new Error("The database connection is not open"); });
+  vi.advanceTimersByTime(120_000);
+  expect(read).not.toHaveBeenCalled();
+  bodies[0]!.close();
+  await long;
+  expect(hub.inFlightCount()).toBe(0);
 });
 
 const expired: AccountSecret = { kind: "oauth", accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 1 };

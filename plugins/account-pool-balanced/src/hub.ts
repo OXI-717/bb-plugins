@@ -557,6 +557,8 @@ export class AccountPoolHub {
 
   /** Waiting requests are re-evaluated when a recovery window ends, not only on the next release. */
   private wakeAdmissionAt(at: number): void {
+    // Requests that end during or after the stop also come here. Nobody would clear their timer, and it would read a closed database.
+    if (this.stopped.signal.aborted) return;
     if (this.recoveryWake !== null && this.recoveryWakeAt <= at) return;
     if (this.recoveryWake !== null) clearTimeout(this.recoveryWake);
     this.recoveryWakeAt = at;
