@@ -21,6 +21,8 @@ const savedSchema = z.array(z.object({
   sending: z.number().optional(),
   /** The message waits in the queue of BB. */
   queued: z.literal(true).optional(),
+  /** The last continuation could not start, because the key of the machine was locked away. */
+  locked: z.literal(true).optional(),
 })).max(MOST);
 type Cut = z.infer<typeof savedSchema>[number];
 
@@ -28,6 +30,11 @@ export const MOST_CONTINUATIONS = 3;
 /** Before the first, the second and the third continuation. Pooler sees only its own side of the connection, so each takes longer. */
 const CONTINUE_AFTER_MS = [10_000, 2 * 60_000, 10 * 60_000] as const;
 const RECHECK_MS = 15_000, LATER_RECHECK_MS = 60_000, RECHECK_OFTEN_MS = 5 * 60_000;
+/** While the screen of a Mac is locked. The machine is only asked; nothing is started and nothing appears in the chat. */
+const LOCKED_RECHECK_MS = 60_000, LOCKED_LATER_RECHECK_MS = 5 * 60_000, LOCKED_RECHECK_OFTEN_MS = 30 * 60_000;
+/** After the first, second … continuation in a row that the key has stopped. More than one means that the machine said the key
+ * was ready and it was not, so each takes longer, and after the last one a person has to look. */
+const LOCKED_AGAIN_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000] as const;
 /** An older turn is history: somebody may have done the work elsewhere by now. */
 export const CONTINUE_WITHIN_MS = 6 * 3_600_000;
 /** BB may still be working on a message that the copy of the plugin before this one has sent. */
@@ -115,6 +122,15 @@ export function neverReached(text: string): boolean {
   return report !== null && report.attempts.length > 0 && !report.lines.some(line => STOPPED.test(line)) &&
     report.attempts.every(({ phase, result }) => phase === 'acquire' && /^transport-(?:timeout|or-transient)$/.test(result));
 }
+/** The launcher on a Mac could not open its SSH connection, word for word. It starts the agent only afterwards.
+ * «ключ не принят. macOS отдаёт пароль ключа только при разблокированном экране: разблокируйте экран Mac и выполните
+ * /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_…, затем повторите» */
+const KEY_LOCKED = /^Mac Pooler egress SSH unavailable: \u043a\u043b\u044e\u0447 \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442\. macOS \u043e\u0442\u0434\u0430\u0451\u0442 \u043f\u0430\u0440\u043e\u043b\u044c \u043a\u043b\u044e\u0447\u0430 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u0440\u0438 \u0440\u0430\u0437\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u043e\u043c \u044d\u043a\u0440\u0430\u043d\u0435: \u0440\u0430\u0437\u0431\u043b\u043e\u043a\u0438\u0440\u0443\u0439\u0442\u0435 \u044d\u043a\u0440\u0430\u043d Mac \u0438 \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u0435 \/usr\/bin\/ssh-add --apple-use-keychain ~\/\.ssh\/id_[a-z0-9_]+(?: ~\/\.ssh\/id_[a-z0-9_]+)*, \u0437\u0430\u0442\u0435\u043c \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435$/;
+/** The launch has ended because the key was locked away, before there was a session. Like the above it counts only for a continuation. */
+export function keyWasLocked(text: string): boolean {
+  const report = launcherReport(text);
+  return report !== null && !report.running && report.lines.length === 1 && KEY_LOCKED.test(report.lines[0]!);
+}
 
 const isContinuation = (input: unknown) => Array.isArray(input) && input.length === 1 && (input[0] as { text?: unknown })?.text === CONTINUATION;
 
@@ -125,6 +141,8 @@ export interface CutTurn {
   at: number;
   /** How often this work has been continued already, since the message that began it. */
   continued: number;
+  /** How many continuations in a row the locked key has stopped since then. They have not reached the agent and do not count above. */
+  locked: number;
 }
 /** The last turn of the chat, if it was cut and nobody has stopped it or was asked something in it. */
 export async function cutTurn(bb: BbPluginApi, thread: ChatState, signal?: AbortSignal): Promise<CutTurn | null> {
@@ -134,16 +152,25 @@ export async function cutTurn(bb: BbPluginApi, thread: ChatState, signal?: Abort
   const last = requests[0];
   if (!last) return null;
   const [ends, questions] = await Promise.all([
-    list({ threadId, order: 'desc', limit: '4', types: ['provider/error', 'system/error', 'system/thread/interrupted'], signal }),
+    list({ threadId, order: 'desc', limit: '40', types: ['provider/error', 'system/error', 'system/thread/interrupted'], signal }),
     list({ threadId, order: 'desc', limit: '10', types: ['system/interaction/lifecycle'], signal }),
   ]);
   const after = ends.filter(row => row.seq > last.seq), failure = after[0];
   // A person, or BB itself, has stopped it.
   if (!failure || after.some(row => row.type === 'system/thread/interrupted')) return null;
   if (failure.type !== 'provider/error' && failure.type !== 'system/error') return null;
-  const text = typeof failure.data.detail === 'string' ? failure.data.detail : failure.data.message;
+  const textOf = ({ data }: { data: { detail?: string; message: string } }) => typeof data.detail === 'string' ? data.detail : data.message;
+  /** The last failure of each of these turns. */
+  const failures = requests.map((row, index) => ends.flatMap(end => (end.type === 'provider/error' || end.type === 'system/error') &&
+    end.seq > row.seq && (index === 0 || end.seq < requests[index - 1]!.seq) ? [end] : [])[0]);
+  const stoppedByKey = (index: number) => isContinuation(requests[index]!.data.input) && failures[index] !== undefined && keyWasLocked(textOf(failures[index]!));
+  let locked = 0;
+  while (locked < requests.length && stoppedByKey(locked)) locked++;
+  // The turn whose work goes on: the agent knows nothing of what the key has stopped.
+  const cut = requests[locked], cutFailure = failures[locked], text = textOf(failure);
+  if (!cut || !cutFailure) return null;
   // Only what the agent has got can go on. The message of Pooler itself may be sent again.
-  if (isContinuation(last.data.input) ? !isCut(text) && !neverReached(text) : !isCut(text) || !wasHandedOver(text, last.createdAt, failure.createdAt)) return null;
+  if (isContinuation(last.data.input) ? !isCut(text) && !neverReached(text) && !locked : !isCut(text) || !wasHandedOver(text, last.createdAt, failure.createdAt)) return null;
   const seen = new Set<string>();
   for (const row of questions) {
     if (row.type !== 'system/interaction/lifecycle' || row.seq < last.seq) continue;
@@ -155,8 +182,8 @@ export async function cutTurn(bb: BbPluginApi, thread: ChatState, signal?: Abort
   }
   // Back to the message that began this work: retries and continuations belong to it.
   let continued = 0, original: typeof last | undefined;
-  for (const row of requests) {
-    if (isContinuation(row.data.input)) continued++;
+  for (const [index, row] of requests.entries()) {
+    if (isContinuation(row.data.input)) continued += stoppedByKey(index) ? 0 : 1;
     else if (!row.data.retryOfRequestId) { original = row; break; }
   }
   // Too long a chain to see its beginning is one that has had its chances.
@@ -164,7 +191,7 @@ export async function cutTurn(bb: BbPluginApi, thread: ChatState, signal?: Abort
   const sender = (original?.data as { originPluginId?: string | null } | undefined)?.originPluginId;
   // Automations and workflows repeat their failed work themselves.
   if (REPEATS_ITSELF.has((sender === undefined ? thread.originPluginId : sender) ?? '')) return null;
-  return { requestId: last.data.requestId, requestedAt: last.createdAt, at: failure.createdAt, continued };
+  return { requestId: last.data.requestId, requestedAt: cut.createdAt, at: cutFailure.createdAt, continued, locked };
 }
 
 type QueueEntry = Awaited<ReturnType<BbPluginApi['sdk']['threads']['queue']['list']>>[number];
@@ -190,7 +217,7 @@ export interface CutTurns {
   dispatch(asked: { threadId: string; originPluginId: string | null; input: unknown; queued: readonly QueueEntry[] }, hold: () => Promise<Hold | null>): Promise<Decision | null>;
 }
 
-export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, 'readmits' | 'heldUntil'>, now: () => number): Promise<CutTurns> {
+export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, 'readmits' | 'heldUntil' | 'keyReady'>, now: () => number): Promise<CutTurns> {
   const loaded = savedSchema.safeParse((await bb.storage.kv.get(KEY)) ?? []);
   if (!loaded.success) bb.log.warn('Журнал прерванных ходов повреждён и начат заново / The journal of cut turns is malformed and was started anew.');
   const cuts = new Map((loaded.success ? loaded.data : []).map(cut => [cut.threadId, cut]));
@@ -255,7 +282,8 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     }
     if (cut.at + CONTINUE_WITHIN_MS <= now()) {
       if (waiting) await bb.sdk.threads.queuedMessages.delete({ threadId, queuedMessageId: waiting.id });
-      say(threadId, ['связь не вернулась за 6 часов, прерванный ход не продолжен', 'the connection was not back within 6 hours, the cut turn was not continued'], 'warn');
+      say(threadId, cut.locked ? ['ключ SSH этого Mac не стал доступен за 6 часов, прерванный ход не продолжен', 'the SSH key of this Mac was not available within 6 hours, the cut turn was not continued'] :
+        ['связь не вернулась за 6 часов, прерванный ход не продолжен', 'the connection was not back within 6 hours, the cut turn was not continued'], 'warn');
       return drop(cut);
     }
     // Somebody repeats the turn already.
@@ -266,6 +294,8 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
     // BB has it already. It asks the hook of this plugin before it sends it.
     if (waiting) { cut.queued = true; cut.sending ??= now(); cut.next = now() + LATER_RECHECK_MS; return save(); }
     if ((await bb.sdk.threads.interactions.list({ threadId })).length) return later(cut, LATER_RECHECK_MS);
+    // Each launch that fails leaves an error in the chat, so the machine is asked first.
+    if (cut.locked && !await homes.keyReady(threadId)) return later(cut, now() - cut.at < LOCKED_RECHECK_OFTEN_MS ? LOCKED_RECHECK_MS : LOCKED_LATER_RECHECK_MS);
     const admission = await homes.readmits(threadId);
     if (admission === 'never') return drop(cut);
     if (admission === 'later') return later(cut);
@@ -308,8 +338,15 @@ export async function registerCutTurns(bb: BbPluginApi, homes: Pick<ChatHomes, '
       say(thread.id, [`ход снова прерван после ${MOST_CONTINUATIONS} продолжений, дальше только вручную`, `its turn was cut again after ${MOST_CONTINUATIONS} continuations, a person has to go on`], 'warn');
       return true;
     }
+    if (turn.locked > LOCKED_AGAIN_MS.length) {
+      say(thread.id, ['Mac снова не принял ключ SSH, хотя экран открыт, дальше только вручную', 'the Mac has refused the SSH key again although its screen is unlocked, a person has to go on'], 'warn');
+      return true;
+    }
+    if (turn.locked === 1) say(thread.id, ['продолжение не запустилось: экран Mac закрыт, и ключ SSH недоступен. Pooler повторит, когда ключ станет доступен, но не позже 6 часов после обрыва',
+      'the continuation did not start: the screen of the Mac is locked and its SSH key is not available. Pooler tries again when it is, at most 6 hours after the cut'], 'warn');
     if (!known && cuts.size >= MOST) { bb.log.warn('Журнал прерванных ходов полон / The journal of cut turns is full.'); return true; }
-    cuts.set(thread.id, { threadId: thread.id, requestId, at, next: Math.max(now(), turn.at) + CONTINUE_AFTER_MS[turn.continued]! });
+    cuts.set(thread.id, { threadId: thread.id, requestId, at, ...(turn.locked ? { locked: true as const } : {}),
+      next: Math.max(now(), turn.at) + (turn.locked ? LOCKED_AGAIN_MS[turn.locked - 1]! : CONTINUE_AFTER_MS[turn.continued]!) });
     await save();
     watch();
     return true;

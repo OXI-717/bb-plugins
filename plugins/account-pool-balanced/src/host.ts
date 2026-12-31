@@ -9,6 +9,7 @@ import {browserHostContract,createMacBrowserHandlers} from './browser-host.js';
 import {BrowserExitHost} from './browser-exit-host.js';
 import {GoogleUltraHost} from './google-ultra-host.js';
 import {AgyAccountHost} from './agy-account-host.js';
+import {agyKeyReady} from './agy-key-host.js';
 const exits=new BrowserExitHost();
 const googleUltra=new GoogleUltraHost();
 const agyAccounts=new AgyAccountHost();
@@ -20,6 +21,7 @@ export default experimental_defineHostEntry({contract:browserHostContract,handle
  linuxTaskProcessStatus:async input=>({stopped:await isLinuxTaskProcessStopped(input)}),
  catalogProcessStatus:async input=>({stopped:await isNativeCatalogProcessStopped(input)}),
  externalTaskStatus:async input=>inspectExternalTask(input),
+ agyKeyReady:async()=>({ready:await agyKeyReady()}),
  grokHome:async(_input,context)=>({path:await ensureGrokAcpHome(context.experimental_paths.dataDir)}),
  open:async(input,context)=>{context.signal.throwIfAborted();return browser.open(input,context.signal);},
  list:async(input,context)=>{context.signal.throwIfAborted();return browser.list(input);},

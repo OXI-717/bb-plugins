@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.204
+
+**A turn that was cut off goes on also when the screen of the Mac was locked meanwhile.** The launcher opens an SSH connection before it starts Antigravity. macOS gives the passphrase of the key only while the screen is unlocked, unless the SSH agent holds the key already. The message that continues the turn then failed at once, and Pooler did not try again.
+
+- Such a continuation has not reached the agent. It does not count as one of the three.
+- The chat shows the reason of the launcher once, and the log of the plugin has one line about it. After that Pooler asks the machine whether the screen is unlocked or the agent holds a key: every minute, after half an hour every five minutes, up to six hours after the cut. Asking starts nothing and leaves nothing in the chat.
+- If the machine has the key and it is refused all the same, five more tries follow, each after a longer wait. Then a person has to look.
+- Only this one text of the launcher counts, and only for a message of Pooler. A message of a person is not sent again. A new message, a stop or an archive ends the waiting, as before.
+
 ## 0.4.203
 
 **A running Antigravity turn can wait for a lost connection instead of ending.** On a machine that reaches the pool through a VPN a turn ended 30 seconds after the last answer of Pooler. A launcher that can suspend its client now says so, and Pooler allows it to hold the turn for up to three minutes. Nothing of the client runs and nothing of it is sent meanwhile. When the connection is back, the same turn goes on.
