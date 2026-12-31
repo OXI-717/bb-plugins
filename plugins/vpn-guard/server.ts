@@ -30,7 +30,10 @@ const POLL_RPC_MAX_MS=7500;
 const POLL_RPC_LOG_INTERVAL_MS=5000;
 const EVENTS = 'protection-events-v1';
 const CHANGES = 'protection-changes-v1';
+const FAILURE_LOGGED = 'automation-failure-logged-v1';
 class AutomationPolicyChanged extends Error {constructor(){super('Automation policy changed; retry required');}}
+/** A failed controller call that the log already names. `announce` asks for the general retry line as well. */
+class ControllerFailure extends Error {constructor(message:string,readonly announce:boolean){super(message);}}
 const NATIVE_PLUGINS = ['provider-codex','provider-claude-code'] as const;
 const LIMITATIONS = [
   'Send-now bypasses message.dispatch.',
@@ -90,6 +93,14 @@ export default async function plugin(bb: BbPluginApi) {
   const pollLines=pollLog(summary=>bb.log.debug(`VPN Guard poll summary ${JSON.stringify(summary)}`));
   bb.onDispose(()=>pollLines.close());
   automationFailed=journal.snapshot().slice().reverse().find(e=>e.kind==='automation_failed'||e.kind==='automation_recovered')?.kind==='automation_failed';
+  /**
+   * The controller failure that the log names now. It gets one line however often it is retried, one more if it
+   * outlives the confirmation window, and one when it ends. A stored mark lets one from before a restart end too.
+   */
+  let loggedFailure:{state:string;at:number;confirmed:boolean}|null=await bb.storage.kv.get(FAILURE_LOGGED)===true?{state:'',at:0,confirmed:true}:null;
+  /** Machines that the last catalog read listed as not connected. Empty when that read failed: then nothing is known. */
+  let offlineMachines:ReadonlySet<string>=new Set();
+  let controllerAnswered=false;
   const observedVpn=new Map<string,string>();
   const observations=observationTracker();
   const rpcHealth=new Map<string,string>();
@@ -113,6 +124,27 @@ export default async function plugin(bb: BbPluginApi) {
     bb.log.warn(`Плагину ${by.pluginId} отказано в снятии защиты / Plugin ${by.pluginId} was refused to release protection`);
     throw Error('Другой плагин не может снимать или ослаблять защиту / Another plugin cannot release or weaken protection');
   }
+  function markFailureLogged(logged:boolean) {
+    void bb.storage.kv.set(FAILURE_LOGGED,logged).catch(()=>{if(!disposed)bb.log.warn('VPN Guard failure mark was not saved');});
+  }
+  /** Logs a failure state once and says whether it was new. `standing` names a failure that a longer outage confirms. */
+  function logFailure(state:string,line:string,standing:string|null):boolean {
+    const now=Date.now();
+    if(loggedFailure?.state===state) {
+      if(standing&&!loggedFailure.confirmed&&now-loggedFailure.at>AUTOMATION_FAILURE_CONFIRM_MS) {
+        loggedFailure.confirmed=true;
+        bb.log.warn(`VPN Guard controller_unavailable stage=confirmed ${standing}`);
+      }
+      return false;
+    }
+    if(!loggedFailure)markFailureLogged(true);
+    loggedFailure={state,at:now,confirmed:false};bb.log.warn(line);
+    return true;
+  }
+  function logFailureEnd(line:string) {
+    if(!loggedFailure)return;
+    loggedFailure=null;markFailureLogged(false);bb.log.info(`VPN Guard ${line}`);
+  }
   /** The next attempt may start at once, and a new series of failures starts at the quick pace. */
   function resetAutomationRetry() {automationRetryAt=null;automationFailures=0;automationNextStatusAt=null;}
   /** Work that a running call may not cover: a hold, a release or a newer policy. */
@@ -126,11 +158,12 @@ export default async function plugin(bb: BbPluginApi) {
   function automationSerial<T>(operation:()=>Promise<T>):Promise<T> {
     const run=automationTail.then(async()=>{
       if(disposed)throw new AutomationPolicyChanged();
-      automationBusy=true;automationOperationVersion=automationPolicyVersion;lastAutomationAttempt=Date.now();automationNotice=automationError;
+      automationBusy=true;automationOperationVersion=automationPolicyVersion;lastAutomationAttempt=Date.now();automationNotice=automationError;controllerAnswered=false;
       try {
         const value=await operation();assertAutomationCurrent();
         lastAutomationSuccess=Date.now();automationRetryAt=null;automationFailures=0;automationFailingSince=null;
         if(automationFailed){automationFailed=false;event({kind:'automation_recovered'});}
+        logFailureEnd(controllerAnswered?'controller_available again':'controller_disconnected');
         return value;
       } catch(error) {
         if(!disposed&&automationOperationVersion===automationPolicyVersion&&!(error instanceof AutomationPolicyChanged)) {
@@ -147,7 +180,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
   function requestCoordination(force=false) {
     if(disposed)return;
-    if(!config.coordinateAutomations&&!automationBinding&&!bindingCorrupt){automationDesired=false;return;}
+    if(!config.coordinateAutomations&&!automationBinding&&!bindingCorrupt){automationDesired=false;logFailureEnd('controller_disconnected');return;}
     if(!force&&automationRetryAt!==null&&Date.now()<automationRetryAt)return;
     const needed=force||coordinationUrgent();
     if(!needed&&automationResting())return;
@@ -160,7 +193,12 @@ export default async function plugin(bb: BbPluginApi) {
     }).catch(error=>{
       if(disposed)return;
       if(error instanceof AutomationPolicyChanged||automationOperationVersion!==automationPolicyVersion)coordinationRequested=true;
-      else {coordinationRequested=false;bb.log.warn('VPN Guard automation coordination failed; retry scheduled');}
+      else {
+        coordinationRequested=false;
+        const line='VPN Guard automation coordination failed; retry scheduled';
+        if(!(error instanceof ControllerFailure))logFailure(`${config.automationHostId}|${config.automationControllerPath}|${String(error)}`,line,'action=coordinate category=incomplete');
+        else if(error.announce)bb.log.warn(line);
+      }
     }).finally(()=>{automationTask=null;if(coordinationRequested&&!disposed)requestCoordination(true);});
   }
 
@@ -304,8 +342,8 @@ export default async function plugin(bb: BbPluginApi) {
     let serverHostId:string|null=null;
     try {serverHostId=(await bb.sdk.system.config()).primaryHostId;} catch {}
     let listed:Awaited<ReturnType<typeof listHosts>>;
-    try {listed=await listHosts();}
-    catch {listed=[];}
+    try {listed=await listHosts();offlineMachines=new Set(listed.filter(h=>h.status!=='connected').map(h=>h.id));}
+    catch {listed=[];offlineMachines=new Set();}
     const selected=new Set(config.hostIds);
     // Selected machines feed the observation history used for running-work actions.
     const observe=(id:string,networkMode:'direct'|'vpn-required',reading:Reading,from=readAt)=>{observations.record(id,networkMode,reading,from,Date.now());return observations.view(id);};
@@ -474,15 +512,19 @@ export default async function plugin(bb: BbPluginApi) {
       assertAutomationCurrent();
       if(cancel.signal.aborted)throw new AutomationPolicyChanged();
       if(invalidRpcOutput(error))stage='response_validation';
-      const category=stage==='response_validation'?'invalid_response':errorCategory(error);
-      bb.log.warn(`VPN Guard controller_unavailable stage=${stage} action=${action} category=${category}`);
-      throw Error(category==='timeout'?`Automation controller timed out. (action=${action})`:'Automation controller unavailable.');
+      const failure=stage==='response_validation'?'invalid_response':errorCategory(error);
+      // Two sources must agree that the machine is off: a lost call alone can also be a break in the connection.
+      const category=failure==='host_unavailable'&&offlineMachines.has(binding.hostId)?'host_offline':failure;
+      const details=`action=${action} category=${category}`;
+      logFailure(`${binding.hostId}|${binding.executable}|${stage} ${details}`,`VPN Guard controller_unavailable stage=${stage} ${details}`,category==='host_offline'?null:details);
+      throw new ControllerFailure(category==='timeout'?`Automation controller timed out. (action=${action})`:'Automation controller unavailable.',false);
     } finally {yieldingCall=null;}
     if(reply.schema==='bb-vpn-guard/automation-refusal/1') {
-      bb.log.warn(`VPN Guard controller_refused action=${action} code=${reply.code}`);
-      throw Error(`Automation controller refused the action. (action=${action}, code=${reply.code})`);
+      const announce=logFailure(`${binding.hostId}|${binding.executable}|refused ${action} ${reply.code}`,
+        `VPN Guard controller_refused action=${action} code=${reply.code}`,`action=${action} category=refused.${reply.code}`);
+      throw new ControllerFailure(`Automation controller refused the action. (action=${action}, code=${reply.code})`,announce);
     }
-    automationStatus=reply;automationNotice=null;
+    automationStatus=reply;automationNotice=null;controllerAnswered=true;
     return reply;
   }
   async function resumeAutomations(binding:{hostId:string;executable:string},by:Author,automatic:boolean,inspected:AutomationStatus|null=null) {
