@@ -103,7 +103,7 @@ Any other path is refused, and so are hidden files, links, folders and special f
 
 The plugin keeps downloads and PDF files in its data folder on the browser host, up to 64 MiB and 200 files per thread, and 512 MiB and 1,000 files in total. Copies older than seven days are removed at the first browser call after the plugin starts and whenever it keeps another file; without such calls they stay longer. When space is needed, the oldest copies go first. With the separate tools, the browser gets the path of a copy and reads the file only when the website sends it, so copies for uploads are kept there too. They are the last to go, and not within the first hour. If there is no space for a new one, `upload` is refused before anything is selected. The browser also keeps its own file of a download, which the plugin does not remove. With the separate tools on macOS, the system may ask whether BB may access the Downloads folder.
 
-A thread without a storage folder, or on a machine that does not answer, can upload only its own downloads and PDF files. The other browser tools are not affected.
+A thread without a storage folder, such as one whose provider runs on the BB server, or on a machine that does not answer, can upload only its own downloads and PDF files. The other browser tools are not affected.
 
 ### Session isolation and tabs
 

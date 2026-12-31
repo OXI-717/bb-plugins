@@ -54,7 +54,7 @@ export const browserTools = [
     diff:{anyOf:[choice(['none','summary','full'],'Diff detail.'),{type:'number'},{type:'null'}],description:'Diff mode or character limit.'}
   },['page','kind']),
   tool('download',`Download through an element reference. Returns the path of a copy on the browser host, kept for about ${keepDays} days; upload accepts it in the same thread.`,{page,ref:field('string','Download element reference.',false)},['page','ref']),
-  tool('upload',`Select files for a file input. Copy each file directly into $BB_THREAD_STORAGE/${uploadFolder} on the machine of this thread and pass its name, or pass a path that download or pdf returned in this thread. Other paths are refused. Up to ${uploadSize} per call; all files are selected or none.`,{
+  tool('upload',`Select files for a file input. Pass a path that download or pdf returned in this thread, or, if this thread has a machine, copy each file directly into $BB_THREAD_STORAGE/${uploadFolder} there and pass its name. Other paths are refused. Up to ${uploadSize} per call; all files are selected or none.`,{
     page,ref,file:text(`Name of one file in ${uploadFolder}, or a path from download or pdf.`),files:{type:['array','null'],items:{type:'string'},description:'Several files, named in the same way; an empty array clears the selection.'}
   }),
   tool('read','Extract page content in a selected format.',{

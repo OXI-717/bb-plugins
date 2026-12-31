@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.59
+
+- VPN Guard recognizes Happ also when the BB host daemon on the Mac runs as a system service. macOS shows such a daemon no VPN services, so a connected Happ was reported as `invalid_evidence`. When the list of services is empty, Guard now checks in the kernel that the tunnel process of Happ itself holds the tunnel with the default route and that macOS marks this tunnel as an active VPN. The checks of provider networks, IPv6 and changes during the reading, and all time limits, are the same. Where the list names services, nothing changes. INCY and Tailscale work as before.
+
 ## 0.1.58
 
 - A failure of the automation controller is written to the log when it begins, not on every attempt. Before, a controller machine that was switched off wrote two lines a minute until it came back. A new line appears when the machine, the executable, the stage, the action or the category changes. A failure of the controller itself that lasts longer than 30 seconds gets one more line with `stage=confirmed`, and the end of a failure is written as `controller_available`. Refusals and holds that could not be completed are still named every time they begin.

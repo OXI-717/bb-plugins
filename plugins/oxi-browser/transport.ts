@@ -11,7 +11,7 @@ import { script } from './run-templates.ts';
 // `tools`: the server offers the separate tools; `run`: it offers only the script tool.
 type Mode = 'tools'|'run';
 type State = {session:string; profile:string; projectId:string; protocol:string; version?:string; mode?:Mode; profileId?:string};
-type Input = {threadId:string;projectId:string;profile:string;tool:string;args:Record<string,unknown>;closedPorts?:number[];files?:UploadItem[]};
+type Input = {threadId:string;projectId:string;profile:string;tool:string;args:Record<string,unknown>;closedPorts?:number[];files?:UploadItem[];storage?:boolean};
 type Kept = Owned & {profile:string;projectId:string;taskId?:string|null};
 const sessionRenewed='Browser session expired and was renewed. Tabs opened earlier are no longer yours: reclaim only your groupId before you act on them.';
 // Listing tabs changes nothing. Without a groupId it also refers to nothing from the old session.
@@ -250,7 +250,7 @@ export class BrowserTransport {
         // Paths in the arguments are never used: the plugin has already turned them into files.
         const {file:_file,files:_files,...rest}=args; args=rest;
         if(!input.files)throw new ArgumentError('upload: provide file or files');
-        files=await collect(store,key,input.files);
+        files=await collect(store,key,input.files,input.storage);
       }
       const dir=join(dataDir,'sessions'); await mkdir(dir,{recursive:true,mode:0o700});
       const file=join(dir,key+'.json'); let state=await readJson<State>(file);
