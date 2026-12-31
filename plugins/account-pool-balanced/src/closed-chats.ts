@@ -33,6 +33,8 @@ export interface ChatHomes {
   readmits(threadId: string): Promise<'now' | 'later' | 'never'>;
   /** The end of the last term that Pooler has confirmed for a session of this chat, by the clock of Pooler. Undefined: not known. */
   heldUntil(threadId: string): number | undefined;
+  /** Can the launcher on the machine of this chat use its SSH key now? Asks the machine; false also while it does not answer. */
+  keyReady(threadId: string): Promise<boolean>;
   /** Hands over what looks after the refused turns, once it is ready. */
   attach(recovery: TurnRecovery): void;
 }

@@ -15,9 +15,18 @@ type Chat={status:'idle'|'active'|'error';title:string|null;projectId:string;arc
   /** What the composer sends the next message with, and what BB has recorded for the last turn. */
   model:string|null;lastModel:string|null;host:string};
 
+/** As BB has recorded it on a Mac whose screen was locked. */
+export const KEY_LOCKED='ACP agent "agy-managed" exited (code 70, signal null): Mac Pooler egress SSH unavailable: ключ не принят. macOS отдаёт пароль ключа только при разблокированном экране: разблокируйте экран Mac и выполните /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_rsa, затем повторите';
 /** BB 0.52 as far as a message goes: the hook, its queue, the launch of the agent, the failed turn and its repeat. */
 export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
-  const pool=await startNativeOwnerPool(executors);
+  /** What a machine says about its SSH key, and what its launcher meets. They differ when a key is not accepted at all. */
+  const key={ready:true as boolean|Error,accepted:true,asked:[] as string[]};
+  const pool=await startNativeOwnerPool(executors,{machine:async(method,_input,{hostId})=>{
+    if(method!=='agyKeyReady')throw Error('Machine does not answer');
+    key.asked.push(hostId);
+    if(key.ready instanceof Error)throw key.ready;
+    return {ready:key.ready};
+  }});
   let host=pool.host,seq=0,silent=false,unread=false,slot=false,sendFails:'before'|'after'|null=null,stopFails=0,onStop:(()=>Promise<unknown>)|undefined;
   cleanups.push(()=>host===pool.host?pool.dispose():host.harness.lifecycle.dispose());
   /** Turns that go on until `finish`, and what the pool answered to every start. */
@@ -65,6 +74,14 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     const c=chat(id),requestId=randomUUID();
     row(id,'client/turn/requested',{requestId,...(message.retryOf?{retryOfRequestId:message.retryOf}:{}),originPluginId:message.by??null,text:message.text,input:[{type:'text',text:message.text,mentions:[]}]});
     c.status='active';c.lastModel=c.model;
+    if(!key.accepted){
+      row(id,'system/error',{code:'thread_command_failed',message:'Command turn.submit failed',detail:KEY_LOCKED});
+      c.status='error';
+      const {behavior}=host.harness;
+      await behavior.emitThreadEvent('thread.failed',{thread:thread(id),error:null} as never);
+      await behavior.emitThreadEvent('turn.failed',makeTurnFailedEvent({threadId:id,requestId,attemptNumber:1,errorInfo:null}));
+      return 'failed';
+    }
     // BB resolves the instructions before it starts the agent.
     const hint=host.harness.registrations.instructionProvider!({threadId:id,projectId:c.projectId});
     const env=await host.harness.behavior.resolveProviderEnv('acp-agy',{hostId:c.host,projectId:c.projectId,threadId:id});
@@ -189,7 +206,7 @@ export async function bb({executors=[EXECUTOR,OTHER]}:{executors?:object[]}={}){
     whenStopped:(run:()=>Promise<unknown>)=>{onStop=run;},
     silence:(value:boolean)=>{silent=value;},
     /** Puts back what a test has replaced. */
-    connect,breakOff,questions,row,sendMessage,
+    connect,breakOff,questions,row,sendMessage,key,
     /** The whole queue goes out as one group. */
     askGroup:(id:string)=>ask(id,chat(id).queue[0]!,[...chat(id).queue]),
     /** BB asks the hook again for one held message only. */

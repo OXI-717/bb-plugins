@@ -56,6 +56,7 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
   /** The plugin as BB starts it, also after a reload: `call` then reaches the new one. */
   const plugin=(bb:typeof host.bb)=>{
     const register=bb.rpc.register.bind(bb.rpc);
+    if(stored.machine)bb.hosts.experimental_client=(()=>({call:stored.machine})) as never;
     bb.rpc.register=((contract:typeof contracts,handlers:typeof registrations,options?:unknown)=>{
       Object.assign(registrations,handlers);
       Object.assign(contracts,contract);
@@ -71,7 +72,6 @@ export async function startNativeOwnerPool(executors:object[]=[EXECUTOR,SECOND_E
     host.bb.storage.migrate(db,QUOTA_MIGRATIONS);
     db.prepare('INSERT INTO pool_native_quota_state (id, state_json) VALUES (1, ?)').run(JSON.stringify(stored.quota));
   }
-  if(stored.machine)host.bb.hosts.experimental_client=(()=>({call:stored.machine})) as never;
   await plugin(host.bb);
   /** The host after the last reload. */
   let live:Pick<typeof host,'harness'>=host;
