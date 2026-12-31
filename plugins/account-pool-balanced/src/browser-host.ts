@@ -31,6 +31,7 @@ export const browserHostContract=defineRpcContract({
  linuxTaskProcessStatus:{input:nativeLinuxTaskProcessSchema,output:z.object({stopped:z.boolean()}).strict()},
  catalogProcessStatus:{input:nativeCatalogProcessSchema,output:z.object({stopped:z.boolean()}).strict()},
  externalTaskStatus:{input:nativeExternalTaskCheckSchema,output:nativeExternalTaskVerdictSchema},
+ agyKeyReady:{input:z.object({}).strict(),output:z.object({ready:z.boolean()}).strict()},
  grokHome:{input:z.object({}).strict(),output:z.object({path:z.string().min(1).max(4096)}).strict()},
  open:{input:openInput,output:z.object({opened:z.literal(true)}).strict()},
  list:{input:listInput,output:z.array(rowSchema).max(256)},

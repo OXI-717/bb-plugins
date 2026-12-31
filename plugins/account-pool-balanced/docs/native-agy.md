@@ -698,6 +698,14 @@ continuations, after 10 seconds, 2 minutes and 10 minutes. Pooler can check its 
 of a continuation does not reach Pooler at all, that continuation counts, and the next one follows. Turns of automations and workflows
 are left to them. The waiting turns are kept in the storage of the plugin.
 
+On a Mac the launcher opens an SSH connection before it starts the agent. While the screen is locked, macOS keeps the passphrase of
+the key, so a continuation ends with `Mac Pooler egress SSH unavailable: ключ не принят. …`, unless the SSH agent holds the key. Pooler
+knows this text word for word; the launcher must not change it alone. Such a continuation has not reached the agent and does not count.
+The chat shows the reason once. Pooler then asks the machine (`agyKeyReady`: is the screen unlocked, or does the agent hold a key?)
+every minute, after half an hour every five minutes, and sends the message again only when the answer is yes. The six hours still count from the
+cut. If the launcher refuses the key although the machine has it, the next tries follow after 5, 15, 30 and 60 minutes, and
+then none.
+
 ### An account that ordinary chats never use
 
 Give it the role `reserve` and a cap of zero:

@@ -1,7 +1,7 @@
 import {makeHostResponse} from '@get-bb/plugin-sdk/testing';
 import {describe,expect,it,vi} from 'vitest';
-import {bb,OTHER} from './closed-chats-test-fixture.js';
-import {CONTINUATION,CONTINUE_WITHIN_MS,isCut,neverReached,wasHandedOver} from './cut-turns.js';
+import {bb,KEY_LOCKED,OTHER} from './closed-chats-test-fixture.js';
+import {CONTINUATION,CONTINUE_WITHIN_MS,isCut,keyWasLocked,neverReached,wasHandedOver} from './cut-turns.js';
 import {EXECUTOR} from './native-owner-test-fixture.js';
 
 const SECOND=1_000,MINUTE=60*SECOND;
@@ -121,6 +121,24 @@ describe('a term that ran out',()=>{
     ['no stop of a running session',TERM_OVER.replace('Native stop ms=50 sigkill=no\n','')],
     ['another exit code',TERM_OVER.replace('code 70','code 1')],
   ])('is something else: %s',(_name,text)=>expect(isCut(text)).toBe(false));
+});
+describe('a key that is locked away',()=>{
+  it('is known by the words of the launcher',()=>{
+    expect(keyWasLocked(KEY_LOCKED)).toBe(true);
+    expect(keyWasLocked(KEY_LOCKED.replace('~/.ssh/id_rsa','~/.ssh/id_rsa ~/.ssh/id_ed25519_sk'))).toBe(true);
+    for(const text of [KEY_LOCKED,TERM_OVER])expect(isCut(text)).toBe(text===TERM_OVER);
+  });
+  it.each([
+    ['a session that ran',KEY_LOCKED.replace('exited (code 70, signal null)','exited unexpectedly (code 70)')],
+    ['another exit code',KEY_LOCKED.replace('code 70','code 1')],
+    ['a stop of a running session',KEY_LOCKED.replace('null): ','null): Native stop ms=50 sigkill=no\n')],
+    ['a request to Pooler',`${KEY_LOCKED}\n${ACQUIRE('transport-timeout')}`],
+    ['no key at all',KEY_LOCKED.replace(/macOS.*$/,'В ~/.ssh нет обычного ключа SSH')],
+    ['an unknown server',KEY_LOCKED.replace(/ключ не принят.*$/,'ключ сервера не подтверждён. Сверьте его с записанным, прежде чем подключаться')],
+    ['no network',KEY_LOCKED.replace(/ключ не принят.*$/,'сервер недоступен. Проверьте сеть и VPN этой машины, затем повторите')],
+    ['no reason',KEY_LOCKED.replace(/: ключ не принят.*$/,'')],
+    ['more words',`${KEY_LOCKED} ещё раз`],['other words before',KEY_LOCKED.replace('Mac Pooler','The Mac Pooler')],
+  ])('is not taken from: %s',(_name,text)=>expect(keyWasLocked(text)).toBe(false));
 });
 describe('the message of the turn',()=>{
   const AT=1_000_000_000,LAUNCH=(text:string)=>text.replace('exited unexpectedly (code 70)','exited (code 70, signal null)');
@@ -302,6 +320,102 @@ describe('the limit',()=>{
     await f.pass(2*MINUTE+SECOND);
     expect(f.sent()).toBe(2);
     expect(f.logs()).toContain('(2/3)');
+  });
+});
+
+describe('a continuation that a locked key has stopped',()=>{
+  /** The turn was cut, and the screen of the Mac was locked before it could go on. */
+  async function locked(options:Parameters<typeof cut>[1]={}){
+    const f=await cut(CUT,options);
+    f.key.ready=false;f.key.accepted=false;
+    await f.pass(11*SECOND);
+    expect(f.sent()).toBe(1);
+    return {...f,unlock:()=>{f.key.ready=true;f.key.accepted=true;},
+      errors:()=>f.chat('one').rows.filter(row=>row.type==='system/error').length,
+      reasons:()=>f.logEntries().filter(entry=>JSON.stringify(entry).includes('the continuation did not start')).length};
+  }
+  type Locked=Awaited<ReturnType<typeof locked>>;
+  it('goes on when the key is there, and names the reason once',async()=>{
+    const f=await locked();
+    for(let minute=0;minute<40;minute++)await f.pass(MINUTE);
+    expect(f.sent()).toBe(1);
+    expect([f.errors(),f.reasons()]).toEqual([1,1]);
+    // Every minute for half an hour, then every five minutes.
+    expect(f.key.asked.length).toBeGreaterThanOrEqual(30);expect(f.key.asked.length).toBeLessThanOrEqual(33);
+    expect(new Set(f.key.asked)).toEqual(new Set(['host-one']));
+    f.unlock();
+    await f.pass(5*MINUTE);
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+    expect([f.errors(),f.reasons()]).toEqual([1,1]);
+  },30_000);
+  it('has not used up one of the three',async()=>{
+    const f=await locked();
+    f.unlock();await f.pass(MINUTE+SECOND);
+    expect(f.logs()).not.toContain('(2/3)');
+    for(const wait of [2*MINUTE,10*MINUTE]){await f.breakOff('one',CUT);await f.pass(wait+SECOND);}
+    expect(f.logs()).toContain('(3/3)');
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON,GOES_ON,GOES_ON]);
+    await f.breakOff('one',CUT);await f.pass(30*MINUTE);
+    expect(f.sent()).toBe(4);
+  });
+  it('waits no longer than six hours after the cut',async()=>{
+    const f=await locked({slept:5*60*MINUTE});
+    await f.pass(50*MINUTE);
+    f.unlock();
+    await f.pass(11*MINUTE);
+    expect(f.sent()).toBe(1);
+    expect(f.logs()).toContain('was not available within 6 hours');
+  });
+  it.each<[string,(f:Locked)=>unknown]>([
+    ['writes',async f=>{f.key.accepted=true;f.long.clear();await f.send('one','second');}],
+    ['stops the chat',f=>f.row('one','system/thread/interrupted',{reason:'manual-stop'})],
+    ['archives the chat',f=>{f.chat('one').archivedAt=f.pool.now();}],
+    ['has a message in the queue',f=>f.chat('one').queue.push({id:'waiting',text:'later',waiting:'busy',initiator:'user'})],
+  ])('gives way to a person who %s',async(_name,act)=>{
+    const f=await locked();
+    await act(f);
+    f.unlock();
+    await f.pass(MINUTE+SECOND);await f.pass(5*MINUTE);
+    expect(f.sent()).toBe(1);
+    expect(f.chat('one').delivered).not.toContain(GOES_ON);
+  });
+  it('is not sent while the machine does not answer',async()=>{
+    const f=await locked();
+    f.unlock();f.key.ready=Error('Host is not connected');
+    await f.pass(MINUTE+SECOND);
+    expect(f.sent()).toBe(1);
+    f.key.ready=true;
+    await f.pass(MINUTE+SECOND);
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+  });
+  it('survives a reload of the plugin without another word',async()=>{
+    const f=await locked();
+    await f.restart();
+    await f.pass(MINUTE+SECOND);
+    expect([f.sent(),f.errors()]).toEqual([1,1]);
+    expect(f.logs()).not.toContain('the continuation did not start');
+    f.unlock();await f.pass(MINUTE+SECOND);
+    expect(f.chat('one').delivered).toEqual([FIRST,GOES_ON]);
+  });
+  it('is left to a person when the key is refused although the machine has it',async()=>{
+    const f=await locked();
+    f.key.ready=true;
+    for(const [index,wait] of [1,5,15,30,60].entries()){
+      await f.pass(wait*MINUTE-SECOND);expect(f.sent()).toBe(index+1);
+      await f.pass(2*SECOND);expect(f.sent()).toBe(index+2);
+    }
+    await f.pass(60*MINUTE);await f.pass(60*MINUTE);
+    expect(f.sent()).toBe(6);expect(f.reasons()).toBe(1);
+    expect(f.logs()).toContain('has refused the SSH key again');
+  });
+  it('is not the message of a person, which is not sent again',async()=>{
+    const f=await bb();
+    f.key.accepted=false;
+    await f.send('one','first');
+    f.key.accepted=true;
+    await f.pass(MINUTE);await f.pass(5*MINUTE);
+    expect(f.sendMessage).not.toHaveBeenCalled();expect(f.retry).not.toHaveBeenCalled();
+    expect(f.key.asked).toEqual([]);
   });
 });
 

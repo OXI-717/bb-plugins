@@ -870,6 +870,12 @@ export function createAccountPoolPlugin(
         return scope ? nativeSessions.readmits(scope) : "never";
       },
       heldUntil: threadId => nativeSessions.heldUntil(threadId),
+      keyReady: async threadId => {
+        try {
+          const scope = await nativeScope(threadId);
+          return !scope || (await browserHost.call("agyKeyReady", {}, {hostId: scope.hostId, timeoutMs: 8000})).ready;
+        } catch { return false; }
+      },
       attach: value => { recovery = value; },
     };
     await registerNetworkRetry(bb,async(threadId,providerId,lost)=>{
