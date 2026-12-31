@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.11
+
+- A thread without a storage folder, such as one whose provider runs on the BB server, is no longer told to copy files into `$BB_THREAD_STORAGE/browser-files`. `upload` gives one clear refusal for every name and path it cannot take there, and the hints for agents say that only paths from `download` and `pdf` work. These paths are accepted as before.
+- Which files `upload` accepts has not changed.
+
 ## 0.1.10
 
 - `upload` works from a managed folder. Copy a file into `browser-files` in the storage of the thread (`$BB_THREAD_STORAGE/browser-files`) and pass its name. Files in folders below it are not accepted. This works the same way on every machine: the plugin reads the file where the thread runs and hands its content to the browser. The limit is 3 MB (3,000,000 bytes) for all files of one call. Either all files are selected or none.
