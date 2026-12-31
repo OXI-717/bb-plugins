@@ -58,9 +58,10 @@ vi.mock("@get-bb/plugin-sdk/app", () => ({
     onSubmit,
     defaultProviderId,
     defaultModel,
+    defaultEnvironment,
     initialPrompt,
   }: NewThreadComposerProps) => (
-    <div>
+    <div data-testid="composer" data-environment={JSON.stringify(defaultEnvironment)}>
       <p>{initialPrompt}</p>
       <button
         onClick={() =>
@@ -274,6 +275,62 @@ describe("separate model chooser", () => {
     expect(
       state.call.mock.calls.some((x) => /disable|routing|bypass/.test(x[0])),
     ).toBe(false);
+  });
+});
+
+describe("a provider that runs in the BB server", () => {
+  const withServer = (environmentId: string | null, currentProviderId: string) => {
+    const [row] = classifyConnections(
+      [{ id: "server-engine", name: "Server agent", available: true, logoUrl: null, icon: "Bot", placement: "server", modelCount: 1 }],
+      new Map(), null, [], null,
+    );
+    const base = snapshot();
+    return { ...base, environmentId, currentProviderId, connections: [...base.connections, row!] };
+  };
+  const show = (data: object) =>
+    state.call.mockImplementation(async (method: string) =>
+      method === "catalog" ? data : method === "create" ? { threadId: "new-thread" } : { ok: true });
+  const environment = () => JSON.parse(screen.getByTestId("composer").dataset.environment!);
+  const hint = /не занимает машину/;
+  const choose = async (name: RegExp) => {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    fireEvent.click(screen.getByText("Выбрать тестовую модель"));
+  };
+
+  it("says where it runs and creates a thread without naming a machine", async () => {
+    show(withServer(null, "codex"));
+    render(<ConnectionsPanel projectId="project-one" />);
+    await choose(/^Server agent.*Работает на сервере BB, не на машине/);
+    expect(screen.getByText(hint)).toBeTruthy();
+    fireEvent.click(screen.getByText("Создать тред"));
+    expect(screen.getByText(hint)).toBeTruthy();
+    expect(environment()).toEqual({ type: "project-default" });
+    fireEvent.click(screen.getByText("Отправить новый тред"));
+    await waitFor(() => expect(state.toThread).toHaveBeenCalledWith("new-thread"));
+    expect(state.call.mock.calls.find((x) => x[0] === "create")?.[1])
+      .toMatchObject({ expectedProviderId: "server-engine", expectedGroup: "local" });
+  });
+  it("keeps the environment of the source thread as the hint", async () => {
+    show(withServer("environment-one", "codex"));
+    render(<ConnectionsPanel threadId="thread-one" />);
+    await choose(/^Server agent/);
+    fireEvent.click(screen.getByText("Продолжить в новом треде"));
+    expect(environment()).toEqual({ type: "reuse", environmentId: "environment-one" });
+  });
+  it("changes the model in its own thread and continues with another engine on a machine", async () => {
+    show(withServer(null, "server-engine"));
+    render(<ConnectionsPanel threadId="thread-one" />);
+    await choose(/^Server agent/);
+    fireEvent.click(screen.getByText("Применить со следующего хода"));
+    await screen.findByText("Модель выбрана. Она применится со следующего хода.");
+    expect(state.call).toHaveBeenCalledWith("apply", {
+      threadId: "thread-one", providerId: "server-engine", model: "test-model", reasoningLevel: "medium", expectedGroup: "local",
+    });
+    await choose(/^Cursor/);
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.click(screen.getByText("Продолжить в новом треде"));
+    expect(screen.queryByText(hint)).toBeNull();
+    expect(environment()).toEqual({ type: "host", hostId: "host-one", workspace: { type: "unmanaged", path: null } });
   });
 });
 

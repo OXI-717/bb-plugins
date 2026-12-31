@@ -202,6 +202,7 @@ export function ConnectionsPanel({
     </div>
   );
   const canApply = threadId && chosen?.id === catalog?.currentProviderId;
+  const onServer = chosen?.placement === "server";
   const extraTier =
     selection?.serviceTier !== undefined && selection.serviceTier !== "default";
   if (creating && selection && chosen && catalog)
@@ -218,6 +219,7 @@ export function ConnectionsPanel({
           <LanguageSwitch />
         </div>
         <h2>{threadId ? t.continueInNewThread : t.newThread}</h2>
+        {onServer ? <p className="mc-muted">{t.serverHint}</p> : null}
         <NewThreadComposer
           defaultProjectId={catalog.projectId ?? projectId ?? undefined}
           defaultProviderId={selection.providerId}
@@ -227,11 +229,13 @@ export function ConnectionsPanel({
           defaultEnvironment={
             catalog.environmentId
               ? { type: "reuse", environmentId: catalog.environmentId }
-              : {
-                  type: "host",
-                  hostId: catalog.hostId,
-                  workspace: { type: "unmanaged", path: null },
-                }
+              : onServer
+                ? { type: "project-default" }
+                : {
+                    type: "host",
+                    hostId: catalog.hostId,
+                    workspace: { type: "unmanaged", path: null },
+                  }
           }
           initialPrompt={
             threadId
@@ -393,6 +397,7 @@ export function ConnectionsPanel({
           <p className="mc-muted">
             {canApply ? t.applyHint : t.otherEngineHint}
           </p>
+          {onServer ? <p className="mc-muted">{t.serverHint}</p> : null}
           {extraTier && canApply ? (
             <p className="mc-muted">{t.speedModeHint}</p>
           ) : null}

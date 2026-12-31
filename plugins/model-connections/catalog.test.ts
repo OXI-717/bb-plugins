@@ -111,6 +111,66 @@ describe("connection grouping", () => {
     expect(row.detail).toBe("Через пул");
     expect(row.selectable).toBe(true);
   });
+  describe("a provider that runs in the BB server", () => {
+    const classify = (
+      provided: Partial<CatalogProvider>,
+      state?: string,
+      snapshot: typeof pool | null = pool,
+    ) =>
+      classifyConnections(
+        [{ ...provider("any-engine"), ...provided }],
+        new Map(state ? [["any-engine", state]] : []),
+        snapshot,
+        [],
+        null,
+      )[0];
+    const server = { placement: "server" as const, modelCount: 2 };
+    it.each([undefined, "unknown", "ready"])("is offered with models while its state is %s", (state) => {
+      expect(classify(server, state)).toMatchObject({
+        group: "local", selectable: true, placement: "server", detailCode: "onServer",
+        detail: "Работает на сервере BB, не на машине",
+      });
+      expect(classify(server, state, null).selectable).toBe(true);
+    });
+    it.each([
+      ["unauthenticated", "loginRequired"],
+      ["expired", "reloginRequired"],
+      ["not_installed", "notInstalled"],
+      ["unsupported_version", "updateRequired"],
+      ["state-of-a-newer-bb", "needsCheck"],
+    ])("stays closed when it reports %s", (state, detailCode) => {
+      expect(classify(server, state)).toMatchObject({ selectable: false, detailCode });
+    });
+    it.each([
+      [0, undefined, "serverNoModels"],
+      [0, "ready", "serverNoModels"],
+      [null, undefined, "needsCheck"],
+      [null, "ready", "needsCheck"],
+    ])("does not promise a connection with models %s and state %s", (modelCount, state, detailCode) => {
+      expect(classify({ ...server, modelCount }, state)).toMatchObject({ selectable: false, detailCode });
+    });
+    it("stays closed while BB calls it unavailable", () => {
+      expect(classify({ ...server, available: false })).toMatchObject({
+        selectable: false, detailCode: "connectionUnavailable",
+      });
+    });
+    it("does not open an ordinary provider with an unknown state", () => {
+      expect(classify({ modelCount: 2 })).toMatchObject({ selectable: false, detailCode: "needsCheck" });
+    });
+    it("does not bypass the rules of a pooled route", () => {
+      const [row] = classifyConnections(
+        [{ ...provider("acp-oxi-cursor"), ...server }],
+        new Map(),
+        { ...pool, routing: { ...pool.routing, cursor: false } },
+        [],
+        null,
+      );
+      expect(row).toMatchObject({ group: "pool", selectable: false, detailCode: "routeDisabled" });
+    });
+    it("keeps the number of models out of the row", () => {
+      expect(classify(server)).not.toHaveProperty("modelCount");
+    });
+  });
   it("does not leak account identities into a catalog row", () => {
     const rows = classifyConnections(
       [provider("codex")],
