@@ -47,9 +47,14 @@ const reasons:Record<Reason,string>={
   expired:`the plugin no longer has this copy. Download or print it again. ${how}`,
   storage:'this thread has no storage folder that the plugin can read. Only paths that download or pdf returned in this thread work here.',
 };
+/** Without a storage folder nothing can be copied there, so these two reasons must not advise it. */
+const withoutStorage:Partial<Record<Reason,string>>={
+  outside:reasons.storage,
+  expired:'the plugin no longer has this copy. Download or print it again.',
+};
 /** The place in the list names the file, so that no path is repeated. */
-export const refusal=(reason:Reason,index:number,count:number)=>
-  new ArgumentError(`upload: ${count>1 ? `file ${index+1} of ${count}` : 'the file'} was not accepted: ${reasons[reason]} Nothing was selected.`);
+export const refusal=(reason:Reason,index:number,count:number,storage=true)=>
+  new ArgumentError(`upload: ${count>1 ? `file ${index+1} of ${count}` : 'the file'} was not accepted: ${(storage ? null : withoutStorage[reason]) ?? reasons[reason]} Nothing was selected.`);
 
 export class Refused extends Error {
   readonly reason:Reason;
@@ -62,7 +67,7 @@ const failed=(e:unknown):Refused=>e instanceof Refused ? e
 /** The names given to `upload`. */
 export function uploadList(args:Record<string,unknown>):string[] {
   const files=args.files ?? (args.file==null ? null : [args.file]);
-  if(!Array.isArray(files) || files.some(item=>typeof item!=='string' || !item))throw new ArgumentError(`upload: provide file or files as text. ${how}`);
+  if(!Array.isArray(files) || files.some(item=>typeof item!=='string' || !item))throw new ArgumentError(`upload: provide file or files as text: the name of a file in the folder ${uploadFolder} of this thread, or a path that download or pdf returned.`);
   if(files.length>uploadCount)throw new ArgumentError(`upload: up to ${uploadCount} files are accepted in one call. Nothing was selected.`);
   return files as string[];
 }
@@ -269,12 +274,12 @@ export class FileStore {
 }
 
 /** The files of one `upload` call on the browser host. Either all of them are returned or none. */
-export async function collect(store:FileStore,key:string,items:UploadItem[]):Promise<NamedFile[]> {
+export async function collect(store:FileStore,key:string,items:UploadItem[],storage=true):Promise<NamedFile[]> {
   const files:NamedFile[]=[]; let left=uploadLimit;
   for(const [index,item] of items.entries()) {
     let file:NamedFile;
     try {file='own' in item ? await store.read(key,item.own,Math.max(0,left)) : item;}
-    catch(e) {throw refusal(failed(e).reason,index,items.length);}
+    catch(e) {throw refusal(failed(e).reason,index,items.length,storage);}
     left-=Buffer.byteLength(file.data,'base64');
     if(left<0)throw refusal('size',index,items.length);
     files.push(file);
