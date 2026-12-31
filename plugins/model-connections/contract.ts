@@ -33,6 +33,7 @@ export const rowSchema = z.object({
   detail: z.string(),
   detailCode: detailCodeSchema.optional(),
   mark: z.string().nullable(),
+  placement: z.literal("server").optional(),
 });
 export const catalogInput = z
   .object({ threadId: id.optional(), hostId: id.optional() })
@@ -54,6 +55,11 @@ const composerEnvelope = z
     reasoningLevel: reasoning,
     permissionMode: z.enum(["auto", "full", "accept-edits"]),
     serviceTier: z.string().optional(),
+    // Options that the provider declares, such as its account. The same form as in BB;
+    // the composer sends it only after the user has changed one.
+    sessionOptions: z
+      .record(z.string().min(1), z.union([z.string(), z.boolean()]))
+      .optional(),
     executionInputSources: z.record(
       z.string(),
       z.enum(["explicit", "client-preference"]),

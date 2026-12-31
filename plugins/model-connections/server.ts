@@ -30,6 +30,11 @@ const poolOutput = z.object({
 const CATALOG_TIMEOUT_MS = 20_000;
 // Each pool request has its own shorter limit: a slow pool closes its routes, not the list.
 const POOL_TIMEOUT_MS = 8_000;
+// The same for the models of a provider that runs in the BB server.
+const SERVER_MODELS_TIMEOUT_MS = 8_000;
+// Older BB versions do not send this field, and the types of the oldest supported SDK do not have it.
+const isOnServer = (provider: object) =>
+  "placement" in provider && provider.placement === "server";
 const hiddenSchema = z.array(z.string().min(1).max(160)).max(512);
 export default function plugin(bb: BbPluginApi) {
   const creations = z
@@ -76,7 +81,16 @@ export default function plugin(bb: BbPluginApi) {
           signal,
         })
       : null;
-    if (thread && !environment) throw Error(copy.ru.server.environmentUnavailable);
+    // A thread of a provider that runs in the BB server never has an environment.
+    // Any other thread without one is not ready or has lost its machine.
+    if (
+      thread &&
+      !environment &&
+      !(await bb.sdk.providers.list({ signal })).some(
+        (p) => p.id === thread.providerId && isOnServer(p),
+      )
+    )
+      throw Error(copy.ru.server.environmentUnavailable);
     if (thread && (thread.deletedAt !== null || thread.archivedAt !== null))
       throw Error(copy.ru.server.threadUnavailable);
     const hosts = await bb.sdk.hosts.list({ signal });
@@ -108,6 +122,26 @@ export default function plugin(bb: BbPluginApi) {
         ),
       bb.storage.kv.get(`hidden:${hostId}`),
     ]);
+    // Runs beside the check of the thread route below, so that a slow list of models
+    // takes no time from it. It never rejects.
+    const modelCounts = Promise.all(
+      providers.filter(isOnServer).map(async (p) => {
+        const count = await bb.sdk.providers
+          .models({
+            ...routing,
+            providerId: p.id,
+            signal: AbortSignal.any([
+              signal,
+              AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
+            ]),
+          })
+          .then(
+            (answer) => (answer.modelLoadError ? null : answer.models.length),
+            () => null,
+          );
+        return [p.id, count] as const;
+      }),
+    );
     let bypassedProvider: string | null = null;
     let threadRouteUnknown = false;
     if (thread && poolResult) {
@@ -131,6 +165,7 @@ export default function plugin(bb: BbPluginApi) {
       if (status === null && pooledRoutes[thread.providerId] !== undefined)
         threadRouteUnknown = true;
     }
+    const serverModels = new Map(await modelCounts);
     const hidden = hiddenSchema.safeParse(hiddenRaw);
     const connections = classifyConnections(
       providers.map((p) => ({
@@ -139,6 +174,9 @@ export default function plugin(bb: BbPluginApi) {
         available: p.available,
         logoUrl: p.logoUrl,
         icon: p.icon?.glyph ?? "Bot",
+        ...(isOnServer(p)
+          ? { placement: "server" as const, modelCount: serverModels.get(p.id) ?? null }
+          : {}),
       })),
       new Map(states.providers.map((p) => [p.providerId, p.status])),
       poolResult,
@@ -262,8 +300,10 @@ export default function plugin(bb: BbPluginApi) {
         hostId = request.environment.machine.hostId;
       else if (request.environment && "hostId" in request.environment)
         hostId = request.environment.hostId;
-      if (!hostId) throw Error(copy.ru.server.chooseMachineEnvironment);
-      const snapshot = await catalog({ hostId }, request.projectId);
+      // BB gives a provider in its own server no environment: the choice is only a hint for the agent.
+      if (!hostId && !(await bb.sdk.providers.list()).some((p) => p.id === expectedProviderId && isOnServer(p)))
+        throw Error(copy.ru.server.chooseMachineEnvironment);
+      const snapshot = await catalog(hostId ? { hostId } : {}, request.projectId);
       const row = snapshot.connections.find((r) => r.id === expectedProviderId);
       if (!row?.selectable || row.group !== expectedGroup)
         throw Error(copy.ru.server.connectionChanged);

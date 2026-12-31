@@ -65,7 +65,7 @@ async function setup(t:TestContext,kind:'run'|'tools') {
   const endpoint=other?.endpoint ?? await fake.start(); if(!other)t.after(()=>fake.stop());
   const transport=new BrowserTransport(endpoint), data=join(dir,'data');
   const state={location:(threadId:string):any=>({hostId:'thread-host',storageRootPath:storage(threadId)}),read:async(input:any):Promise<any>=>readThreadFiles(input.storageRoot,input.names)};
-  const calls:{method:string;input:any;hostId:string}[]=[], tools=new Map<string,any>();
+  const calls:{method:string;input:any;hostId:string}[]=[], tools=new Map<string,any>(); let configure=(_:any):any=>null;
   const {default:plugin}=await import('./server.ts');
   await plugin({
     settings:{define:()=>({get:async()=>({browserHost:'browser-host',projectProfiles:'{"p":"Example"}',threadProfiles:'{}',closedLocalPorts:''}),onChange:()=>{}})},
@@ -75,12 +75,13 @@ async function setup(t:TestContext,kind:'run'|'tools') {
       return form.output.parse(JSON.parse(JSON.stringify(method==='read' ? await state.read(sent) : await transport.call(sent,data,signal))));
     }})},
     sdk:{threads:{get:async()=>({projectId:'p'}),storageLocation:async({threadId}:any)=>state.location(threadId)}},
-    agents:{registerTool:(tool:any)=>tools.set(tool.name,tool),configure:()=>{}},cli:{register:()=>{}},
+    agents:{registerTool:(tool:any)=>tools.set(tool.name,tool),configure:(given:any)=>{configure=given;}},cli:{register:()=>{}},
   } as any);
+  const instructions=(environment:object|null)=>configure({thread:{id:'one'},project:{id:'p'},environment,host:environment && {id:'thread-host'}}).instructions as string;
   const call=(tool:string,args:object={},threadId='one')=>tools.get('project_browser_'+tool).execute(args,{threadId,projectId:'p',signal:AbortSignal.timeout(8000)}) as Promise<Answer>;
   const page=async(threadId='one')=>other ? 1 : (await call('tabs',{action:'new',url:'https://example.com/'},threadId)).structuredContent.page as number;
   const put=async(name:string,content:string|Buffer='text',threadId='one')=>{const path=join(storage(threadId),'browser-files',name);await mkdir(dirname(path),{recursive:true});await writeFile(path,content);return path;};
-  return {dir,data,state,calls,call,page,put,storage,transport,browser:other?.browser ?? fake,fake,older:other?.browser ?? null,
+  return {dir,data,state,calls,call,page,put,instructions,storage,transport,browser:other?.browser ?? fake,fake,older:other?.browser ?? null,
     reached:()=>other ? other.browser.calls.length : fake.runs.length};
 }
 
@@ -162,6 +163,22 @@ for(const kind of ['run','tools'] as const) {
     const answer=await s.call('upload',{page,ref:'e1',file:'good.txt'});
     assert.match(all(answer),/did not return the files\. Nothing was selected/); assert.doesNotMatch(all(answer),/private/);
     assert.equal((await s.call('tabs',{})).isError,undefined);
+  });
+
+  test(`${kind}: a thread without storage is never sent to a folder it does not have`, async (t) => {
+    const s=await setup(t,kind), page=await s.page();
+    const refused=async(args:object)=>{const answer=await s.call('upload',{page,ref:'e1',...args}); assert.equal(answer.isError,true); assert.doesNotMatch(all(answer),/BB_THREAD_STORAGE|browser-files/); return all(answer);};
+    const {path}=(await s.call('download',{page,ref:'e1'})).structuredContent, foreign=await s.put('mine.txt');
+    // With storage the advice stays.
+    assert.match(all(await s.call('upload',{page,ref:'e1',file:'/etc/hosts'})),/outside the files of this thread.*\$BB_THREAD_STORAGE\/browser-files/);
+    s.state.location=()=>{throw new Error('Thread environment is unavailable');};
+    // A name, a path of any place and a path of another thread get one answer.
+    const named=await refused({file:'good.txt'}); assert.match(named,/no storage folder/);
+    for(const file of ['/etc/hosts','C:\\x\\a.txt',foreign,join(s.data,'files','a'.repeat(64),randomUUID(),'none.txt')])assert.equal(await refused({file}),named);
+    assert.match(await refused({files:[path,'/etc/hosts']}),/file 2 of 2 .*no storage folder/);
+    assert.equal((await s.call('upload',{page,ref:'e1',file:path})).isError,undefined); assert.deepEqual(s.browser.selected.map(file=>file.name),['file.txt']);
+    await rm(dirname(path),{recursive:true});
+    assert.match(await refused({file:path}),/no longer has this copy\. Download or print it again\. Nothing was selected/);
   });
 
   test(`${kind}: a download that cannot be kept says so`, async (t) => {
@@ -406,6 +423,15 @@ test('copies stay within their space, and only copies are removed', async (t) =>
   const half=await store.slot(b); await writeFile(join(half,'incoming'),''); await truncate(join(half,'incoming'),threadSpace*3/4); await utimes(half,new Date(1),new Date(1));
   assert.ok(await exists((await store.settle(half,'half'))!.path));
   const linked=await store.slot(b); await symlink(huge,join(linked,'incoming')); assert.equal(await store.settle(linked,'x'),null); assert.ok(await exists(huge));
+});
+
+test('run: the hints name the storage folder only to a thread on a machine', async (t) => {
+  const s=await setup(t,'run'), page=await s.page(), machine=s.instructions({id:'e'}), server=s.instructions(null);
+  assert.match(machine,/copy it into \$BB_THREAD_STORAGE\/browser-files/);
+  assert.doesNotMatch(server,/BB_THREAD_STORAGE|browser-files/); assert.match(server,/no storage folder, so upload accepts only paths that download and pdf returned/);
+  for(const text of [machine,server])assert.match(text,/^BrowserOS project profile: Example\..*3 MB per call.*Do not retry an ambiguous action\./);
+  assert.match(browserTools.find(tool=>tool.name==='upload')!.description,/if this thread has a machine, copy each file directly into \$BB_THREAD_STORAGE/);
+  const answer=await s.call('upload',{page,ref:'e1',file:5}); assert.equal(answer.isError,true); assert.match(all(answer),/provide file or files as text/); assert.doesNotMatch(all(answer),/BB_THREAD_STORAGE/);
 });
 
 test('names are plain, and the tools explain the folder', () => {

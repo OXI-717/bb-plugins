@@ -19,6 +19,8 @@ export const DETAIL_CODES = [
   "externalCodexPool",
   "externalCodexPoolUnavailable",
   "threadRouteUnconfirmed",
+  "onServer",
+  "serverNoModels",
 ] as const;
 
 export type DetailCode = (typeof DETAIL_CODES)[number];
@@ -49,6 +51,8 @@ const ru = {
   hideInChooser: "Скрыть только в этом выборщике",
   applyHint: "Изменение не прервёт текущий ответ.",
   otherEngineHint: "Другой движок продолжит работу в новом треде.",
+  serverHint:
+    "Движок работает на сервере BB и не занимает машину. Рабочая среда в форме создания для него только подсказка.",
   speedModeHint:
     "Выбранный режим скорости можно использовать при создании нового треда.",
   saving: "Сохраняю…",
@@ -83,6 +87,8 @@ const ru = {
     externalCodexPool: "Внешний пул Codex",
     externalCodexPoolUnavailable: "Внешний пул Codex недоступен",
     threadRouteUnconfirmed: "Маршрут треда не подтверждён",
+    onServer: "Работает на сервере BB, не на машине",
+    serverNoModels: "На сервере BB нет доступных моделей. Проверьте вход в настройках BB",
   } satisfies Record<DetailCode, string>,
   server: {
     bbTimeout: "BB не ответил за 20 секунд. Повторите попытку",
@@ -136,6 +142,8 @@ const en: Copy = {
   hideInChooser: "Hide in this chooser only",
   applyHint: "This change will not interrupt the current response.",
   otherEngineHint: "A different engine will continue the work in a new thread.",
+  serverHint:
+    "This engine runs on the BB server and does not occupy a machine. For it, the environment in the creation form is only a hint.",
   speedModeHint:
     "The selected speed mode can be used when creating a new thread.",
   saving: "Saving…",
@@ -170,6 +178,8 @@ const en: Copy = {
     externalCodexPool: "External Codex pool",
     externalCodexPoolUnavailable: "External Codex pool unavailable",
     threadRouteUnconfirmed: "Thread route unconfirmed",
+    onServer: "Runs on the BB server, not on a machine",
+    serverNoModels: "No models available on the BB server. Check the sign-in in BB settings",
   },
   server: {
     bbTimeout: "BB did not respond within 20 seconds. Please try again",
