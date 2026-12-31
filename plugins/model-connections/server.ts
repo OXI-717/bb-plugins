@@ -122,27 +122,25 @@ export default function plugin(bb: BbPluginApi) {
         ),
       bb.storage.kv.get(`hidden:${hostId}`),
     ]);
-    const serverModels = new Map(
-      await Promise.all(
-        providers
-          .filter(isOnServer)
-          .map(async (p) => {
-            const count = await bb.sdk.providers
-              .models({
-                ...routing,
-                providerId: p.id,
-                signal: AbortSignal.any([
-                  signal,
-                  AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
-                ]),
-              })
-              .then(
-                (answer) => (answer.modelLoadError ? null : answer.models.length),
-                () => null,
-              );
-            return [p.id, count] as const;
-          }),
-      ),
+    // Runs beside the check of the thread route below, so that a slow list of models
+    // takes no time from it. It never rejects.
+    const modelCounts = Promise.all(
+      providers.filter(isOnServer).map(async (p) => {
+        const count = await bb.sdk.providers
+          .models({
+            ...routing,
+            providerId: p.id,
+            signal: AbortSignal.any([
+              signal,
+              AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
+            ]),
+          })
+          .then(
+            (answer) => (answer.modelLoadError ? null : answer.models.length),
+            () => null,
+          );
+        return [p.id, count] as const;
+      }),
     );
     let bypassedProvider: string | null = null;
     let threadRouteUnknown = false;
@@ -167,6 +165,7 @@ export default function plugin(bb: BbPluginApi) {
       if (status === null && pooledRoutes[thread.providerId] !== undefined)
         threadRouteUnknown = true;
     }
+    const serverModels = new Map(await modelCounts);
     const hidden = hiddenSchema.safeParse(hiddenRaw);
     const connections = classifyConnections(
       providers.map((p) => ({

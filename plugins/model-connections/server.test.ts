@@ -620,6 +620,18 @@ describe("time limits on a loaded machine", () => {
       { id: "server-engine", selectable: false, detailCode: "needsCheck" },
     ]);
   });
+  it("takes no time from the thread route while a server provider lists its models", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("providers.list", async () => [engine("codex", "Codex"), { ...engine("server-engine", "Server"), placement: "server" }]);
+    f.harness.sdk.stub("providers.models", async (raw: unknown) =>
+      answerAfter(9_000, raw, { models: [{ model: "late" }], selectedOnlyModels: [], modelLoadError: null }));
+    slowPool(f, { status: 7_000, account: 7_000 });
+    const data = await catalogWithin(f, 15_100, { threadId: "thread-one" });
+    expect(data.connections).toMatchObject([
+      { id: "codex", group: "pool", selectable: true },
+      { id: "server-engine", selectable: false, detailCode: "needsCheck" },
+    ]);
+  });
   it("never waits longer than 20 seconds in total for the pool", async () => {
     const f = await setup();
     slowEngines(f, 19_000);
