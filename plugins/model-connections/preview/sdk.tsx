@@ -1,8 +1,9 @@
 import { useEffect } from "react";
-import { classifyConnections } from "../catalog";
+import { classifyConnections, type CatalogProvider } from "../catalog";
 const state = new URLSearchParams(location.search).get("state");
 const hidden = new Set<string>();
-const providers = [
+// "server": the thread itself has no machine. "signed-out": its engine offers no models yet.
+const providers: CatalogProvider[] = [
   ["claude-code", "Claude Code"],
   ["acp-cursor", "Cursor"],
   ["codex", "Codex"],
@@ -20,12 +21,21 @@ const providers = [
   logoUrl: null,
   icon: "Toolbox",
 }));
+providers.push({
+  id: "server-example",
+  name: "Server agent",
+  available: true,
+  logoUrl: null,
+  icon: "Toolbox",
+  placement: "server",
+  modelCount: state === "signed-out" ? 0 : 2,
+});
 const snapshot = () => ({
   hostId: "host-example",
   hosts: [{ id: "host-example", name: "Рабочая машина" }],
-  environmentId: "environment-example",
+  environmentId: state === "server" ? null : "environment-example",
   projectId: "project-example",
-  currentProviderId: "codex",
+  currentProviderId: state === "server" ? "server-example" : "codex",
   poolAvailable: true,
   connections: classifyConnections(
     providers,
@@ -151,6 +161,15 @@ export function experimental_ProviderModelPicker({
     </label>
   );
 }
-export function experimental_NewThreadComposer() {
-  return <p>Демонстрация формы. Реальные треды в preview не создаются.</p>;
+export function experimental_NewThreadComposer({
+  defaultEnvironment,
+}: {
+  defaultEnvironment?: { type: string };
+}) {
+  return (
+    <p>
+      Демонстрация формы. Реальные треды в preview не создаются. Среда по
+      умолчанию: {defaultEnvironment?.type}.
+    </p>
+  );
 }

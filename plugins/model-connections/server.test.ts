@@ -388,6 +388,123 @@ describe("model connections RPC", () => {
   });
 });
 
+describe("a provider that runs in the BB server", () => {
+  const engine = (id: string, extra: object = {}) => ({
+    id, displayName: id, available: true, logoUrl: null, icon: { glyph: "Bot" }, ...extra,
+  });
+  // Like BB: the provider reports no state, and its threads have no environment.
+  async function setupServer({ models = 2, placement = "server", providerId = "server-engine" }: {
+    models?: number; placement?: string; providerId?: string;
+  } = {}) {
+    const f = await setup();
+    f.harness.sdk.stub("system.config", async () => ({ primaryHostId: "host-one" }));
+    f.harness.sdk.stub("providers.list", async () => [
+      engine("codex"), engine("pi"), engine("server-engine", placement ? { placement } : {}),
+    ]);
+    f.harness.sdk.stub("system.providerStates", async () => ({
+      providers: [
+        { providerId: "codex", status: "ready" },
+        { providerId: "pi", status: "unknown" },
+        { providerId: "server-engine", status: "unknown" },
+      ],
+    }));
+    f.harness.sdk.stub("providers.models", async () => ({
+      models: Array.from({ length: models }, (_, index) => ({ model: `model-${index}` })),
+      selectedOnlyModels: [], modelLoadError: null,
+    }));
+    const thread = (extra: object = {}) =>
+      f.harness.sdk.stub("threads.get", async () =>
+        makeThreadResponse({ id: "thread-one", projectId: "project-one", environmentId: null, providerId, status: "idle", ...extra }));
+    thread();
+    const catalog = async (input: object) => catalogOutput.parse(await f.harness.behavior.callRpc("catalog", input));
+    const row = async (input: object) => (await catalog(input)).connections.find((item) => item.id === "server-engine");
+    return { ...f, thread, catalog, row };
+  }
+  const applyServer = { ...apply, providerId: "server-engine", expectedGroup: "local" };
+  const createServer = (environment: object) => {
+    const input = create();
+    return {
+      ...input, expectedProviderId: "server-engine", expectedGroup: "local",
+      request: { ...input.request, providerId: "server-engine", permissionMode: "full", environment },
+    };
+  };
+  const spawned = (f: Awaited<ReturnType<typeof setup>>) => f.harness.inspection.sdk.callsTo("threads.spawn");
+
+  it("is offered on a machine by its models, and only its models are requested", async () => {
+    const f = await setupServer();
+    expect(await f.row({ hostId: "host-one" })).toMatchObject({ selectable: true, placement: "server", detailCode: "onServer" });
+    expect((await f.catalog({ hostId: "host-one" })).connections.find((item) => item.id === "pi"))
+      .toMatchObject({ selectable: false, detailCode: "needsCheck" });
+    for (const [args] of f.harness.inspection.sdk.callsTo("providers.models"))
+      expect(args).toMatchObject({ hostId: "host-one", providerId: "server-engine" });
+  });
+  it("does not promise a connection before the sign-in or when the models cannot be read", async () => {
+    const f = await setupServer({ models: 0 });
+    expect(await f.row({})).toMatchObject({ selectable: false, detailCode: "serverNoModels" });
+    f.harness.sdk.stub("providers.models", async () => ({
+      models: [{ model: "stale" }], selectedOnlyModels: [], modelLoadError: { providerId: "server-engine", code: "failed", detail: null },
+    }));
+    expect(await f.row({})).toMatchObject({ selectable: false, detailCode: "needsCheck" });
+    f.harness.sdk.stub("providers.models", async () => { throw Error("offline"); });
+    const data = await f.catalog({});
+    expect(data.connections).toMatchObject([{ id: "codex", selectable: true }, { id: "pi" }, { id: "server-engine", selectable: false }]);
+  });
+  it("changes nothing for a BB that does not report the placement", async () => {
+    const f = await setupServer({ placement: "" });
+    const row = await f.row({ hostId: "host-one" });
+    expect(row).toMatchObject({ selectable: false, detailCode: "needsCheck" });
+    expect(row).not.toHaveProperty("placement");
+    expect(f.harness.inspection.sdk.callsTo("providers.models")).toHaveLength(0);
+    await expect(f.catalog({ threadId: "thread-one" })).rejects.toThrow("Рабочая среда треда недоступна");
+  });
+  it("lists connections and applies a model in a thread without an environment", async () => {
+    const f = await setupServer();
+    const data = await f.catalog({ threadId: "thread-one" });
+    expect(data).toMatchObject({ hostId: "host-one", environmentId: null, currentProviderId: "server-engine" });
+    expect(await f.row({ threadId: "thread-one", hostId: "host-one" })).toMatchObject({ selectable: true });
+    await f.harness.behavior.callRpc("apply", applyServer);
+    expect(f.harness.inspection.sdk.callsTo("threads.update").map(([args]) => args))
+      .toEqual([{ threadId: "thread-one", model: "model-one", reasoningLevel: "medium" }]);
+  });
+  it("accepts any known machine for a thread that has none", async () => {
+    const f = await setupServer();
+    f.harness.sdk.stub("hosts.list", async () => ["host-one", "host-two"].map((id) => makeHostResponse({ id, name: id })));
+    expect(await f.catalog({ threadId: "thread-one", hostId: "host-two" })).toMatchObject({ hostId: "host-two" });
+  });
+  it("still refuses a machine thread that lost its environment, and an archived thread", async () => {
+    const f = await setupServer({ providerId: "codex" });
+    await expect(f.catalog({ threadId: "thread-one" })).rejects.toThrow("Рабочая среда треда недоступна");
+    await expect(f.harness.behavior.callRpc("apply", { ...apply })).rejects.toThrow("Рабочая среда треда недоступна");
+    f.thread({ providerId: "server-engine", archivedAt: 1 });
+    await expect(f.catalog({ threadId: "thread-one" })).rejects.toThrow("Тред недоступен");
+    expect(f.harness.inspection.sdk.callsTo("threads.update")).toHaveLength(0);
+  });
+  it.each([
+    ["the default of the project", { type: "project-default" }],
+    ["a new machine", { type: "provider", environmentProviderId: "worktree", machine: { type: "new", machineProviderId: "cloud" }, inputs: null }],
+    ["a known machine", { type: "host", hostId: "host-one", workspace: { type: "unmanaged", path: null } }],
+  ])("creates a thread without requiring a machine: %s", async (_name, environment) => {
+    const f = await setupServer();
+    await expect(f.harness.behavior.callRpc("create", createServer(environment))).resolves.toEqual({ threadId: "thread-created" });
+    expect(spawned(f)).toHaveLength(1);
+    expect(spawned(f)[0][0]).toMatchObject({ providerId: "server-engine", environment, parentThreadId: "thread-one" });
+  });
+  it("does not create a thread without a model to run", async () => {
+    const f = await setupServer({ models: 0 });
+    await expect(f.harness.behavior.callRpc("create", createServer({ type: "project-default" }))).rejects.toThrow("Подключение изменилось");
+    expect(spawned(f)).toHaveLength(0);
+  });
+  it("keeps the machine required for every other provider", async () => {
+    const f = await setupServer();
+    const input = create();
+    const before = f.harness.inspection.sdk.callsTo("system.providerStates").length;
+    await expect(f.harness.behavior.callRpc("create", { ...input, request: { ...input.request, environment: { type: "project-default" } } }))
+      .rejects.toThrow("Выберите рабочую среду на конкретной машине");
+    expect(f.harness.inspection.sdk.callsTo("system.providerStates")).toHaveLength(before);
+    expect(spawned(f)).toHaveLength(0);
+  });
+});
+
 describe("time limits on a loaded machine", () => {
   // AbortSignal.timeout uses a native timer that a fake clock cannot move.
   beforeEach(() => {
@@ -490,6 +607,17 @@ describe("time limits on a loaded machine", () => {
     expect(late.connections).toMatchObject([
       { id: "codex", selectable: false, detail: "Маршрут треда не подтверждён" },
       { id: "pi", group: "local", selectable: true },
+    ]);
+  });
+  it("closes only the server provider when its models need more than 8 seconds", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("providers.list", async () => [engine("codex", "Codex"), { ...engine("server-engine", "Server"), placement: "server" }]);
+    f.harness.sdk.stub("providers.models", async (raw: unknown) =>
+      answerAfter(9_000, raw, { models: [{ model: "late" }], selectedOnlyModels: [], modelLoadError: null }));
+    const data = await catalogWithin(f, 8_100, { hostId: "host-one" });
+    expect(data.connections).toMatchObject([
+      { id: "codex", selectable: true },
+      { id: "server-engine", selectable: false, detailCode: "needsCheck" },
     ]);
   });
   it("never waits longer than 20 seconds in total for the pool", async () => {

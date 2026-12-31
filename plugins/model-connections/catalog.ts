@@ -6,12 +6,16 @@ export interface CatalogProvider {
   available: boolean;
   logoUrl: string | null;
   icon: string;
+  /** Set by BB for a provider that runs in its server and occupies no machine. */
+  placement?: "server";
+  /** Only for such a provider: how many models it offers now, null when the check failed. */
+  modelCount?: number | null;
 }
 export interface PoolSnapshot {
   routing: Record<string, boolean>;
   accounts: { provider: string; enabled: boolean }[];
 }
-export interface Connection extends CatalogProvider {
+export interface Connection extends Omit<CatalogProvider, "modelCount"> {
   group: "local" | "pool";
   selectable: boolean;
   hidden: boolean;
@@ -38,7 +42,7 @@ export function classifyConnections(
 ): Connection[] {
   const seen = new Set<string>();
   const rows: Connection[] = [];
-  for (const p of providers) {
+  for (const { modelCount, ...p } of providers) {
     if (seen.has(p.id)) continue;
     seen.add(p.id);
     const key = pooledRoutes[p.id];
@@ -49,6 +53,12 @@ export function classifyConnections(
       (!dedicated &&
         (pool?.routing[key] === false || bypassedProvider === p.id));
     const state = states.get(p.id) ?? "unknown";
+    // Such a provider may report no health at all. BB calls it available before any
+    // sign-in too, so only a model that can be chosen shows that it works.
+    const onServer =
+      local &&
+      p.placement === "server" &&
+      (state === "unknown" || state === "ready");
     const configured =
       key !== undefined &&
       pool?.routing[key] === true &&
@@ -62,7 +72,10 @@ export function classifyConnections(
           : !configured
             ? "noEnabledAccounts"
             : "viaPool";
-    if (local && state === "ready") detailCode = "localAuth";
+    if (onServer) {
+      if (modelCount) detailCode = "onServer";
+      else if (modelCount === 0) detailCode = "serverNoModels";
+    } else if (local && state === "ready") detailCode = "localAuth";
     if (state === "not_installed") detailCode = "notInstalled";
     else if (local && state === "unauthenticated") detailCode = "loginRequired";
     else if (local && state === "expired") detailCode = "reloginRequired";
@@ -83,7 +96,7 @@ export function classifyConnections(
       selectable:
         p.available &&
         state !== "not_installed" &&
-        (local ? state === "ready" : !!configured),
+        (onServer ? !!modelCount : local ? state === "ready" : !!configured),
       detail: copy.ru.details[detailCode],
       detailCode,
       mark:

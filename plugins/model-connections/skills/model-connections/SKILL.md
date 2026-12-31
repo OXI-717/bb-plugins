@@ -5,7 +5,7 @@ description: Inspect local and pooled model connections and select a model with 
 
 # Model connections
 
-Open **OXI Model Connections** in a thread header or BB navigation. Local connections and Pooler are separate groups. Choose the execution machine on the navigation page; a thread panel uses that thread's environment.
+Open **OXI Model Connections** in a thread header or BB navigation. Local connections and Pooler are separate groups. Choose the execution machine on the navigation page; a thread panel uses that thread's environment. A row with `"placement": "server"` runs on the BB server and needs no machine; a thread of such a provider has no environment and is listed the same way.
 
 Read connections with `bb model-connections list --host MACHINE_ID --json` or `bb model-connections list --thread THREAD_ID --json`.
 

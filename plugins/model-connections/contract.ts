@@ -33,6 +33,7 @@ export const rowSchema = z.object({
   detail: z.string(),
   detailCode: detailCodeSchema.optional(),
   mark: z.string().nullable(),
+  placement: z.literal("server").optional(),
 });
 export const catalogInput = z
   .object({ threadId: id.optional(), hostId: id.optional() })
