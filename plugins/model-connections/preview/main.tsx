@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import plugin from "../app";
 
-// ?view=nav|thread|new, ?state=loading|error|empty|server|signed-out, ?theme=dark
+// ?view=nav|thread|new, ?state=loading|error|empty|server|signed-out|slow-pool, ?theme=dark
 const params = new URLSearchParams(location.search);
 document.documentElement.classList.toggle("dark", params.get("theme") === "dark");
 const views: Record<string, React.ComponentType<Record<string, unknown>>> = {};

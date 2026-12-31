@@ -7,6 +7,7 @@ import type { UiLanguage } from "./ui-language";
 export const DETAIL_CODES = [
   "needsCheck",
   "poolUnavailable",
+  "poolTimeout",
   "routeDisabled",
   "noEnabledAccounts",
   "viaPool",
@@ -37,6 +38,8 @@ const ru = {
   checking: "Проверяю подключения…",
   poolUnavailableNotice:
     "Пул сейчас недоступен. Его подключения не будут выданы за локальные.",
+  poolTimeoutNotice:
+    "Пул не успел ответить, поэтому его подключения пока закрыты. Обновите список.",
   groups: {
     local: "Локальные подключения",
     pool: "Pooler",
@@ -61,6 +64,7 @@ const ru = {
   createThread: "Создать тред",
   backToConnections: "← К подключениям",
   newThread: "Новый тред",
+  createFailed: "Запрос не завершился:",
   errors: {
     refreshFailed: "Не удалось обновить подключения. Попробуйте ещё раз.",
     visibilityFailed: "Не удалось сохранить видимость подключения.",
@@ -75,6 +79,7 @@ const ru = {
   details: {
     needsCheck: "Нужна проверка подключения",
     poolUnavailable: "Пул недоступен",
+    poolTimeout: "Пул не успел ответить",
     routeDisabled: "Маршрут выключен",
     noEnabledAccounts: "Нет включённых аккаунтов",
     viaPool: "Через пул",
@@ -98,6 +103,9 @@ const ru = {
     threadMachineChanged: "Машина треда изменилась",
     otherEngineNewThread: "Другой движок запускается в новом треде",
     connectionChanged: "Подключение изменилось. Обновите список",
+    poolTimeout: "Пул не успел ответить. Повторите попытку",
+    threadTreeTooDeep:
+      "BB не создаёт треды на такой глубине дерева. Продолжите из треда уровнем выше или создайте тред без исходного",
     connectionNotFound: "Подключение не найдено",
     requestChanged: "Запрос изменился. Проверьте уже созданные треды",
     launchAlreadyRequested:
@@ -128,6 +136,8 @@ const en: Copy = {
   checking: "Checking connections…",
   poolUnavailableNotice:
     "The pool is currently unavailable. Its connections will not be shown as local.",
+  poolTimeoutNotice:
+    "The pool did not respond in time, so its connections are closed for now. Refresh the list.",
   groups: {
     local: "Local connections",
     pool: "Pooler",
@@ -152,6 +162,7 @@ const en: Copy = {
   createThread: "Create thread",
   backToConnections: "← Back to connections",
   newThread: "New thread",
+  createFailed: "The request did not complete:",
   errors: {
     refreshFailed: "Could not refresh connections. Please try again.",
     visibilityFailed: "Could not save connection visibility.",
@@ -166,6 +177,7 @@ const en: Copy = {
   details: {
     needsCheck: "Connection check needed",
     poolUnavailable: "Pool unavailable",
+    poolTimeout: "Pool did not respond in time",
     routeDisabled: "Route disabled",
     noEnabledAccounts: "No enabled accounts",
     viaPool: "Via pool",
@@ -189,6 +201,9 @@ const en: Copy = {
     threadMachineChanged: "The thread machine changed",
     otherEngineNewThread: "A different engine starts in a new thread",
     connectionChanged: "Connection changed. Refresh the list",
+    poolTimeout: "The pool did not respond in time. Please try again",
+    threadTreeTooDeep:
+      "BB does not create threads this deep in the tree. Continue from a thread one level up or create one without a source thread",
     connectionNotFound: "Connection not found",
     requestChanged: "The request changed. Check already created threads",
     launchAlreadyRequested:

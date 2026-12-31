@@ -39,6 +39,8 @@ export function classifyConnections(
   pool: PoolSnapshot | null,
   hidden: string[],
   bypassedProvider: string | null,
+  /** Without a pool answer: it did not come in time, which says nothing about the pool itself. */
+  poolTimedOut = false,
 ): Connection[] {
   const seen = new Set<string>();
   const rows: Connection[] = [];
@@ -66,7 +68,9 @@ export function classifyConnections(
     let detailCode: DetailCode = local
       ? "needsCheck"
       : pool === null
-        ? "poolUnavailable"
+        ? poolTimedOut
+          ? "poolTimeout"
+          : "poolUnavailable"
         : pool.routing[key] !== true
           ? "routeDisabled"
           : !configured

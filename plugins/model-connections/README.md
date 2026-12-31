@@ -37,7 +37,7 @@ Native provider artwork is shown when available, with compact letter/symbol fall
 
 - Model catalog loading, reasoning reconciliation, draft handling, and submission controls remain BB-owned. Confirmed selections are revalidated before mutation: if execution routing changes between open and submit, the action fails closed instead of silently switching groups.
 - Thread creation uses a bounded persistent journal so an uncertain spawn is never resent automatically, even across plugin reloads.
-- The chooser reads only a read-only subset of OXI Account Pool's `status.get` and `thread.account` RPCs. It never receives API keys, tokens, or account emails. If Account Pool is unavailable, known pooled routes stay unavailable rather than being relabeled as local.
+- The chooser reads only a read-only subset of OXI Account Pool's `status.get` and `thread.account` RPCs. It never receives API keys, tokens, or account emails. If Account Pool is unavailable, known pooled routes stay unavailable rather than being relabeled as local. If it does not answer within 8 seconds, the chooser asks once more and then says that the pool did not respond in time.
 
 ## Works well with
 
