@@ -35,6 +35,16 @@ it('uses one direct aggregate without paged snapshots',async()=>{
  expect(report.historyCoverage).toMatchObject({rowsRead:65536,truncated:true,capacityDroppedEvents:4});
  expect(JSON.stringify(report)).not.toContain('PRIVATE');
 });
+it('adds the outcomes of pauses only where Antigravity is known, for the same period',async()=>{
+ const hub={trafficDiagnostics:()=>({unavailable:true}),observations:()=>({unavailable:true}),status:async()=>({accounts:[]})};
+ const counts={countedSince:5,resumed:2,expired:1,'guard-refused':0,'launcher-gone':0,ended:0},nativeLinkPauses=vi.fn(()=>counts);
+ const read=(operations:object)=>PoolOperations.prototype.diagnostics.call(operations as never,0,3600000);
+ const {nativeLinkPauses:found,...rest}=await read({hub,nativeLinkPauses});
+ expect(found).toEqual(counts);
+ expect(nativeLinkPauses).toHaveBeenCalledExactlyOnceWith(0,3600000);
+ // Nothing else in the report changes, and without it the report is as before.
+ expect(await read({hub})).toEqual({...rest,collectedAt:expect.any(Number)});
+});
 it('aggregates a capacity-sized iterable once without paging or sorting',()=>{
  let visits=0;
  const rows={*[Symbol.iterator](){for(let i=0;i<65536;i++){visits++;yield {hour:0,provider:'codex',queueWaits:1,queueWaitMs:2,queueFailures:0};}}};

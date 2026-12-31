@@ -432,6 +432,23 @@ The launcher is responsible for what the pause means: no process of the client r
 is sent, and before it goes on the launcher itself has checked the VPN of its machine between two
 confirmed polls.
 
+The log of the plugin has one line for the end of each pause: `Account Pooler pause of an Antigravity
+session without connection {"hostId","threadId","outcome","outageMs","announced"}`.
+
+| `outcome` | What Pooler has seen |
+| --- | --- |
+| `resumed` | Confirmed polls with `/suspended`, then one without it or a completed turn |
+| `expired` | No confirmed return before the pause ran out |
+| `guard-refused` | Guard refused a poll with `/suspended` for good; a temporary failure is no outcome |
+| `launcher-gone` | The machine confirmed the end of the process before the pause ran out |
+| `ended` | After a poll with `/suspended` the launcher ended the session itself, for example because a person stopped the turn |
+
+`outageMs` begins with the last answer before the pause, so it includes the seconds in which the turn still
+ran; after a restart of Pooler it can begin with that. `announced: false` means that no poll with `/suspended`
+has arrived: then only the silence of a session that may be suspended speaks for a pause, and a launcher that was
+killed without one looks the same. `bb pool diagnostics` counts the outcomes of a period in
+`nativeLinkPauses`, from memory, since `countedSince`.
+
 ## Account session capacity
 
 A managed account takes between 1 and 24 task sessions. The default for a newly

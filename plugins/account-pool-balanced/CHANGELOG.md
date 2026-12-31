@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.206
+
+**A pause of an Antigravity session without a connection now leaves a trace, also when all went well.** So far only a turn that ended showed that there had been a pause. The log of the plugin gets one line per pause: machine, chat, how long there was no confirmed connection, and how it ended: `resumed`, `expired`, `guard-refused`, `launcher-gone` or `ended`.
+
+- `bb pool diagnostics` counts these outcomes for the chosen period in `nativeLinkPauses`. The count is kept in memory and begins with the start of the plugin (`countedSince`).
+- Terms, places and the rules of admission have not changed.
+
 ## 0.4.205
 
 **An update no longer leaves an error of the previous version behind.** When an account was recovering from a hold of its provider and a long response was still open, the stopped version set one more timer. It read the database that BB had closed by then, and BB showed `The database connection is not open` at the plugin. A stopped version sets this timer no more. The open responses go on as before.
