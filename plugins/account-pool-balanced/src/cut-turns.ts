@@ -123,8 +123,7 @@ export function neverReached(text: string): boolean {
     report.attempts.every(({ phase, result }) => phase === 'acquire' && /^transport-(?:timeout|or-transient)$/.test(result));
 }
 /** The launcher on a Mac could not open its SSH connection, word for word. It starts the agent only afterwards. */
-const KEY_LOCKED = new RegExp('^Mac Pooler egress SSH unavailable: ключ не принят\\. macOS отдаёт пароль ключа только при разблокированном экране: ' +
-  'разблокируйте экран Mac и выполните /usr/bin/ssh-add --apple-use-keychain ~/\\.ssh/id_[a-z0-9_]+(?: ~/\\.ssh/id_[a-z0-9_]+)*, затем повторите$');
+const KEY_LOCKED = /^Mac Pooler egress SSH unavailable: ключ не принят\. macOS отдаёт пароль ключа только при разблокированном экране: разблокируйте экран Mac и выполните \/usr\/bin\/ssh-add --apple-use-keychain ~\/\.ssh\/id_[a-z0-9_]+(?: ~\/\.ssh\/id_[a-z0-9_]+)*, затем повторите$/;
 /** The launch has ended because the key was locked away, before there was a session. Like the above it counts only for a continuation. */
 export function keyWasLocked(text: string): boolean {
   const report = launcherReport(text);
