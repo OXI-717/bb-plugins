@@ -203,6 +203,26 @@ describe('Happ for a BB host outside the graphical session',()=>{
   expect(await readPassiveState(read,'darwin',()=>1000)).toMatchObject({state:'unknown'});
   expect(after.calls.length).toBeGreaterThan(0);
  });
+ describe.each([
+  ['AmneziaVPN','/Applications/AmneziaVPN.app/Contents/MacOS/AmneziaVPN-service'],
+  ['OpenVPN Connect','/Library/Frameworks/OpenVPNConnect.framework/Versions/Current/usr/sbin/ovpnagent'],
+ ])('next to %s',(_app,path)=>{
+  const other=` 605 Wed Nov 11 11:00:00 2026     ${path}`,both=TUNNEL+'\n'+other;
+  const moved=table().replaceAll('utun6','utun7');
+  it.each<[string,Machine]>([
+   ['it has the default route and Happ does not run',{ps:other,route:'utun7',table:moved,files:files({pid:'605',units:[8]})}],
+   ['it has the default route and Happ keeps its own tunnel',{ps:both,route:'utun7',table:moved}],
+   ['it has the default route and Happ keeps no tunnel',{ps:both,route:'utun7',table:moved,files:files({units:[]})}],
+   ['its tunnel has no agent of macOS',{ps:both,route:'utun7',table:moved,link:link('utun7','')}],
+   ['it takes the external route only',{ps:both,external:'utun7'}],
+   ['it takes half of the addresses past Happ',{ps:both,table:table(['128.0/1            192.0.2.1          UGSc                utun7       '])}],
+  ])('is unknown when %s',async(_name,options)=>{
+   expect(await look(options)).toMatchObject({state:'unknown',reason:'invalid_evidence'});
+  });
+  it('accepts Happ while that service only waits',async()=>{
+   expect(await look({ps:both})).toMatchObject({state:'connected',source:'happ'});
+  });
+ });
  it('still accepts a Tailscale exit next to a Happ that holds another tunnel',async()=>{
   expect(await look({route:'utun5',tailscale:TAILSCALE_EXIT})).toMatchObject({source:'tailscale',state:'connected'});
  });
