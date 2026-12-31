@@ -20,8 +20,9 @@ Requires BB 0.46.1+ (Plugin SDK `>=0.6.49`) and Node/npm.
 ## How connections are grouped
 
 - **Local connections:** Provider-owned authentication reported ready on the selected execution machine.
+- **On the BB server:** A provider that BB runs in its own server, such as `bb-harness`, occupies no machine and may report no sign-in state. It is listed with the local connections once it offers at least one model, marked as running on the BB server.
 - **Pooler:** Supported OXI Account Pool routes with enabled routing and at least one enabled account. This reflects current configuration state, not a live network health check or a guarantee about which account handles the next request. When Account Pool sends Codex to an external pool, Codex also appears here and is selectable only while that connection is usable.
-- **Hidden & unavailable:** Missing installations, unknown authentication states, and entries you chose to hide on the current machine. Hiding affects only this chooser on that machine; it does not disable providers, alter Pooler routing, or interrupt running work.
+- **Hidden & unavailable:** Missing installations, unknown authentication states, server providers without models, and entries you chose to hide on the current machine. Hiding affects only this chooser on that machine; it does not disable providers, alter Pooler routing, or interrupt running work.
 
 Native provider artwork is shown when available, with compact letter/symbol fallbacks for custom pooled connections.
 
@@ -29,6 +30,8 @@ Native provider artwork is shown when available, with compact letter/symbol fall
 
 - **Same provider:** Selecting a model updates the thread's sticky model and reasoning through BB's public SDK without interrupting an active response. Selecting a non-default service tier opens a new thread because BB's thread-update SDK method does not modify service tiers.
 - **Different provider:** Opens BB's native new-thread composer after an explicit click, pre-seeded with a reference to the source thread and its workspace inside the same project. You can review prompt, attachments, environment, and permission mode before sending. The source thread is not stopped; the new thread is created as its child.
+
+- **Provider on the BB server:** Its threads have no environment. The panel works in them too: a model change applies to the next turn, and another provider opens a new thread on the machine you choose. The environment in the creation form is only a hint for such a provider.
 
 ## Safety and data boundaries
 
