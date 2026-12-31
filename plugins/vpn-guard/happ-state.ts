@@ -5,6 +5,13 @@ import {PROVIDER_NETWORKS} from './provider-networks.js';
 const HAPP_SERVICE=/^\*?\s*\(Connected\)\s+([0-9A-Fa-f-]{36})\s+VPN \(su\.ffg\.happ\.plus\)\s/gm;
 // The path must follow the start time, so another program cannot carry it in its own path.
 const HAPP_TUNNEL=/^\s*[1-9][0-9]*\s+\S+\s+\S+\s+[0-9]+\s+[0-9:]+\s+[0-9]{4}\s+\/Applications\/Happ\.app\/Contents\/PlugIns\/Tunnel\.appex\/Contents\/MacOS\/Tunnel\s*$/;
+// macOS shows the services of a user only inside the graphical session of that user. A BB host
+// daemon that runs as a system service gets the heading alone.
+const NO_SERVICES=/^Available network connection services in the current set \(\*=enabled\):\s*$/;
+// A file name in this output starts with a slash, so a file cannot look like the socket.
+const UTUN_SOCKET=/^n\[ctl com\.apple\.net\.utun_control id [0-9]+ unit ([0-9]+)\]$/gm;
+// Bits 1 and 2 say that the agent is registered and active. The description holds the name the user gave.
+const VPN_AGENT=/^\s+agent domain:NetworkExtension type:VPN flags:(0x[0-9a-f]+) desc:/m;
 
 type Family='ipv4'|'ipv6';
 type Route={family:Family;address:string;prefix:number;scoped:boolean;netif:string};
@@ -53,11 +60,9 @@ export function providersUseTunnel(table:string,tunnel:string):boolean {
     !routes.some(route=>route.netif!==tunnel&&reachesProvider(route));
 }
 
-/** Happ owns the tunnel, and no known provider network bypasses it. Null when that is not certain. */
-export async function happSnapshot(read:Reader,tunnel:string,processes:string) {
-  const cores=processes.split('\n').filter(line=>HAPP_TUNNEL.test(line));
-  if(cores.length!==1)return null;
-  const services=[...(await read('/usr/sbin/scutil',['--nc','list'])).matchAll(HAPP_SERVICE)];
+/** The connected service of Happ, when it is primary and has this tunnel. */
+async function primaryService(read:Reader,list:string,tunnel:string):Promise<string|null> {
+  const services=[...list.matchAll(HAPP_SERVICE)];
   const service=services[0]?.[1];
   if(!service||services.length!==1)return null;
   const status=await read('/usr/sbin/scutil',['--nc','status',service]);
@@ -65,6 +70,32 @@ export async function happSnapshot(read:Reader,tunnel:string,processes:string) {
   const ipv4=/^ {2}IPv4 : <dictionary> \{\r?\n([\s\S]*?)^ {2}\}/m.exec(status)?.[1]??'';
   if(!/^Connected\r?\n/.test(status)||!/^ {2}Status : 2\r?$/m.test(status)||!/^ {2}IsPrimaryInterface : 1\r?$/m.test(status)||
     /^ {4}InterfaceName : (utun[0-9]+)\r?$/m.exec(ipv4)?.[1]!==tunnel)return null;
+  return service;
+}
+/**
+ * The tunnel process of Happ, when it holds this tunnel itself. For a session that cannot see VPN
+ * services. The kernel names the control socket of every tunnel: its unit is the number of the
+ * interface plus one. The interface must also be an active VPN of NetworkExtension.
+ */
+async function tunnelHolder(read:Reader,pid:string,tunnel:string):Promise<string|null> {
+  const [files,link]=await Promise.all([
+    read('/usr/sbin/lsof',['-nP','-a','-p',pid,'-Fn']),
+    read('/sbin/ifconfig',['-v',tunnel]),
+  ]);
+  const units=[...files.matchAll(UTUN_SOCKET)];
+  if(!files.startsWith('p'+pid+'\n')||units.length!==1||'utun'+(Number(units[0]![1])-1)!==tunnel||
+    (Number(VPN_AGENT.exec(link)?.[1]??0)&3)!==3)return null;
+  return 'process';
+}
+
+/** Happ owns the tunnel, and no known provider network bypasses it. Null when that is not certain. */
+export async function happSnapshot(read:Reader,tunnel:string,processes:string) {
+  const cores=processes.split('\n').filter(line=>HAPP_TUNNEL.test(line));
+  if(cores.length!==1)return null;
+  const core=cores[0]!.trim();
+  const list=await read('/usr/sbin/scutil',['--nc','list']);
+  const owner=NO_SERVICES.test(list)?await tunnelHolder(read,core.split(/\s/)[0]!,tunnel):await primaryService(read,list,tunnel);
+  if(!owner)return null;
   if(!providersUseTunnel(await read('/usr/sbin/netstat',['-rn']),tunnel))return null;
-  return {source:'happ' as const,epoch:service+'|'+cores[0]!.trim(),tunnel};
+  return {source:'happ' as const,epoch:owner+'|'+core,tunnel};
 }

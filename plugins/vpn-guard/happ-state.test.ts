@@ -55,7 +55,20 @@ const table=(extra4:string[]=[],extra6:string[]=[],base4=ROUTES4)=>['Routing tab
  'Destination        Gateway            Flags               Netif Expire',...base4,...extra4,'','Internet6:',
  'Destination                             Gateway                                 Flags               Netif Expire',...ROUTES6,...extra6,''].join('\n');
 const TUNNEL=' 4321 Wed Nov 11 12:00:00 2026     /Applications/Happ.app/Contents/PlugIns/Tunnel.appex/Contents/MacOS/Tunnel';
-type Machine={route?:string;external?:string;ps?:string;list?:string;status?:string;table?:string;tailscale?:string;fail?:string};
+// What a BB host daemon outside the graphical session sees: no services, but the files of its own user.
+const files=({pid='4321',units=[7]}:{pid?:string;units?:number[]}={})=>[`p${pid}`,'fcwd','n/','ftxt','n/Applications/Happ.app/Contents/PlugIns/Tunnel.appex/Contents/MacOS/Tunnel',
+ 'f3','n','f4','n->0x1111111111111111',...units.flatMap((unit,index)=>[`f${5+index}`,`n[ctl com.apple.net.utun_control id 5 unit ${unit}]`]),
+ 'f7','n[ctl com.apple.netsrc id 7 unit 39]','f8','ncount=0, state=0xa','f10','n127.0.0.1:10808',''].join('\n');
+const link=(tunnel='utun6',agent='\tagent domain:NetworkExtension type:VPN flags:0x3 desc:"VPN: Any name"\n')=>`${tunnel}: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500 index 20
+\teflags=4002080<TXSTART,NOAUTOIPV6LL,CHANNEL_DRV>
+\txflags=4010004<NOAUTONX,IS_VPN,INBAND_WAKE_PKT>
+\tinet 198.18.0.1 --> 198.18.0.1 netmask 0xffff0000
+\tagent domain:Skywalk type:NetIf flags:0x8443 desc:"Userspace Networking"
+\tagent domain:Skywalk type:FlowSwitch flags:0x4403 desc:"Userspace Networking"
+${agent}\tlink quality: -1 (unknown)
+\tstate availability: 0 (true)
+`;
+type Machine={files?:string;link?:string;route?:string;external?:string;ps?:string;list?:string;status?:string;table?:string;tailscale?:string;fail?:string};
 function machine(options:Machine={}){
  const calls:string[][]=[];
  const read:Reader=async(file,args)=>{
@@ -65,6 +78,8 @@ function machine(options:Machine={}){
   if(file==='/bin/ps')return options.ps??TUNNEL;
   if(file==='/usr/sbin/scutil')return args[1]==='list'?options.list??services(TAILSCALE_SERVICE,happService()):options.status??status();
   if(file==='/usr/sbin/netstat')return options.table??table();
+  if(file==='/usr/sbin/lsof')return options.files??files();
+  if(file==='/sbin/ifconfig'&&args[0]==='-v')return options.link??link(args[1]);
   if(file==='/sbin/ifconfig')return 'inet 100.80.1.2 --> 100.80.1.2';
   return options.tailscale??JSON.stringify({BackendState:'Stopped',Self:{TailscaleIPs:[]},ExitNodeStatus:null});
  };
@@ -133,6 +148,63 @@ describe('Happ on macOS',()=>{
   const passive=vi.fn(()=>observe());
   expect(await selectVpnEvidence(import.meta.filename,stored,passive)).toBe(stored);
   expect(await selectVpnEvidence(import.meta.filename+'.missing',stored,passive)).toMatchObject({source:'happ'});
+ });
+});
+
+describe('Happ for a BB host outside the graphical session',()=>{
+ const hidden=(options:Machine={})=>machine({list:services(),...options});
+ const look=(options?:Machine)=>readPassiveState(hidden(options).read,'darwin',()=>1000);
+ it('is accepted when its tunnel process holds the tunnel, using only read commands',async()=>{
+  const {read,calls}=hidden();
+  expect(await readPassiveState(read,'darwin',()=>1000)).toEqual({state:'connected',assurance:'system_ipv4',source:'happ',reason:'ok',updatedAt:1000,probeAt:null});
+  const once=[['/sbin/route','-n','get','default'],['/sbin/route','-n','get','1.1.1.1'],['/bin/ps','-axo','pid=,lstart=,comm='],
+   ['/usr/sbin/scutil','--nc','list'],['/usr/sbin/lsof','-nP','-a','-p','4321','-Fn'],['/sbin/ifconfig','-v','utun6'],['/usr/sbin/netstat','-rn']];
+  expect(calls).toEqual([...once,...once]);
+ });
+ it.each<[string,Machine]>([
+  ['another program holds the tunnel',{files:files({units:[]})}],
+  ['Happ holds another tunnel',{files:files({units:[8]})}],
+  ['the unit equals the number of the tunnel',{files:files({units:[6]})}],
+  ['Happ holds two tunnels',{files:files({units:[7,8]})}],
+  ['the files belong to another process',{files:files({pid:'43210'})}],
+  ['the files cannot be seen',{files:''}],
+  ['a file is named like the socket',{files:files({units:[]})+'f9\nn/tmp/[ctl com.apple.net.utun_control id 5 unit 7]\n'}],
+  ['the tunnel is not a VPN of macOS',{link:link('utun6','')}],
+  ['the VPN agent is not active',{link:link().replace('flags:0x3','flags:0x1')}],
+  ['the VPN agent is not registered',{link:link().replace('flags:0x3','flags:0x2')}],
+  ['the tunnel has the agent of another kind',{link:link().replace('NetworkExtension type:VPN','ids501 type:transport')}],
+  ['the default route is on another tunnel',{route:'utun7'}],
+  ['the default route is not a tunnel',{route:'en0'}],
+  ['the external route is outside',{external:'en0'}],
+  ['Happ is not running',{ps:''}],
+  ['Tunnel belongs to another app',{ps:TUNNEL.replace('Happ.app','Other.app')}],
+  ['two tunnels of Happ run',{ps:TUNNEL+'\n'+TUNNEL.replace('4321','4322')}],
+  ['a provider is excluded',{table:table(['104.16/13          192.0.2.1          UGSc                  en0       '])}],
+  ['IPv6 goes out past the tunnel',{table:table([],['default  fe80::1%en0  UGcg  en0'])}],
+  ['the list is empty without its heading',{list:''}],
+  ['the list names Happ as disconnected',{list:services(happService('Disconnected'))}],
+  ['the list names only another service',{list:services(TAILSCALE_SERVICE)}],
+  ['the list of services fails',{fail:'--nc list'}],
+  ['the list of files fails',{fail:'lsof'}],
+  ['the interface fails',{fail:'ifconfig -v'}],
+  ['the route table fails',{fail:'netstat'}],
+ ])('is unknown when %s',async(_name,options)=>{
+  expect(await look(options)).toEqual({state:'unknown',assurance:'invalid',reason:'invalid_evidence',updatedAt:null,probeAt:null});
+ });
+ it.each<[string,Machine]>([
+  ['Happ restarts',{ps:TUNNEL.replace('4321 Wed Nov 11 12:00:00','4400 Wed Nov 11 12:01:00'),files:files({pid:'4400'})}],
+  ['the process number is used again',{ps:TUNNEL.replace('12:00:00','12:01:00')}],
+  ['Happ lets the tunnel go',{files:files({units:[]})}],
+  ['the tunnel moves',{route:'utun7',files:files({units:[8]}),table:table().replaceAll('utun6','utun7')}],
+  ['the services become visible',{list:services(happService())}],
+ ])('is unknown when %s between the two observations',async(_name,later)=>{
+  const before=hidden(),after=hidden(later);
+  const read:Reader=(file,args)=>(before.calls.length<7?before:after).read(file,args);
+  expect(await readPassiveState(read,'darwin',()=>1000)).toMatchObject({state:'unknown'});
+  expect(after.calls.length).toBeGreaterThan(0);
+ });
+ it('still accepts a Tailscale exit next to a Happ that holds another tunnel',async()=>{
+  expect(await look({route:'utun5',tailscale:TAILSCALE_EXIT})).toMatchObject({source:'tailscale',state:'connected'});
  });
 });
 
