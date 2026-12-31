@@ -24,8 +24,10 @@ async function pool(){
     set:vi.fn(async(key:string,value:unknown)=>{data.set(key,structuredClone(value));})};
   let now=1000;
   const admit=vi.fn(async()=>{});
-  const open=async()=>{const next=new NativeSessions(kv,()=>now,admit);await next.initialize();return next;};
-  const target={sessions:await open(),data,kv,admit,pass:(ms:number)=>{now+=ms;},
+  const ended:unknown[]=[];
+  // Listens before the start, like the server.
+  const open=async()=>{const next=new NativeSessions(kv,()=>now,admit);next.onLinkPauseEnded=entry=>{ended.push(entry);};await next.initialize();return next;};
+  const target={sessions:await open(),ended,data,kv,admit,pass:(ms:number)=>{now+=ms;},
     restart:async(how:'update'|'crash')=>{if(how==='update')await target.sessions.close();target.sessions=await open();},
     post:async(who:NativeCaller,input:unknown,headers:Record<string,string>)=>{
       const response=await nativeHttp(new Request('https://pool.example/native/agy',{method:'POST',body:JSON.stringify(input),
@@ -222,10 +224,8 @@ describe('a session that was suspended while the connection was lost',()=>{
 describe('the log of a pause',()=>{
   /** What Pooler has said about pauses, also after a restart of it. */
   async function watched(ms:number){
-    const {target,leaseId}=await silent(ms),told:unknown[]=[];
-    const watch=()=>{target.sessions.onLinkPauseEnded=entry=>{told.push(entry);};};
-    watch();
-    return {target,leaseId,told,watch,
+    const {target,leaseId}=await silent(ms);
+    return {target,leaseId,told:target.ended,
       check:(stopped=false)=>target.sessions.reconcileNativeProcesses(async()=>stopped),
       release:(how:Record<string,true>={stopped:true})=>target.post(chat,{action:'release',leaseId,...how},{}),
       counts:(from=0,to=Infinity)=>{const {countedSince,...counts}=target.sessions.linkPauseCounts(from,to);return counts;}};
@@ -270,6 +270,40 @@ describe('the log of a pause',()=>{
     await f.release();
     expect(f.told).toHaveLength(1);
     expect(f.counts()).toEqual({...none,expired:1});
+  });
+
+  it.each(['a check','a late poll','the end of the process','the release'])('says that it ran out when %s is the first thing after the whole pause',async first=>{
+    // Nothing ran on the server meanwhile, as after a sleep of it.
+    const f=await watched(NATIVE_LEASE_MS+NATIVE_LINK_PAUSE_MS+20_000);
+    if(first==='a check')await f.check();
+    else if(first==='a late poll')expect(await f.target.poll(f.leaseId,back())).toEqual(refused);
+    else if(first==='the release')await f.release();
+    else expect(await f.check(true)).toBe(1);
+    await f.check();
+    expect(f.told).toEqual([{...place,outcome:'expired',outageMs:LAST+20_000,announced:false}]);
+    expect(f.counts()).toEqual({...none,expired:1});
+  });
+
+  it('says it also when Pooler was away for the whole pause, and not again after the next restart',async()=>{
+    const f=await watched(5000);
+    await f.target.sessions.close();
+    f.target.pass(NATIVE_LEASE_MS+NATIVE_LINK_PAUSE_MS+20_000);
+    await f.target.restart('crash');                       // it was closed before
+    expect(f.told).toEqual([{...place,outcome:'expired',outageMs:LAST+25_000,announced:false}]);
+    for(const how of ['update','crash'] as const){
+      f.target.pass(60_000);await f.target.restart(how);await f.check();
+      // The version before has said it.
+      expect(f.told).toHaveLength(1);
+    }
+    await f.release();
+    expect(f.told).toHaveLength(1);
+  });
+
+  it('says it when nothing ran after a crash of Pooler until the pause was over',async()=>{
+    const f=await watched(5000);
+    await f.target.restart('crash');                       // the launcher gets a full term again
+    f.target.pass(LAST+20_000);await f.check();
+    expect(f.told).toEqual([{...place,outcome:'expired',outageMs:LAST+20_000,announced:false}]);
   });
 
   it.each(['the launcher','the machine'])('says that it ran out when %s reports the end after the whole time',async who=>{
@@ -370,7 +404,7 @@ describe('the log of a pause',()=>{
   it.each(['update','crash'] as const)('goes on over a restart of Pooler (%s)',async how=>{
     const f=await watched(NATIVE_LEASE_MS+5000);
     await f.check();
-    await f.target.restart(how);f.watch();
+    await f.target.restart(how);
     f.target.pass(5000);
     expect((await f.target.poll(f.leaseId,back())).status).toBe(200);
     f.target.pass(5000);await f.target.poll(f.leaseId);

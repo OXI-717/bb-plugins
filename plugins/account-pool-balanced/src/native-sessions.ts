@@ -1227,8 +1227,11 @@ export class NativeSessions {
     const now=this.now();
     for(const lease of this.state.leases)if(lease.state==='active'&&lease.deadline<=now)this.uncertain(lease);
     for(const lease of this.state.leases)if(lease.state==='uncertain'&&lease.deadline<=now){
-      if(this.suspended(lease))this.pauseOutcomes.silent(lease,lease.deadline);
-      else this.pauseOutcomes.expired(lease.id);
+      const ranOut=this.claimableUntil(lease)<=now;
+      // Pooler may see the end of the term only after the whole pause. A version before this one has reported an older pause.
+      if(this.suspended(lease)||(ranOut&&this.linkPauses.has(lease.id)&&!unlockUnfinished(lease)&&
+        (this.interrupted.has(lease.id)||this.claimableUntil(lease)>this.startedAt)))this.pauseOutcomes.silent(lease,lease.deadline);
+      if(ranOut)this.pauseOutcomes.expired(lease.id);
     }
     for(const leaseId of this.interrupted){
       const lease=this.state.leases.find(l=>l.id===leaseId);
