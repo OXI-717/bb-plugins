@@ -341,6 +341,48 @@ describe("model connections RPC", () => {
       }),
     ).rejects.toThrow("Запрос изменился");
   });
+  it("hands the options of the provider to spawn unchanged and only when there are any", async () => {
+    const f = await setup();
+    const sessionOptions = { account: "second", "web-search": false };
+    const chosen = create();
+    await f.harness.behavior.callRpc("create", { ...chosen, request: { ...chosen.request, sessionOptions } });
+    await f.harness.behavior.callRpc("create", create());
+    const [first, second] = f.harness.inspection.sdk.callsTo("threads.spawn").map(([args]) => args);
+    expect(first).toMatchObject({ ...chosen.request, parentThreadId: "thread-one" });
+    expect(first).toHaveProperty("sessionOptions", sessionOptions);
+    expect(second).not.toHaveProperty("sessionOptions");
+  });
+  it.each([
+    ["a list", ["second"]],
+    ["null", null],
+    ["a number as the choice", { account: 2 }],
+    ["null as the choice", { account: null }],
+    ["a nested choice", { account: { id: "second" } }],
+    ["an option without a name", { "": "second" }],
+  ])("refuses options of a form that BB does not accept: %s", async (_name, sessionOptions) => {
+    const f = await setup();
+    const input = create();
+    await expect(f.harness.behavior.callRpc("create", { ...input, request: { ...input.request, sessionOptions } }))
+      .rejects.toThrow("rpc input validation failed");
+    expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+  });
+  it("still refuses a field of the form that it does not know", async () => {
+    const f = await setup();
+    const input = create();
+    await expect(f.harness.behavior.callRpc("create", { ...input, request: { ...input.request, sessionOption: { account: "second" } } }))
+      .rejects.toThrow("rpc input validation failed");
+  });
+  it("treats another choice of an option as a changed request", async () => {
+    const f = await setup();
+    const input = create();
+    const choose = (account: string) =>
+      f.harness.behavior.callRpc("create", { ...input, request: { ...input.request, sessionOptions: { account } } });
+    await expect(choose("first")).resolves.toEqual({ threadId: "thread-created" });
+    await expect(choose("first")).resolves.toEqual({ threadId: "thread-created" });
+    await expect(choose("second")).rejects.toThrow("Запрос изменился");
+    await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow("Запрос изменился");
+    expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(1);
+  });
   it("releases an authoritative pre-creation rejection and accepts the corrected request", async () => {
     const f = await setup();
     f.harness.sdk.stub("threads.spawn", async () => {
