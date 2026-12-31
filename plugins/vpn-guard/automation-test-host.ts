@@ -26,11 +26,12 @@ export async function until<T>(read:()=>T|Promise<T>):Promise<T> {
 }
 
 /** Guard with a synthetic automation controller. `answer` replaces single controller replies and `evidence` VPN readings: both may throw or stay pending. */
-export async function guardWithController(options:{hosts?:string[];recoveryPending?:boolean}={}) {
+export async function guardWithController(options:{hosts?:string[];recoveryPending?:boolean;stored?:Record<string,unknown>}={}) {
   const hosts=options.hosts??['host-a'];
   const journal={holds:[] as {owner:string;reason:string}[],recoveryPending:options.recoveryPending??false,revision:'a'.repeat(64)};
   const offline=new Set<string>();
   const server={known:true};
+  const catalog={readable:true};
   const calls:ControllerCall[]=[];
   const limits:(number|undefined)[]=[];
   let answer:Answer=(_call,reply)=>reply();
@@ -40,7 +41,10 @@ export async function guardWithController(options:{hosts?:string[];recoveryPendi
     restoreRevision:journal.revision,recoveryPending:journal.recoveryPending,pausedCount:journal.recoveryPending?1:0,activeRuns:[],errors:[],legacyBlocked:false});
   const fake=createFakePluginHost({pluginId:'vpn-guard',sdk:{
     system:{config:async()=>{if(!server.known)throw new Error('Synthetic server outage');return {primaryHostId:hosts[0]} as never;}},
-    hosts:{list:async()=>hosts.map(id=>makeHostResponse({id,status:offline.has(id)?'disconnected':'connected'}))},
+    hosts:{list:async()=>{
+      if(!catalog.readable)throw new Error('Synthetic catalog outage');
+      return hosts.map(id=>makeHostResponse({id,status:offline.has(id)?'disconnected':'connected'}));
+    }},
     threads:{listRunning:async()=>{await listingThreads();return [];}},
   },experimental_callHostRpc:async({method,hostId,input,signal})=>{
     if(method==='readState')return evidence(hostId);
@@ -68,6 +72,7 @@ export async function guardWithController(options:{hosts?:string[];recoveryPendi
       return inner.call(method,input,callOptions);
     }};
   }) as never;
+  for(const [key,value] of Object.entries(options.stored??{}))await fake.bb.storage.kv.set(key,value);
   await plugin(fake.bb);
   const rpc=fake.harness.behavior.callRpc;
   const status=async()=>statusSchema.parse(await rpc('status',null));
@@ -78,7 +83,7 @@ export async function guardWithController(options:{hosts?:string[];recoveryPendi
   });
   await rpc('setHosts',{hostIds:hosts});
   return {
-    fake,rpc,status,settle,calls,journal,offline,server,
+    fake,rpc,status,settle,calls,journal,offline,server,catalog,
     actions:()=>calls.map(call=>call.action),
     answer:(next:Answer)=>{answer=next;},
     evidence:(next:typeof evidence)=>{evidence=next;},

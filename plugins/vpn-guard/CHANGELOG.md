@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.58
+
+- A failure of the automation controller is written to the log when it begins, not on every attempt. Before, a controller machine that was switched off wrote two lines a minute until it came back. A new line appears when the machine, the executable, the stage, the action or the category changes. A failure of the controller itself that lasts longer than 30 seconds gets one more line with `stage=confirmed`, and the end of a failure is written as `controller_available`. Refusals and holds that could not be completed are still named every time they begin.
+- A controller machine that BB lists as not connected has its own category, `host_offline`, so monitoring can tell it from a broken controller. The pace of the attempts, the error in the panel and the event journal have not changed.
+
 ## 0.1.57
 
 - VPN Guard recognizes Happ on macOS. Its VPN service must be connected and carry the default route, and its tunnel process must run. Happ can send chosen networks past the tunnel, so Guard also reads the route table and refuses when a known network of Anthropic, OpenAI, xAI or Google is among them, or when IPv6 goes out past the tunnel. Rules by domain inside Happ cannot be seen from outside; the documentation lists this and the other limits. INCY, Tailscale and all time limits work as before.
