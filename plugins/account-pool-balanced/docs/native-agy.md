@@ -969,8 +969,9 @@ session waits for a slot, Pooler can ask an idle one to stop. This needs a launc
 sends `X-BB-Native-Stop-If-Idle: 1` with its polls. For other launchers nothing changes.
 
 1. Pooler asks BB about the threads that hold slots, at most once in five seconds per account.
-   Only a thread whose turn has ended and that has no queued message can be chosen, the one
-   idle for the longest time first. Age alone is never a reason. Priority threads, autopilot runs and
+   Only a thread whose turn has ended and that has no waiting message can be chosen, the one
+   idle for the longest time first. A message that only waits for its own time, such as a reminder a chat has set for itself, does not
+   count until a minute before it is due. It then starts the chat again like any other message. Age alone is never a reason. Priority threads, autopilot runs and
    sessions without a BB thread are never chosen.
 2. At the next `poll` of the chosen session Pooler asks BB once more and checks that
    somebody still waits. Only then does the reply carry `"stopIfIdle": true`. If BB does not answer, nobody is asked.
@@ -979,6 +980,31 @@ sends `X-BB-Native-Stop-If-Idle: 1` with its polls. For other launchers nothing 
    ignores the field and goes on.
 4. The slot is free only after that `release`, and goes to a waiting priority thread first. The
    chat starts again with its next message, in the same account and with its history.
+
+#### A session that went without a slot
+
+When a waiting session leaves without a slot, Pooler keeps one record of what stood in its way. It is in `nativeQueue` of
+`bb pool diagnostics` and in one line of the plugin log, `Account Pooler Antigravity session got no place`; only the log line names the chat.
+
+| Field | Meaning |
+| --- | --- |
+| `session` | `chat`, `priority`, `autopilot`, or `no-chat` for a session without a BB thread |
+| `waitedMs`, `reason` | how long it waited, and the last reason the queue gave it |
+| `outcome` | `withdrawn`: its launcher gave up, because the time was over or somebody stopped it. `lapsed`: it stopped asking. `refused`: Pooler refused it, with `code` |
+| `used`, `limit` | slots taken and slots there are for a session of this kind |
+| `held`, `total`, `reserved` | slots taken in the whole account, its limit, and those kept for priority threads |
+| `unconfirmed` | slots of processes whose end is not confirmed |
+| `idle`, `longestIdleMs` | slots of chats that run no turn, and how long the longest of them has been idle. Unconfirmed ones are not among them |
+| `asked`, `yielded` | how many chats of the account were asked to make room during the wait, and how many did |
+| `holders` | every taken slot by the reason it was not freed, see below |
+
+`holders` counts `asked` and `can-be-asked` (idle, and nothing speaks against it), `running`, `queued-message`, `failed-turn`, `priority`,
+`autopilot`, `no-chat`, `launcher` (it cannot be asked to stop), `stop-unconfirmed` and `no-answer` (BB did not say what the chat does).
+Pooler cannot tell a wait that ran out from one that somebody stopped: the launcher sends the same `release` for both. A short `waitedMs` speaks for a stop. A full one proves nothing: a chat that is stopped while it starts can go on waiting until its start has ended.
+
+`waited`, `started`, `left` and `freed` count by the hour the sessions that had to wait, those that got a slot, those that did not, and the slots that became free on request.
+The last 100 records and the counters of 14 days are kept, across restarts. The report shows the newest 50 records and says in
+`recordsOmitted` how many it leaves out. Nothing here takes part in admission: if it cannot be stored, the log gets one warning and sessions start as before.
 
 ### Stored records
 
@@ -997,6 +1023,8 @@ The settings return with the next upgrade.
 
 The pauses of machines, and the chats whose turn a pause refused, are in `native-agy-pauses-v1` for a day. An earlier release ignores
 them, so a rollback ends every pause. If the record cannot be read, no machine is paused and the log gets one warning.
+
+The records of sessions that went without a slot are in `native-agy-queue-trace-v1`. An earlier release ignores them.
 
 ## Read-only lease status
 

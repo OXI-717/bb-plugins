@@ -1,4 +1,5 @@
 import {NativePauseOutcomes,type PauseEntry} from './native-pause-outcomes.js';
+import {NativeQueueTrace,type NativeHolderKind,type NativeQueueRecord} from './native-queue-trace.js';
 import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema,
   nativeExternalTaskVerdictSchema,nativeKeptReasonSchema,type NativeExternalTaskCheck,type NativeExternalTaskVerdict,type NativeKeptReason} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -247,7 +248,8 @@ const IDLE_CHECK_MS=1_500;
 /** What BB says about the turn of one thread. `since` only orders the candidates. */
 /** `failed`: the last turn ended with an error and none is running. */
 /** `held`: no turn runs, only messages wait in the queue of BB. */
-export interface NativeTurnState {finished:boolean;failed?:boolean;held?:boolean;since:number}
+/** `running`: BB says that a turn runs or starts. Without any of these nobody knows. */
+export interface NativeTurnState {finished:boolean;failed?:boolean;held?:boolean;running?:boolean;since:number}
 /** A chat that has begun: its account, whether that account is closed to it, and where it could go. */
 /** What a launcher is told before it asks for a place. Both come from one look: it refuses a pair that does not match. */
 export interface NativeLaunch {executorId:string;accountId:string}
@@ -411,6 +413,13 @@ export class NativeSessions {
   /** Idle leases chosen to make room. `asked`: the launcher has been told. */
   private yielding=new Map<string,{asked:boolean}>();
   private idleSearch=new Map<string,number>();
+  /** What the queue for places leaves behind, for the log and the diagnostics only. */
+  private queueTrace:NativeQueueTrace;
+  private holderLooks=new Map<string,{at:number;turns:Promise<Map<string,NativeTurnState>>}>();
+  /** A waiting session has gone without a place. Set by the server. Bounded metadata only. */
+  onQueueLeft:(entry:NativeQueueRecord&{threadId:string|null})=>void=()=>{};
+  /** Set by the server: the record above cannot be written. */
+  onQueueTraceUnstored:()=>void=()=>{};
   /** The machine of the pool server. Only there an account can use an exit of the pool. */
   poolHost:string|null=null;
   /** Set by the server. Without it no session is ever asked to make room. */
@@ -468,6 +477,8 @@ export class NativeSessions {
     private launchUnlock:(requestId:string,signal:AbortSignal)=>Promise<void>=async()=>{throw new NativeSessionError(503,'native-unlock-unavailable');},
     private onChange:()=>void=()=>{}){
     this.pauses=new NativePauses(storage,now);
+    this.queueTrace=new NativeQueueTrace(storage,now);
+    this.queueTrace.onUnstored=()=>this.onQueueTraceUnstored();
     this.pauses.onUnreadable=()=>this.onPausesUnreadable();
     this.pauses.onEnded=hostIds=>{
       this.onChange();
@@ -499,6 +510,8 @@ export class NativeSessions {
     // An earlier release kept only the start of the last session of each chat.
     for(const {accountId,hostId,at} of this.threadAccounts)if(at>(this.usage.get(accountId)?.at??-1))this.usage.set(accountId,{at,hostId});
     this.startedAt=this.now();
+    await this.queueTrace.open();
+    for(const lease of this.state.leases)if(lease.state==='queued'&&lease.kind==='task')this.queueTrace.waitsOn(lease.id,lease.executor.accountId);
     // A plugin restart does not establish termination of remote children, nor that they still run.
     const stop=closingSchema.safeParse(await this.storage.get(CLOSING_KEY)).data;
     const used=closingSchema.safeParse(await this.storage.get(CLOSING_USED_KEY)).data;
@@ -1175,6 +1188,8 @@ export class NativeSessions {
   private finish(lease:Lease,event:'released'|'cancelled'|'attested-stopped',how:'released'|'lapsed'|'recovered'|'attested-stopped'){
     if(how!=='lapsed')this.event(lease,event);
     if(event==='released'&&how==='released')this.used(lease);
+    if(lease.state==='queued')this.noteLeft(lease,how==='lapsed'?'lapsed':'withdrawn');
+    else this.queueTrace.gone(lease.id,event!=='cancelled');
     this.state.leases=this.state.leases.filter(l=>l!==lease);
     this.pauseOutcomes.gone(lease.id);
     const {threadId}=lease.caller;
@@ -2455,7 +2470,7 @@ export class NativeSessions {
       linkPause?:LinkPause;quotaReading?:string;model?:string}):Promise<NativeReply>{
     const input=nativeRequestSchema.parse(raw);
     const run=(budget?:PollBudget)=>this.handleRequest(caller,input,diagnosticToken,true,taskProcess,budget,http?.quotaReading,http?.model,http?.linkPause);
-    if(input.action==='acquire')return run().catch(error=>{void this.noteStaleLaunch(caller,input,error);throw error;});
+    if(input.action==='acquire')return run().then(reply=>this.noteQueue(reply),error=>{void this.noteStaleLaunch(caller,input,error);throw error;});
     if(input.action!=='poll')return run();
     const lease=this.owned(caller,input.leaseId);
     this.stoppable.set(lease.id,http?.stopsIfIdle===true);
@@ -2475,8 +2490,9 @@ export class NativeSessions {
         ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
         budget=>run({...budget,active,renews:active&&lease.state==='active'&&lease.deadline>this.now(),longLease:http?.longLease,onCheck:http?.onCheck}));
       if(pausable&&reply.state==='active')this.pauseOutcomes.confirmed(lease,term,suspended);
-      return reply;
+      return this.noteQueue(reply);
     }catch(error){
+      if(lease.state==='queued'&&error instanceof NativeSessionError)this.queueTrace.refused(lease.id,error.code);
       if(pausable&&active&&suspended&&error instanceof GuardRequiredError&&error.code==='VPN_GUARD_BLOCKED')this.pauseOutcomes.refused(lease,term);
       if(late&&!suspended&&error instanceof NativeSessionError&&error.code==='native-stop-unconfirmed')this.pauseOutcomes.notSuspended(lease.id);
       throw error;
@@ -2763,6 +2779,62 @@ export class NativeSessions {
   }
   /** Could it make room for others? Never a priority thread. */
   private canYield(lease:Lease){return this.canStop(lease)&&lease.caller.purpose===undefined&&!this.isPriority(lease);}
+  queueTraceReport(from:number,to:number){return this.queueTrace.report(from,to);}
+  private noteQueue(reply:NativeReply){
+    if(reply.leaseId===undefined)return reply;
+    if(reply.state==='active')this.queueTrace.started(reply.leaseId);
+    else if(reply.state==='queued'){
+      const lease=this.state.leases.find(l=>l.id===reply.leaseId);
+      if(lease?.kind==='task'&&lease.state==='queued')this.queueTrace.waiting(lease.id,lease.executor.accountId,reply.wait?.reason??'queued-ahead');
+    }
+    return reply;
+  }
+  /** A waiting session goes without a place. Counted at once; BB is asked about the others outside the lane. */
+  private noteLeft(lease:Lease,outcome:'withdrawn'|'lapsed'){
+    if(lease.kind!=='task')return;
+    const now=this.now(),{accountId,hostId}=lease.executor;
+    const same=this.state.leases.filter(l=>l.executor.accountId===accountId).map(l=>({...l,state:this.effectiveState(l,now)}));
+    const lane=same.filter(l=>l.kind!=='catalog'),{used,capacity:limit}=this.occupancy(lease,lane),holders=lane.filter(l=>l.state!=='queued');
+    const fixed=new Map<string,NativeHolderKind|undefined>(holders.map(l=>[l.id,this.fixedHolder(l)]));
+    const asked=new Set(holders.filter(l=>this.yielding.get(l.id)?.asked).map(l=>l.id));
+    const view={accountId,hostId,leaseId:lease.id,session:lease.caller.purpose??(lease.caller.threadId===undefined?'no-chat':this.isPriority(lease)?'priority':'chat'),
+      waitedMs:Math.max(0,Math.round(now-lease.createdAt)),used,limit,held:holders.length,total:this.accountCapacity(accountId),reserved:this.reservedSlots(accountId),
+      unconfirmed:holders.filter(l=>l.state==='uncertain').length};
+    const reason=this.guardWaiting.has(lease.id)?'guard-unavailable':this.queueView(lease).reason;
+    this.queueTrace.left(lease.id,async wait=>{
+      const turns=await this.holderTurns(accountId,holders);
+      const kinds:Partial<Record<NativeHolderKind,number>>={};
+      let idle=0,longest:number|null=null;
+      for(const holder of holders){
+        const turn=turns.get(holder.id);
+        // An unconfirmed stop is counted on its own: nobody knows whether anything still runs there.
+        if(holder.state!=='uncertain'&&turn&&(turn.finished||turn.failed||turn.held)){idle++;longest=Math.max(longest??0,now-turn.since);}
+        const kind=fixed.get(holder.id)??(turn?.finished?asked.has(holder.id)?'asked':'can-be-asked':
+          turn?.failed?'failed-turn':turn?.held?'queued-message':turn?.running?'running':'no-answer');
+        kinds[kind]=(kinds[kind]??0)+1;
+      }
+      const record:NativeQueueRecord={at:now,...view,reason:wait?.reason||reason,outcome:wait?.code?'refused':outcome,...(wait?.code?{code:wait.code}:{}),
+        idle,longestIdleMs:longest===null?null:Math.round(longest),asked:wait?.asked??0,yielded:wait?.yielded??0,holders:kinds};
+      try{this.onQueueLeft({...record,threadId:lease.caller.threadId??null});}catch{/* Diagnostics cannot alter a lease. */}
+      return record;
+    });
+  }
+  /** Why this session cannot be asked, whatever its chat does. */
+  private fixedHolder(lease:Lease):NativeHolderKind|undefined {
+    if(lease.state==='uncertain')return 'stop-unconfirmed';
+    if(lease.caller.purpose!==undefined)return 'autopilot';
+    if(lease.kind!=='task'||lease.caller.threadId===undefined||lease.caller.projectId===null)return 'no-chat';
+    if(this.isPriority(lease))return 'priority';
+    return this.stoppable.get(lease.id)===true?undefined:'launcher';
+  }
+  /** Several that give up together share one look. */
+  private holderTurns(accountId:string,holders:readonly Lease[]){
+    const now=this.now(),known=this.holderLooks.get(accountId);
+    if(known&&now-known.at<NATIVE_IDLE_SEARCH_MS)return known.turns;
+    const turns=Promise.all(holders.map(async lease=>[lease.id,await this.askTurn(lease)] as const)).then(found=>new Map(found));
+    this.holderLooks.set(accountId,{at:now,turns});
+    return turns;
+  }
   private async askTurn(lease:Lease,budget?:NativeDeadline):Promise<NativeTurnState>{
     const {hostId,projectId,threadId}=lease.caller;
     const left=budget?Math.min(IDLE_CHECK_MS,budget.deadline-performance.now()-1_000):IDLE_CHECK_MS;
@@ -2813,7 +2885,8 @@ export class NativeSessions {
     if(!mark&&!ends)return false;
     const others=this.state.leases.filter(l=>l!==lease&&l.executor.accountId===lease.executor.accountId&&this.yielding.get(l.id)?.asked).length;
     const wanted=ends?this.canStop(lease):this.canYield(lease)&&this.waitingForRoom(lease.executor.accountId)>others;
-    if(!idle||!wanted){this.yielding.delete(lease.id);return false;}
+    if(!idle||!wanted){this.yielding.delete(lease.id);this.queueTrace.keepsPlace(lease.id);return false;}
+    if(!ends)this.queueTrace.askedToYield(lease.id,lease.executor.accountId);
     if(!mark?.asked){
       this.yielding.set(lease.id,{asked:true});
       try{this.onIdleStopAsked({accountId:lease.executor.accountId,threadId:lease.caller.threadId!,reason:this.leaving.has(lease.id)?'moved':this.closedTo(lease)?'closed':ends?'paused':'waiting'});}catch{/* Diagnostics cannot alter a lease. */}
@@ -2957,6 +3030,7 @@ export class NativeSessions {
     this.reconcileClosed=true;
     const jobs=[...this.unlockJobs.values()];for(const job of jobs)job.abort.abort();
     await this.waitJobs(jobs.map(j=>j.done));
+    this.queueTrace.stopTimer();
     // An expiry seen but not stored yet goes first. Without the record of deadlines
     // the next start gives every owner a full term instead.
     await this.waitJobs([this.serial(()=>true,Boolean).then(()=>this.enqueue(async()=>{
@@ -2966,7 +3040,7 @@ export class NativeSessions {
       if(await this.storage.get(CLOSING_USED_KEY)!=null)await this.storage.set(CLOSING_USED_KEY,{deadlines:{}});
       const processes=[...this.resting].map(([threadId,entry])=>({threadId,...entry}));
       if(processes.length||await this.storage.get(RESTING_KEY)!=null)await this.storage.set(RESTING_KEY,{processes});
-    }))]);
+    })).finally(()=>this.queueTrace.close())]); // Last: the lane above may still find a waiting session that asks no more.
   }
   private async waitJobs(jobs:Promise<void>[]){
     let timer:ReturnType<typeof setTimeout>|undefined;
