@@ -45,6 +45,13 @@ it('adds the outcomes of pauses only where Antigravity is known, for the same pe
  // Nothing else in the report changes, and without it the report is as before.
  expect(await read({hub})).toEqual({...rest,collectedAt:expect.any(Number)});
 });
+it('adds the queue for Antigravity places next to it, for the same period',async()=>{
+ const hub={trafficDiagnostics:()=>({unavailable:true}),observations:()=>({unavailable:true}),status:async()=>({accounts:[]})};
+ const queue={countedSince:5,waited:2,started:1,left:1,freed:0,records:[],recordsOmitted:1},nativeQueue=vi.fn(()=>queue);
+ const report=await PoolOperations.prototype.diagnostics.call({hub,nativeQueue} as never,0,3600000);
+ expect(report.nativeQueue).toEqual(queue);
+ expect(nativeQueue).toHaveBeenCalledExactlyOnceWith(0,3600000);
+});
 it('aggregates a capacity-sized iterable once without paging or sorting',()=>{
  let visits=0;
  const rows={*[Symbol.iterator](){for(let i=0;i<65536;i++){visits++;yield {hour:0,provider:'codex',queueWaits:1,queueWaitMs:2,queueFailures:0};}}};
