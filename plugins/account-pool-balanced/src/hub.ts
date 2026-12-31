@@ -289,6 +289,9 @@ function affinityHostOf(hostId: string, projectId: string | null, purpose?: "aut
 }
 interface ClientAdmission { hostId: string; lease?: ClientLease; reserve?: ClientReserve }
 
+/** The caller may still use the account, but its quota has reached a threshold while the request waited. */
+class QuotaReachedDenied extends ClientPolicyDenied {}
+
 class UpstreamAddressDenied extends ClientPolicyDenied {}
 
 /** A plugin has lost what it had when its request began. */
@@ -557,6 +560,8 @@ export class AccountPoolHub {
 
   /** Waiting requests are re-evaluated when a recovery window ends, not only on the next release. */
   private wakeAdmissionAt(at: number): void {
+    // Requests that end during or after the stop also come here. Nobody would clear their timer, and it would read a closed database.
+    if (this.stopped.signal.aborted) return;
     if (this.recoveryWake !== null && this.recoveryWakeAt <= at) return;
     if (this.recoveryWake !== null) clearTimeout(this.recoveryWake);
     this.recoveryWakeAt = at;
@@ -2015,6 +2020,11 @@ export class AccountPoolHub {
               failure = null;
               break;
             }
+            if (error instanceof QuotaReachedDenied) {
+              // The same here: if no other account can serve, the answer below names the threshold and the reset.
+              failure = null;
+              break;
+            }
             if (error instanceof ClientPolicyDenied) {
               if (error.quotaAccount || error instanceof UpstreamAddressDenied || error instanceof PluginRefused) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
@@ -3359,10 +3369,13 @@ export class AccountPoolHub {
               if (admission.accountScope) {
                 if (!clientRouteAllowed(route, admission.accountScope,account.id,this.options.now())) throw new EgressUnavailable('scope_denied', { phase: 'admission' });
               }
-              const {eligible:current, withheld} = this.eligibleEntries(adapter.provider, admission.projectId,
+              const {eligible:current, withheld, admitted} = this.eligibleEntries(adapter.provider, admission.projectId,
                 accounts.filter(a=>inClientScope(a.id,admission.accountScope)), admission.family, this.options.now(), admission.purpose, admission.freeTier, admission.quotaException(), admission.client?.reserve, admission.allowUnknownResetProbe);
               const reserved = withheld.get(account.id);
               if (reserved) throw new ClientReserveDenied(reserved);
+              // A client with an account scope has an answer of its own, by `quotaAccount`.
+              if (!admission.accountScope && !current.some(entry => entry.account.id === account.id) &&
+                  admitted.some(entry => entry.account.id === account.id)) throw new QuotaReachedDenied();
               if (!current.some(entry => entry.account.id === account.id))
                 throw new ClientPolicyDenied(admission.accountScope ? accounts.find(a => a.id === account.id && scopedProvider(a.provider)) : undefined);
               admission.assertModelRule?.(accounts);

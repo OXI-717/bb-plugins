@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.205
+
+**An update no longer leaves an error of the previous version behind.** When an account was recovering from a hold of its provider and a long response was still open, the stopped version set one more timer. It read the database that BB had closed by then, and BB showed `The database connection is not open` at the plugin. A stopped version sets this timer no more. The open responses go on as before.
+
+- A status question of an Antigravity session that ends after the stop no longer starts a new line for the log.
+
+**A request that waited while its accounts reached the threshold now gets the real reason.** It was refused with `POOL_ACCOUNT_POLICY`, "No enabled account is allowed for this client purpose". Now it gets the same answer as a request that comes later: the threshold, the part used and the time of the reset. Which account serves a request has not changed.
+
 ## 0.4.204
 
 **A turn that was cut off goes on also when the screen of the Mac was locked meanwhile.** The launcher opens an SSH connection before it starts Antigravity. macOS gives the passphrase of the key only while the screen is unlocked, unless the SSH agent holds the key already. The message that continues the turn then failed at once, and Pooler did not try again.

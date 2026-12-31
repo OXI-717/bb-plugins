@@ -18,6 +18,7 @@ export class NativePollLog {
   private readonly hosts=new Map<string|null,Tally>();
   private timer:ReturnType<typeof setTimeout>|undefined;
   private since=0;
+  private closed=false;
   constructor(private readonly write:(level:'debug'|'warn',line:string)=>void){}
 
   /** One completed Guard check for the lease host, possibly shared by several polls. */
@@ -49,6 +50,8 @@ export class NativePollLog {
       this.write('debug','Account Pooler native poll correlation '+JSON.stringify(event));
       return;
     }
+    // An answer that was still on its way when the plugin stopped.
+    if(this.closed)return;
     const key=this.hosts.has(host)||this.hosts.size<MAX_HOSTS?host:null;
     const tally=this.hosts.get(key)??{polls:0,maxMs:0};
     tally.polls++;
@@ -61,8 +64,8 @@ export class NativePollLog {
     }
   }
 
-  /** Write the unfinished window. Safe to repeat. */
-  close():void {this.flush();}
+  /** Write the unfinished window and start no other. Safe to repeat. */
+  close():void {this.closed=true;this.flush();}
 
   private flush():void {
     clearTimeout(this.timer);

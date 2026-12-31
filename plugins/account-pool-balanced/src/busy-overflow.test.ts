@@ -245,3 +245,52 @@ it('still makes token counting wait for a provider hold',async()=>{
  const count=f.send('{}','/v1/messages/count_tokens');await f.settle();expect(f.used).toHaveLength(0);
  await f.started(1);await f.finish(0,count);
 });
+
+// The accounts reach a threshold of the pool after the request has joined their queues.
+const spent=(resetAt:number)=>({fiveHourUtilization:0.9,fiveHourResetAt:resetAt});
+async function queuedWhileSpent(){
+ const f=await fixture({switchThreshold:0.9});
+ const accounts=[await f.add('key-one'),await f.add('key-two')];
+ const running=[f.send()];await f.started(1);running.push(f.send());await f.started(2);
+ const waiting=f.send();await f.settle();
+ expect(f.used).toHaveLength(2);
+ const spend=(index:number,resetAt:number)=>f.quotas.put({...f.quotas.get(accounts[index]!.id),...spent(resetAt)});
+ const finishRunning=async()=>{for(const [index,response] of running.entries())await f.finish(index,response);};
+ return {f,accounts,waiting,spend,finishRunning};
+}
+
+it('names the threshold and the reset when every account has reached its threshold while the request waited',async()=>{
+ const {f,waiting,spend,finishRunning}=await queuedWhileSpent();
+ const reset=Math.ceil(Date.now()/1000)*1000+3_600_000;
+ spend(0,reset+60_000);spend(1,reset);
+ await finishRunning();
+ const refused=await waiting,text=await refused.text();
+ expect([refused.status,refused.headers.get('x-bb-pool-error')]).toEqual([403,'POOL_QUOTA_THRESHOLD']);
+ expect(text).toContain('used 90%, порог / threshold 90%');
+ expect(text).toContain(`reset: ${new Date(reset).toISOString()}`);
+ // The same answer as for a request that comes now, and nothing was sent.
+ expect(await (await f.send()).text()).toBe(text);
+ expect(f.used).toHaveLength(2);
+});
+
+it('still sends the waiting request to an account that has quota left',async()=>{
+ const {f,waiting,spend,finishRunning}=await queuedWhileSpent();
+ // Whichever account it waits for: the first one that has answered is the one that is spent.
+ const first=f.used[0]==='key-one'?0:1;
+ spend(first,Date.now()+3_600_000);
+ await finishRunning();await f.started(3);
+ expect(f.used[2]).toBe(first===0?'key-two':'key-one');
+ await f.finish(2,waiting);
+});
+
+it('does not describe the quota of accounts that were taken away while the request waited',async()=>{
+ const {f,accounts,waiting,spend,finishRunning}=await queuedWhileSpent();
+ for(const [index,account] of accounts.entries()){
+  spend(index,Date.now()+3_600_000);
+  await f.accounts.setProjects(account.id,{onlySelected:true,rules:[{projectId:'another-project',role:'primary'}]});
+ }
+ await finishRunning();
+ const refused=await waiting,text=await refused.text();
+ expect([refused.status,refused.headers.get('x-bb-pool-error')]).toEqual([403,'POOL_ACCOUNT_POLICY']);
+ expect(text).not.toMatch(/threshold|reset/);
+});
