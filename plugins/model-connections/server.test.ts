@@ -751,6 +751,24 @@ describe("time limits on a loaded machine", () => {
       { id: "server-engine", selectable: false, detailCode: "needsCheck" },
     ]);
   });
+  it("takes no time from the models of a server provider while the pool is asked twice", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("providers.list", async () => [engine("codex", "Codex"), { ...engine("server-engine", "Server"), placement: "server" }]);
+    f.harness.sdk.stub("providers.models", async (raw: unknown) =>
+      answerAfter(5_000, raw, { models: [{ model: "one" }], selectedOnlyModels: [], modelLoadError: null }));
+    slowPool(f, { status: 60_000, account: 0 });
+    const data = await catalogWithin(f, 16_100, { hostId: "host-one" });
+    expect(data.connections).toMatchObject([
+      { id: "codex", selectable: false, detailCode: "poolTimeout" },
+      { id: "server-engine", selectable: true, detailCode: "onServer" },
+    ]);
+  });
+  it("reports a failed list of providers without an unhandled rejection", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("providers.list", async () => { throw Error("no providers"); });
+    expect(await within(100, f.harness.behavior.callRpc("catalog", { hostId: "host-one" })))
+      .toEqual({ error: expect.stringContaining("no providers") });
+  });
   it("never waits longer than 20 seconds in total for the pool", async () => {
     const f = await setup();
     slowEngines(f, 19_000);

@@ -128,8 +128,35 @@ export default function plugin(bb: BbPluginApi) {
     const routing = thread?.environmentId
       ? { environmentId: thread.environmentId }
       : { hostId };
+    const listed = bb.sdk.providers.list({ ...routing, signal });
+    // Starts with the list of providers and is awaited last, so that a slow pool and a
+    // slow list of models take no time from each other. It never rejects: a failed list
+    // of providers is reported below.
+    const modelCounts = listed.then(
+      (providers) =>
+        Promise.all(
+          providers.filter(isOnServer).map(async (p) => {
+            const count = await bb.sdk.providers
+              .models({
+                ...routing,
+                providerId: p.id,
+                signal: AbortSignal.any([
+                  signal,
+                  AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
+                ]),
+              })
+              .then(
+                (answer) =>
+                  answer.modelLoadError ? null : answer.models.length,
+                () => null,
+              );
+            return [p.id, count] as const;
+          }),
+        ),
+      () => [],
+    );
     const [providers, states, poolAnswer, hiddenRaw] = await Promise.all([
-      bb.sdk.providers.list({ ...routing, signal }),
+      listed,
       bb.sdk.system.providerStates({ ...routing, signal }),
       askPool(signal, (limited) =>
         bb.sdk.plugins.callRpc({
@@ -144,26 +171,6 @@ export default function plugin(bb: BbPluginApi) {
     ]);
     const poolResult = typeof poolAnswer === "string" ? null : poolAnswer;
     const poolTimedOut = poolAnswer === "timeout";
-    // Runs beside the check of the thread route below, so that a slow list of models
-    // takes no time from it. It never rejects.
-    const modelCounts = Promise.all(
-      providers.filter(isOnServer).map(async (p) => {
-        const count = await bb.sdk.providers
-          .models({
-            ...routing,
-            providerId: p.id,
-            signal: AbortSignal.any([
-              signal,
-              AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
-            ]),
-          })
-          .then(
-            (answer) => (answer.modelLoadError ? null : answer.models.length),
-            () => null,
-          );
-        return [p.id, count] as const;
-      }),
-    );
     let bypassedProvider: string | null = null;
     let threadRouteUnknown = false;
     if (thread && poolResult) {
