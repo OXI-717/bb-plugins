@@ -122,8 +122,10 @@ export function neverReached(text: string): boolean {
   return report !== null && report.attempts.length > 0 && !report.lines.some(line => STOPPED.test(line)) &&
     report.attempts.every(({ phase, result }) => phase === 'acquire' && /^transport-(?:timeout|or-transient)$/.test(result));
 }
-/** The launcher on a Mac could not open its SSH connection, word for word. It starts the agent only afterwards. */
-const KEY_LOCKED = /^Mac Pooler egress SSH unavailable: ключ не принят\. macOS отдаёт пароль ключа только при разблокированном экране: разблокируйте экран Mac и выполните \/usr\/bin\/ssh-add --apple-use-keychain ~\/\.ssh\/id_[a-z0-9_]+(?: ~\/\.ssh\/id_[a-z0-9_]+)*, затем повторите$/;
+/** The launcher on a Mac could not open its SSH connection, word for word. It starts the agent only afterwards.
+ * «ключ не принят. macOS отдаёт пароль ключа только при разблокированном экране: разблокируйте экран Mac и выполните
+ * /usr/bin/ssh-add --apple-use-keychain ~/.ssh/id_…, затем повторите» */
+const KEY_LOCKED = /^Mac Pooler egress SSH unavailable: \u043a\u043b\u044e\u0447 \u043d\u0435 \u043f\u0440\u0438\u043d\u044f\u0442\. macOS \u043e\u0442\u0434\u0430\u0451\u0442 \u043f\u0430\u0440\u043e\u043b\u044c \u043a\u043b\u044e\u0447\u0430 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u0440\u0438 \u0440\u0430\u0437\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u043e\u043c \u044d\u043a\u0440\u0430\u043d\u0435: \u0440\u0430\u0437\u0431\u043b\u043e\u043a\u0438\u0440\u0443\u0439\u0442\u0435 \u044d\u043a\u0440\u0430\u043d Mac \u0438 \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u0435 \/usr\/bin\/ssh-add --apple-use-keychain ~\/\.ssh\/id_[a-z0-9_]+(?: ~\/\.ssh\/id_[a-z0-9_]+)*, \u0437\u0430\u0442\u0435\u043c \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435$/;
 /** The launch has ended because the key was locked away, before there was a session. Like the above it counts only for a continuation. */
 export function keyWasLocked(text: string): boolean {
   const report = launcherReport(text);
