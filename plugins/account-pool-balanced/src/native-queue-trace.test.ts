@@ -212,6 +212,18 @@ describe('the stored record',()=>{
     expect(await target.report()).toMatchObject({waited:2,left:2,records:[{leaseId:next.leaseId},{leaseId:waiting.leaseId,waitedMs:1_000,reason:'uncertain'}]});
   });
 
+  it('keeps the record of a session whose silence is noticed only by the stop',async()=>{
+    const target=await fixture(1);
+    await target.hold(chat('thread-1'));
+    const waiting=await target.acquire(chat('thread-2'));
+    await target.settle();
+    const answer=target.sessions.turnState;
+    target.sessions.turnState=async(...input)=>{await target.settle();return answer(...input);};
+    target.pass(NATIVE_LEASE_MS+1);
+    await target.sessions.close();
+    expect(target.kv.data.get(QUEUE_TRACE_KEY)).toMatchObject({records:[{leaseId:waiting.leaseId,outcome:'lapsed'}]});
+  });
+
   it('does not matter to admission when it can be neither read nor written',async()=>{
     const kv=store();kv.broken.get=kv.broken.set=true;
     const target=await fixture(1,kv);
@@ -253,6 +265,21 @@ describe('the stored record',()=>{
     for(let hour=0;hour<20*24;hour++){later.clock.now+=HOUR;later.leave(`late-${hour}`);}
     await later.made.close();
     expect((kv.data.get(QUEUE_TRACE_KEY) as typeof stored).hours.length).toBeLessThanOrEqual(14*24+1);
+  });
+
+  it('orders by the time of the event, not by the end of the look',async()=>{
+    const {kv,clock,made,leave}=await trace();
+    let answer!:()=>void;
+    const slow=new Promise<void>(resolve=>{answer=resolve;});
+    made.left('slow',async()=>{await slow;return record(START,'slow');});
+    for(let i=0;i<QUEUE_RECORDS;i++){clock.now+=1_000;leave(`lease-${i}`);}
+    await new Promise(resolve=>setTimeout(resolve,5));
+    answer();
+    await made.close();
+    expect(made.report(0,clock.now+1).records[0]!.leaseId).toBe(`lease-${QUEUE_RECORDS-1}`);
+    const {records}=kv.data.get(QUEUE_TRACE_KEY) as {records:{leaseId:string}[]};
+    expect(records).toHaveLength(QUEUE_RECORDS);
+    expect(records[0]!.leaseId).toBe('lease-0');
   });
 
   it('answers for the hours that were asked for',async()=>{

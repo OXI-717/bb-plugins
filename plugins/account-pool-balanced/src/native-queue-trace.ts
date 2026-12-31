@@ -112,10 +112,14 @@ export class NativeQueueTrace {
   }
   /** Writes what is left. Nothing is written later. */
   async close():Promise<void> {
-    await Promise.allSettled(this.looks);
+    this.stopTimer();
+    while(this.looks.size)await Promise.allSettled(this.looks);
+    await this.write();
+  }
+  /** From now on nothing is written by itself, only by `close`. */
+  stopTimer():void {
     this.closed=true;
     clearTimeout(this.timer);this.timer=undefined;
-    await this.write();
   }
 
   private count(what:Counter):void {
@@ -128,7 +132,8 @@ export class NativeQueueTrace {
   private prune():void {
     const oldest=this.now()-KEEP_MS;
     this.hours=this.hours.filter(({at})=>at>oldest-HOUR_MS).slice(-(KEEP_MS/HOUR_MS+1));
-    this.records=this.records.filter(({at})=>at>oldest).slice(-QUEUE_RECORDS);
+    // A look at one account can take longer than one at another, so the order of arrival is not that of the events.
+    this.records=this.records.filter(({at})=>at>oldest).sort((a,b)=>a.at-b.at).slice(-QUEUE_RECORDS);
   }
   private save():void {
     this.dirty=true;

@@ -1000,7 +1000,7 @@ When a waiting session leaves without a slot, Pooler keeps one record of what st
 
 `holders` counts `asked` and `can-be-asked` (idle, and nothing speaks against it), `running`, `queued-message`, `failed-turn`, `priority`,
 `autopilot`, `no-chat`, `launcher` (it cannot be asked to stop), `stop-unconfirmed` and `no-answer` (BB did not say what the chat does).
-Pooler cannot tell a wait that ran out from one that somebody stopped: the launcher sends the same `release` for both. `waitedMs` tells them apart in most cases.
+Pooler cannot tell a wait that ran out from one that somebody stopped: the launcher sends the same `release` for both. A short `waitedMs` speaks for a stop. A full one proves nothing: a chat that is stopped while it starts can go on waiting until its start has ended.
 
 `waited`, `started`, `left` and `freed` count by the hour the sessions that had to wait, those that got a slot, those that did not, and the slots that became free on request.
 The last 100 records and the counters of 14 days are kept, across restarts. The report shows the newest 50 records and says in

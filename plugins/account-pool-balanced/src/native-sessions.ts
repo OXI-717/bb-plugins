@@ -3030,7 +3030,7 @@ export class NativeSessions {
     this.reconcileClosed=true;
     const jobs=[...this.unlockJobs.values()];for(const job of jobs)job.abort.abort();
     await this.waitJobs(jobs.map(j=>j.done));
-    const traced=this.queueTrace.close();
+    this.queueTrace.stopTimer();
     // An expiry seen but not stored yet goes first. Without the record of deadlines
     // the next start gives every owner a full term instead.
     await this.waitJobs([this.serial(()=>true,Boolean).then(()=>this.enqueue(async()=>{
@@ -3040,7 +3040,7 @@ export class NativeSessions {
       if(await this.storage.get(CLOSING_USED_KEY)!=null)await this.storage.set(CLOSING_USED_KEY,{deadlines:{}});
       const processes=[...this.resting].map(([threadId,entry])=>({threadId,...entry}));
       if(processes.length||await this.storage.get(RESTING_KEY)!=null)await this.storage.set(RESTING_KEY,{processes});
-    })),traced]);
+    })).finally(()=>this.queueTrace.close())]); // Last: the lane above may still find a waiting session that asks no more.
   }
   private async waitJobs(jobs:Promise<void>[]){
     let timer:ReturnType<typeof setTimeout>|undefined;
