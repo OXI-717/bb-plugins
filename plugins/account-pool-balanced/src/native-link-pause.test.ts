@@ -219,6 +219,176 @@ describe('a session that was suspended while the connection was lost',()=>{
   });
 });
 
+describe('the log of a pause',()=>{
+  /** What Pooler has said about pauses, also after a restart of it. */
+  async function watched(ms:number){
+    const {target,leaseId}=await silent(ms),told:unknown[]=[];
+    const watch=()=>{target.sessions.onLinkPauseEnded=entry=>{told.push(entry);};};
+    watch();
+    return {target,leaseId,told,watch,
+      check:(stopped=false)=>target.sessions.reconcileNativeProcesses(async()=>stopped),
+      release:(how:Record<string,true>={stopped:true})=>target.post(chat,{action:'release',leaseId,...how},{}),
+      counts:(from=0,to=Infinity)=>{const {countedSince,...counts}=target.sessions.linkPauseCounts(from,to);return counts;}};
+  }
+  const place={hostId:'desk-host',threadId:'thread-one'};
+  const none={resumed:0,expired:0,'guard-refused':0,'launcher-gone':0,ended:0};
+
+  it('says once that the turn goes on, and for how long there was no confirmed connection',async()=>{
+    const f=await watched(NATIVE_LEASE_MS+40_000);
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(200);
+    f.target.pass(1000);
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(200);
+    // Until a poll without the word the session is still suspended.
+    expect(f.told).toEqual([]);
+    for(let i=0;i<3;i++){f.target.pass(5000);expect((await f.target.poll(f.leaseId)).status).toBe(200);}
+    expect(f.told).toEqual([{...place,outcome:'resumed',outageMs:NATIVE_LEASE_MS+41_000,announced:true}]);
+    expect(f.counts()).toEqual({...none,resumed:1});
+    // The next pause is one of its own.
+    f.target.pass(25_000);await f.target.poll(f.leaseId,back());
+    f.target.pass(5000);await f.target.poll(f.leaseId);
+    expect(f.told.slice(1)).toEqual([{...place,outcome:'resumed',outageMs:25_000,announced:true}]);
+    expect(f.counts()).toEqual({...none,resumed:2});
+  });
+
+  it('counts a turn that was completed right after the pause as one that went on',async()=>{
+    const f=await watched(25_000);
+    await f.target.poll(f.leaseId,back());
+    f.target.pass(1000);
+    expect((await f.release({completed:true})).status).toBe(200);
+    expect(f.told).toEqual([{...place,outcome:'resumed',outageMs:25_000,announced:true}]);
+  });
+
+  it('says that the pause ran out when no poll came',async()=>{
+    const f=await watched(NATIVE_LEASE_MS+1000);
+    await f.check();
+    expect(f.told).toEqual([]);
+    f.target.pass(NATIVE_LINK_PAUSE_MS+15_000);
+    await f.check();await f.check();
+    expect(f.told).toEqual([{...place,outcome:'expired',outageMs:LAST+16_000,announced:false}]);
+    // What comes later belongs to the same pause.
+    expect(await f.target.poll(f.leaseId,back())).toEqual(refused);
+    await f.release();
+    expect(f.told).toHaveLength(1);
+    expect(f.counts()).toEqual({...none,expired:1});
+  });
+
+  it.each(['the launcher','the machine'])('says that it ran out when %s reports the end after the whole time',async who=>{
+    const f=await watched(NATIVE_LEASE_MS+1000);
+    await f.check();
+    f.target.pass(NATIVE_LINK_PAUSE_MS);
+    if(who==='the launcher')await f.release();else expect(await f.check(true)).toBe(1);
+    expect(f.told).toEqual([{...place,outcome:'expired',outageMs:LAST+1000,announced:false}]);
+  });
+
+  it('says that it ran out when Pooler answered but the launcher never went on',async()=>{
+    const f=await watched(25_000);
+    for(let i=0;i<36;i++){expect((await f.target.poll(f.leaseId,back())).status).toBe(200);f.target.pass(5000);}
+    await f.release();
+    expect(f.told).toEqual([{...place,outcome:'expired',outageMs:205_000,announced:true}]);
+  });
+
+  it.each([['after',NATIVE_LEASE_MS+5000],['before',25_000]])('says that Guard refused the machine %s the end of the term',async(_name,ms)=>{
+    const f=await watched(ms);
+    // No answer of Guard is no refusal: the launcher asks again.
+    f.target.admit.mockRejectedValueOnce(new GuardRequiredError('agy',true,'timeout'));
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(503);
+    expect(f.told).toEqual([]);
+    f.target.admit.mockRejectedValueOnce(new GuardRequiredError('agy',false));
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(403);
+    await f.release();
+    expect(f.told).toEqual([{...place,outcome:'guard-refused',outageMs:ms,announced:true}]);
+    expect(f.counts()).toEqual({...none,'guard-refused':1});
+  });
+
+  it('says one outcome when the process of a refused launcher is gone later',async()=>{
+    const f=await watched(NATIVE_LEASE_MS+5000);
+    f.target.admit.mockRejectedValueOnce(new GuardRequiredError('agy',false));
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(403);
+    await f.check();
+    expect(await f.check(true)).toBe(1);
+    expect(f.told).toEqual([expect.objectContaining({outcome:'guard-refused'})]);
+  });
+
+  it('says that the launcher is gone when the machine confirms the end of its process',async()=>{
+    const f=await watched(NATIVE_LEASE_MS+20_000);
+    expect(await f.check(false)).toBe(0);
+    expect(f.told).toEqual([]);
+    expect(await f.check(true)).toBe(1);
+    expect(f.told).toEqual([{...place,outcome:'launcher-gone',outageMs:NATIVE_LEASE_MS+20_000,announced:false}]);
+    expect(f.counts()).toEqual({...none,'launcher-gone':1});
+  });
+
+  it('says that the launcher ended a suspended session itself',async()=>{
+    const f=await watched(NATIVE_LEASE_MS+20_000);
+    await f.target.poll(f.leaseId,back());
+    f.target.pass(2000);
+    await f.release();
+    expect(f.told).toEqual([{...place,outcome:'ended',outageMs:NATIVE_LEASE_MS+22_000,announced:true}]);
+  });
+
+  it('is silent about sessions that were not suspended',async()=>{
+    const running=await watched(5000);
+    await running.target.poll(running.leaseId);
+    await running.release();
+    const asleep=await watched(NATIVE_LEASE_MS+5000);       // its launcher asks without the word and ends the turn
+    await asleep.check();
+    expect(await asleep.target.poll(asleep.leaseId)).toEqual(refused);
+    asleep.target.pass(NATIVE_LINK_PAUSE_MS+20_000);
+    await asleep.check();await asleep.release();
+    const guard=await watched(5000);                        // Guard refuses a running session, not a pause
+    guard.target.admit.mockRejectedValueOnce(new GuardRequiredError('agy',false));
+    expect((await guard.target.poll(guard.leaseId)).status).toBe(403);
+    await guard.release();
+    const stopped=await watched(NATIVE_LEASE_MS+5000);      // the end of the turn is all that ever came
+    await stopped.check();await stopped.release();
+    expect([running.told,asleep.told,guard.told,stopped.told]).toEqual([[],[],[],[]]);
+  });
+
+  it('still sees the pause when the last ordinary poll is answered after the end of the term',async()=>{
+    const f=await watched(NATIVE_LEASE_MS-1000);
+    let answer!:()=>void;
+    f.target.admit.mockImplementationOnce(()=>new Promise<void>(resolve=>{answer=resolve;}));
+    const reply=f.target.poll(f.leaseId);
+    await vi.waitFor(()=>expect(answer).toBeDefined());
+    f.target.pass(2000);await f.check();
+    answer();
+    expect(await reply).toEqual(refused);
+    f.target.pass(NATIVE_LINK_PAUSE_MS+15_000);await f.check();
+    expect(f.told).toEqual([expect.objectContaining({outcome:'expired'})]);
+  });
+
+  it('still sees the pause when an ordinary poll from before it arrives after the end of the term',async()=>{
+    const f=await watched(NATIVE_LEASE_MS+5000);
+    await f.check();
+    expect(await f.target.poll(f.leaseId)).toEqual(refused);
+    f.target.pass(5000);
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(200);
+    f.target.pass(5000);await f.target.poll(f.leaseId);
+    expect(f.told).toEqual([{...place,outcome:'resumed',outageMs:NATIVE_LEASE_MS+10_000,announced:true}]);
+  });
+
+  it.each(['update','crash'] as const)('goes on over a restart of Pooler (%s)',async how=>{
+    const f=await watched(NATIVE_LEASE_MS+5000);
+    await f.check();
+    await f.target.restart(how);f.watch();
+    f.target.pass(5000);
+    expect((await f.target.poll(f.leaseId,back())).status).toBe(200);
+    f.target.pass(5000);await f.target.poll(f.leaseId);
+    expect(f.told).toEqual([{...place,outcome:'resumed',outageMs:NATIVE_LEASE_MS+10_000,announced:true}]);
+  });
+
+  it('changes nothing for the session when it cannot be written, and counts by period',async()=>{
+    const f=await watched(25_000);
+    f.target.sessions.onLinkPauseEnded=()=>{throw Error('log');};
+    await f.target.poll(f.leaseId,back());
+    f.target.pass(5000);
+    expect((await f.target.poll(f.leaseId)).status).toBe(200);
+    const at=1000+30_000;
+    expect([f.counts(at,at+1),f.counts(at+1),f.counts(0,at)]).toEqual([{...none,resumed:1},none,none]);
+    expect(f.target.sessions.linkPauseCounts(0,1).countedSince).toBe(1000);
+  });
+});
+
 it('a pause that ran out is reported like any other cut, so that the chat goes on by itself later',()=>{
   // The exact lines of the launcher; its own tests hold it to the same text.
   const admission='Pooler admission phase=poll attempt=4 request=1858e38e-2aa0-4f82-a565-1e154b3adcf9 budgetMs=0 lastPollAgeMs=205000 class=transport-timeout';

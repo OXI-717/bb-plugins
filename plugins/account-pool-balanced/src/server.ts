@@ -376,6 +376,7 @@ export function createAccountPoolPlugin(
     nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
     nativeSessions.onPausesUnreadable=()=>bb.log.warn('Account Pooler native pauses cannot be read. No machine is paused until the next pause is set.');
     nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to stop '+JSON.stringify(entry));
+    nativeSessions.onLinkPauseEnded=entry=>bb.log.info('Account Pooler pause of an Antigravity session without connection '+JSON.stringify(entry));
     nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
       const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
       const own=thread.id===threadId&&thread.projectId===projectId&&thread.providerId==='acp-agy'&&
@@ -1209,6 +1210,7 @@ export function createAccountPoolPlugin(
       const found=await nativeSessions.newChats(projectId);
       return found&&nativeReadiness(found,projectId,now(),maintenance.nativeAdmission!=='open');
     };
+    operations.nativeLinkPauses=(from,to)=>nativeSessions.linkPauseCounts(from,to);
     operations.native={
       add:async({label,...extra})=>{
         const added=await addNativeAccount(label,extra);

@@ -1,3 +1,4 @@
+import {NativePauseOutcomes,type PauseEntry} from './native-pause-outcomes.js';
 import {nativeCatalogProcessSchema,nativeLinuxTaskProcessSchema,nativeTaskProcessSchema,type NativeTaskProcess,type NativeProbeInput,type NativeProbeLaunch,type NativeProbeResult,nativeProbeResultSchema,
   nativeExternalTaskVerdictSchema,nativeKeptReasonSchema,type NativeExternalTaskCheck,type NativeExternalTaskVerdict,type NativeKeptReason} from './native-probe-wire.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -362,6 +363,10 @@ export class NativeSessions {
   private interrupted=new Set<string>();
   /** Leases whose launcher was told that it may suspend the session. Stored before it is told. */
   private linkPauses=new Set<string>();
+  /** What became of them, for the log and the diagnostics only. */
+  private pauseOutcomes=new NativePauseOutcomes(()=>this.now(),NATIVE_LEASE_MS,NATIVE_LINK_PAUSE_MS,entry=>this.onLinkPauseEnded(entry));
+  /** Set by the server. Bounded metadata only. */
+  onLinkPauseEnded:(entry:PauseEntry)=>void=()=>{};
   /** Set when this version starts to stop: what it cannot finish is worth repeating. */
   stopping=false;
   private managementAudit:NativeManagementAudit[]=[];
@@ -1171,6 +1176,7 @@ export class NativeSessions {
     if(how!=='lapsed')this.event(lease,event);
     if(event==='released'&&how==='released')this.used(lease);
     this.state.leases=this.state.leases.filter(l=>l!==lease);
+    this.pauseOutcomes.gone(lease.id);
     const {threadId}=lease.caller;
     if(lease.kind==='task'&&lease.state!=='queued'&&threadId!==undefined){
       this.lastTerms.delete(threadId);
@@ -1220,6 +1226,10 @@ export class NativeSessions {
   private sweep(){
     const now=this.now();
     for(const lease of this.state.leases)if(lease.state==='active'&&lease.deadline<=now)this.uncertain(lease);
+    for(const lease of this.state.leases)if(lease.state==='uncertain'&&lease.deadline<=now){
+      if(this.suspended(lease))this.pauseOutcomes.silent(lease,lease.deadline);
+      else this.pauseOutcomes.expired(lease.id);
+    }
     for(const leaseId of this.interrupted){
       const lease=this.state.leases.find(l=>l.id===leaseId);
       if(lease&&this.awaitsOwner(lease))continue;
@@ -2451,14 +2461,22 @@ export class NativeSessions {
     // A check must not outlive the lease it is for: the answer would be about a lease that is gone.
     const deadline=Math.min((http?.started??performance.now())+(active?NATIVE_POLL_MS:NATIVE_REQUEST_MS),
       active?performance.now()+this.claimableUntil(lease)-this.now():Infinity);
+    const pausable=this.linkPauses.has(lease.id),term=lease.deadline,late=term<=this.now();
+    const suspended=http?.linkPause?.suspended===true&&sameProcess(lease.taskProcess,http.linkPause.process);
     const revoked=new AbortController();
     const watchers=this.pollingLeases.get(lease.id)??new Set<AbortController>();
     watchers.add(revoked);this.pollingLeases.set(lease.id,watchers);
     try{
       const signal=http?AbortSignal.any([http.signal,revoked.signal]):revoked.signal;
-      return await withNativeDeadline(deadline,signal,
+      const reply=await withNativeDeadline(deadline,signal,
         ()=>revoked.signal.reason??new GuardRequiredError('agy',true,'timeout'),
         budget=>run({...budget,active,renews:active&&lease.state==='active'&&lease.deadline>this.now(),longLease:http?.longLease,onCheck:http?.onCheck}));
+      if(pausable&&reply.state==='active')this.pauseOutcomes.confirmed(lease,term,suspended);
+      return reply;
+    }catch(error){
+      if(pausable&&active&&suspended&&error instanceof GuardRequiredError&&error.code==='VPN_GUARD_BLOCKED')this.pauseOutcomes.refused(lease,term);
+      if(late&&!suspended&&error instanceof NativeSessionError&&error.code==='native-stop-unconfirmed')this.pauseOutcomes.notSuspended(lease.id);
+      throw error;
     }finally{
       watchers.delete(revoked);
       if(!watchers.size&&this.pollingLeases.get(lease.id)===watchers)this.pollingLeases.delete(lease.id);
@@ -2553,6 +2571,7 @@ export class NativeSessions {
       // A completion that met the restart counts as it did for the active lease.
       if(lease.state==='uncertain'&&!input.stopped&&!this.awaitsOwner(lease))throw new NativeSessionError(409,'native-stop-unconfirmed');
       this.noteResting(lease,input.completed===true);
+      this.pauseOutcomes.released(lease.id,input.completed===true);
       this.finish(lease,lease.state==='queued'?'cancelled':'released','released');
       if(reservation?.finished&&diagnosticToken)this.diagnostics.delete(createHash('sha256').update(diagnosticToken).digest('hex'));
       return {released:true};
@@ -2698,6 +2717,7 @@ export class NativeSessions {
     this.longTerms=new Set(leases);
     return true;
   }
+  linkPauseCounts(from:number,to:number){return this.pauseOutcomes.counts(from,to,this.startedAt);}
   /** Stored once per session, before the launcher is told. Without the record it ends its turn as before. */
   private async promiseLinkPause(leaseId:string){
     if(this.linkPauses.has(leaseId))return true;
