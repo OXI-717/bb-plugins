@@ -45,6 +45,11 @@ arrives and again when it leaves for the provider. The answer is that of a chat 
 503 `POOL_ROUTING_DISABLED` while routing of the provider is off or an external pool serves Codex. If the project of
 the plugin changes while its request waits, the request gets 503 `POOL_PLUGIN_PROJECT_CHANGED` and can be repeated.
 
+**BB newer than 0.52.1.** There `bb harness` looks for the service `account-pool/route` instead of the method. BB takes a
+service only from a plugin written for its new API, so a small companion plugin, `account-pool-route`, provides it
+and asks Pooler. It passes on the id of the plugin that asked, as BB stated it: the key, the project and all rules below
+are those of that plugin. Pooler takes such a question from `account-pool-route` only.
+
 - **Who gets an answer.** Only a plugin. BB itself states who calls, and a page, the `bb` command and an agent in a
   chat are refused. Keep the bundled `account-pool` plugin off, because `bb harness` takes the first answer.
 - **The key.** Each plugin has one key of its own, shown in `bb pool status` and on the page as `plugin-<id>`

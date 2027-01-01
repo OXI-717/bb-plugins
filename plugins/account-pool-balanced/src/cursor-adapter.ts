@@ -238,6 +238,8 @@ export function createCursorAdapter(options: {
       return { secret, refreshed: false };
     },
     refreshesApiKeyUsage: true,
+    // The client itself reads this usage while it works, and work requests share the lock on the token.
+    refreshesUsageWhileBusy: true,
     async refreshUsage(context) {
       const { id } = context.account;
       const startedAt = context.now();

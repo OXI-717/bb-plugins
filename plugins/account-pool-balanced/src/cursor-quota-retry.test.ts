@@ -114,7 +114,7 @@ it.each([
   expect(f.diagnostics()).toEqual([{ stage: "guard", reason, retry: false }]);
 });
 
-it.each(["blocked", "timeout", "egress", "policy", "busy", "stop", "disabled", "key", "identity", "newer"] as const)(
+it.each(["blocked", "timeout", "egress", "policy", "stop", "disabled", "key", "identity", "newer"] as const)(
   "cancels the pending retry after %s", async change => {
     const f = fixture();
     f.collect.mockRejectedValueOnce(network());
@@ -124,7 +124,6 @@ it.each(["blocked", "timeout", "egress", "policy", "busy", "stop", "disabled", "
     if (change === "blocked") f.guard.mockRejectedValueOnce(new GuardRequiredError("cursor"));
     if (change === "timeout") f.guard.mockRejectedValueOnce(delay());
     if (change === "egress") f.route.mockRejectedValueOnce(new EgressUnavailable());
-    if (change === "busy") f.hub["inFlightByAccount"].set(f.id, 1);
     if (change === "policy") f.settings.vpnGuardEnabled = false;
     if (change === "stop") await f.hub.stop();
     if (change === "disabled") f.state.account.enabled = false;
@@ -145,6 +144,34 @@ it.each(["blocked", "timeout", "egress", "policy", "busy", "stop", "disabled", "
     if (change === "policy") expect(f.diagnostics().at(-1)?.reason).toBe("policy");
     if (change === "newer") expect(f.hub["quotaCollection"].has(f.id)).toBe(false);
   });
+
+it.each(["before the check", "during the exchange", "before the retry"])("reads the quota of an account that works (%s)", async begins => {
+  const f = fixture();
+  const work = () => f.hub["inFlightByAccount"].set(f.id, 1);
+  if (begins === "before the check") work();
+  if (begins === "during the exchange") f.exchange.mockImplementationOnce(async () => { work(); return Response.json({ accessToken: "fixture" }); });
+  if (begins === "before the retry") f.collect.mockImplementationOnce(async () => { work(); throw network(); });
+  await f.finish();
+  expect(f.read().providerBudgetEvidence?.windows[0].remainingPercent).toBe(65);
+  expect(f.hub.quotaCheck(f.id)).toBeUndefined();
+});
+
+it("asks Cursor no more often while the account works", async () => {
+  const f = fixture();
+  f.hub["inFlightByAccount"].set(f.id, 1);
+  await f.finish();
+  f.state.now += 60_000;
+  await f.finish();
+  expect(f.collect).toHaveBeenCalledTimes(1);
+  expect(f.exchange).toHaveBeenCalledTimes(1);
+});
+
+it("reads the quota of a working account by hand too", async () => {
+  const f = fixture();
+  f.hub["inFlightByAccount"].set(f.id, 1);
+  await f.finish(f.hub.refreshUsage(f.id, true, true));
+  expect(f.read().providerBudgetEvidence?.windows[0].remainingPercent).toBe(65);
+});
 
 it.each(["http", "refused", "invalid", "missing", "unknown", "network"])("fails closed with a fixed reason on %s", async reason => {
   const f = fixture();
