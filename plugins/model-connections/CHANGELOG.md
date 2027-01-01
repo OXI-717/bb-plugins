@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.13
+
+- In a chat of an engine that runs in the BB server, such as `bb-harness`, the list shows what works in this chat and what works as a child chat, instead of local and pooled connections. Each row still says whether it goes through the pool.
+- For another engine the panel says there that it works in a child chat on a machine, and that you can create it here or ask the harness. Other chats look as before.
+- NeuralDeep is listed among the Pooler connections instead of asking for a local check.
+
 ## 0.1.12
 
 - A new thread that BB refuses for good no longer blocks the next attempt. This covers a thread tree that is too deep, a busy workspace, a disabled provider and other refusals after which BB leaves no thread. An unclear outcome, such as a lost connection, a timeout or any 5xx answer, still holds the request, so that no second thread is created.

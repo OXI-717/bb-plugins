@@ -373,6 +373,48 @@ describe("a provider that runs in the BB server", () => {
     expect(screen.queryByText(hint)).toBeNull();
     expect(environment()).toEqual({ type: "host", hostId: "host-one", workspace: { type: "unmanaged", path: null } });
   });
+  const groups = () =>
+    Array.from(document.querySelectorAll(".mc-group"), (group) => [
+      group.querySelector("h3")!.firstChild!.textContent,
+      Array.from(group.querySelectorAll("strong"), (name) => name.textContent),
+    ]);
+  const childHint = copy.ru.childChatHint;
+  it("separates this chat from child chats in its own thread", async () => {
+    show(withServer(null, "server-engine"));
+    render(<ConnectionsPanel threadId="thread-one" />);
+    await choose(/^Server agent/);
+    expect(groups()).toEqual([
+      ["Прямо в этом чате", ["Server agent"]],
+      ["Дочерним чатом", ["Codex", "Cursor"]],
+    ]);
+    expect(screen.getByText(copy.ru.applyHint)).toBeTruthy();
+    expect(screen.queryByText(childHint)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Codex/ }).textContent).toContain("Через пул");
+    await choose(/^Codex/);
+    expect(screen.getByText(childHint)).toBeTruthy();
+    expect(screen.queryByText(copy.ru.otherEngineHint)).toBeNull();
+    expect(screen.queryByText("Применить со следующего хода")).toBeNull();
+  });
+  it("does not promise a machine for a second engine in the BB server", async () => {
+    const data = withServer(null, "server-engine");
+    show({ ...data, connections: [...data.connections, { ...data.connections.at(-1)!, id: "server-two", name: "Second agent" }] });
+    render(<ConnectionsPanel threadId="thread-one" />);
+    await choose(/^Second agent/);
+    expect(screen.queryByText(childHint)).toBeNull();
+    expect(screen.getByText(copy.ru.otherEngineHint)).toBeTruthy();
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+  it("keeps the local and Pooler groups in an ordinary thread", async () => {
+    show(withServer("environment-one", "codex"));
+    render(<ConnectionsPanel threadId="thread-one" />);
+    await choose(/^Cursor/);
+    expect(groups()).toEqual([
+      ["Локальные подключения", ["Cursor", "Server agent"]],
+      ["Pooler", ["Codex"]],
+    ]);
+    expect(screen.getByText(copy.ru.otherEngineHint)).toBeTruthy();
+    expect(screen.queryByText(childHint)).toBeNull();
+  });
 });
 
 describe("without a thread", () => {

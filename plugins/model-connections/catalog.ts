@@ -32,6 +32,7 @@ export const pooledRoutes: Readonly<Record<string, string>> = {
   "acp-opencode-kimi-highspeed": "kimi",
   "acp-opencode-zai": "zai",
   "acp-opencode-go": "opencode-go",
+  "acp-opencode-neuraldeep": "neuraldeep",
 };
 export function classifyConnections(
   providers: CatalogProvider[],

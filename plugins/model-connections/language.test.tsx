@@ -378,6 +378,28 @@ describe("an English page", () => {
     ).toEqual([]);
   });
 
+  it("has no Cyrillic in a chat of an engine in the BB server", async () => {
+    browser("en-US");
+    const data = snapshot();
+    state.call.mockImplementation(async () => ({
+      ...data,
+      environmentId: null,
+      connections: data.connections.map((row) =>
+        row.id === "codex" ? { ...row, placement: "server" } : row,
+      ),
+    }));
+    const { container } = render(<ConnectionsPanel threadId="thread-one" />);
+    await screen.findByRole("heading", { name: /In this chat/ });
+    expect(screen.getByRole("heading", { name: /As a child chat/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Cursor/ }));
+    expect(
+      screen.getByText(
+        "This engine works in a child chat on a machine. Create it here or ask the harness.",
+      ),
+    ).toBeTruthy();
+    expect(words(container).filter((text) => russian.test(text))).toEqual([]);
+  });
+
   it("keeps the thread header button identical and no wider in English", () => {
     for (const compact of [false, true]) {
       browser("ru-RU");

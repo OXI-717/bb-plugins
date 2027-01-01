@@ -147,6 +147,21 @@ export function ConnectionsPanel({
     }
   }
   const rows = catalog?.connections ?? [];
+  // An engine in the BB server occupies no machine, so there every other engine
+  // works in a child chat, and the source of its sign-in matters less than that.
+  const currentId = catalog?.currentProviderId;
+  const inServerChat = rows.some(
+    (row) => row.id === currentId && row.placement === "server",
+  );
+  const sections: [keyof Copy["groups"], (row: Row) => boolean][] = inServerChat
+    ? [
+        ["here", (row) => row.id === currentId],
+        ["child", (row) => row.id !== currentId],
+      ]
+    : [
+        ["local", (row) => row.group === "local"],
+        ["pool", (row) => row.group === "pool"],
+      ];
   const match = (row: Row) =>
     `${row.name} ${connectionDetail(t, row)}`
       .toLocaleLowerCase()
@@ -353,10 +368,10 @@ export function ConnectionsPanel({
         </p>
       ) : null}
       <div className="mc-list">
-        {(["local", "pool"] as const).map((group) => {
+        {sections.map(([group, belongs]) => {
           const items = rows.filter(
             (row) =>
-              row.group === group &&
+              belongs(row) &&
               row.selectable &&
               !row.hidden &&
               match(row),
@@ -406,7 +421,11 @@ export function ConnectionsPanel({
             }
           />
           <p className="mc-muted">
-            {canApply ? t.applyHint : t.otherEngineHint}
+            {canApply
+              ? t.applyHint
+              : inServerChat && !onServer
+                ? t.childChatHint
+                : t.otherEngineHint}
           </p>
           {onServer ? <p className="mc-muted">{t.serverHint}</p> : null}
           {extraTier && canApply ? (
