@@ -45,6 +45,8 @@ export const catalogOutput = z.object({
   projectId: id.nullable(),
   currentProviderId: id.nullable(),
   poolAvailable: z.boolean(),
+  // Set when the pool is not available only because it did not answer in time.
+  poolTimedOut: z.literal(true).optional(),
   connections: z.array(rowSchema),
 });
 const composerEnvelope = z

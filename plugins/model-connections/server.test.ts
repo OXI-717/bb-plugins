@@ -408,6 +408,35 @@ describe("model connections RPC", () => {
       }),
     ).resolves.toEqual({ threadId: "thread-corrected" });
   });
+  const refusal = (status: number, code: string, message: string, details?: unknown) =>
+    Object.assign(Error(`HTTP ${status}: ${message}`), { name: "BbHttpError", status, code, body: { code, message, ...(details === undefined ? {} : { details }) } });
+  it.each([
+    ["a tree that is too deep", refusal(400, "parent_thread_invalid", "Parent thread is invalid", { reason: "too_deep", subject: "parent" }), "на такой глубине дерева"],
+    ["a busy workspace", refusal(409, "workspace_busy", "Checkout is busy"), "Checkout is busy"],
+  ])("gives the reason of a final refusal and lets the same request be sent again: %s", async (_name, error, reason) => {
+    const f = await setup();
+    f.harness.sdk.stub("threads.spawn", async () => { throw error; });
+    const input = create();
+    for (let attempt = 0; attempt < 2; attempt++)
+      await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow(reason);
+    expect(await f.bb.storage.kv.get("creation-claims")).toEqual([]);
+    f.harness.sdk.stub("threads.spawn", async () => makeThreadResponse({ id: "thread-later" }));
+    await expect(f.harness.behavior.callRpc("create", input)).resolves.toEqual({ threadId: "thread-later" });
+  });
+  it.each([
+    ["a gateway error", refusal(502, "host_unavailable", "Host is not connected")],
+    ["a server timeout", refusal(504, "timeout", "Timed out")],
+    ["an unknown conflict", refusal(409, "conflict", "Conflict")],
+    ["an aborted request", new DOMException("The operation was aborted due to timeout", "TimeoutError")],
+  ])("keeps the claim when it is not certain that no thread exists: %s", async (_name, error) => {
+    const f = await setup();
+    f.harness.sdk.stub("threads.spawn", async () => { throw error; });
+    const input = create();
+    await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow(error.message);
+    await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow("Запуск уже запрошен");
+    expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(1);
+    expect(await f.bb.storage.kv.get("creation-claims")).toMatchObject([{ id: input.requestId, threadId: null }]);
+  });
   it("rejects inherited execution provenance instead of spawning a different default", async () => {
     const f = await setup();
     const input = create();
@@ -582,16 +611,23 @@ describe("time limits on a loaded machine", () => {
         providers: [{ providerId: "codex", status: "ready" }, { providerId: "pi", status: "ready" }],
       }));
   };
-  const slowPool = (f: Awaited<ReturnType<typeof setup>>, delays: { status: number; account: number }) =>
+  // A list gives the delay of each next request; the last one repeats.
+  const slowPool = (f: Awaited<ReturnType<typeof setup>>, delays: { status: number | number[]; account: number | number[] }) => {
+    const next = { status: [delays.status].flat(), account: [delays.account].flat() };
+    const delay = (list: number[]) => (list.length > 1 ? list.shift()! : list[0]!);
     f.harness.sdk.stub("plugins.callRpc", async (raw: unknown) => {
       const { method } = z.object({ method: z.string() }).parse(raw);
       return method === "thread.account"
-        ? answerAfter(delays.account, raw, { state: "unobserved" })
-        : answerAfter(delays.status, raw, {
+        ? answerAfter(delay(next.account), raw, { state: "unobserved" })
+        : answerAfter(delay(next.status), raw, {
             routing: { codex: true, claude: true, cursor: true, devin: true, kimi: true, zai: true, "opencode-go": true },
             accounts: [{ provider: "codex", enabled: true }],
           });
     });
+  };
+  const poolCalls = (f: Awaited<ReturnType<typeof setup>>, method: string) =>
+    f.harness.inspection.sdk.callsTo("plugins.callRpc")
+      .filter(([args]) => (args as { method: string }).method === method).length;
   // Settles within the given fake time, otherwise reports that it is still waiting.
   async function within<T>(ms: number, call: Promise<T>) {
     let outcome: { value: T } | { error: string } | "waiting" = "waiting";
@@ -618,23 +654,61 @@ describe("time limits on a loaded machine", () => {
       { id: "pi", group: "local", selectable: true },
     ]);
   });
-  it("keeps local connections and closes pooled ones when the pool needs more than 8 seconds", async () => {
+  it("asks the pool once more after 8 seconds and uses the second answer", async () => {
+    const f = await setup();
+    slowPool(f, { status: [60_000, 300], account: 0 });
+    const data = await catalogWithin(f, 8_400, { hostId: "host-one" });
+    expect(poolCalls(f, "status.get")).toBe(2);
+    expect(data.poolAvailable).toBe(true);
+    expect(data).not.toHaveProperty("poolTimedOut");
+    expect(data.connections[0]).toMatchObject({ id: "codex", group: "pool", selectable: true });
+  });
+  it("keeps local connections and says that the pool did not answer in time after two attempts", async () => {
     const f = await setup();
     slowEngines(f, 7_000);
     slowPool(f, { status: 9_000, account: 0 });
-    const data = await catalogWithin(f, 8_100, { hostId: "host-one" });
+    const data = await catalogWithin(f, 16_100, { hostId: "host-one" });
+    expect(poolCalls(f, "status.get")).toBe(2);
     expect(data.poolAvailable).toBe(false);
+    expect(data.poolTimedOut).toBe(true);
     expect(data.connections).toMatchObject([
-      { id: "codex", group: "pool", selectable: false, detail: "Пул недоступен" },
+      { id: "codex", group: "pool", selectable: false, detail: "Пул не успел ответить", detailCode: "poolTimeout" },
       { id: "pi", group: "local", selectable: true },
     ]);
+  });
+  it("does not show an earlier answer of the pool when the next one is late", async () => {
+    const f = await setup();
+    slowPool(f, { status: [100, 60_000], account: 0 });
+    expect((await catalogWithin(f, 200, { hostId: "host-one" })).connections[0]).toMatchObject({ selectable: true });
+    const late = await catalogWithin(f, 16_100, { hostId: "host-one" });
+    expect(late.connections[0]).toMatchObject({ id: "codex", selectable: false, detailCode: "poolTimeout" });
+  });
+  it("calls a pool that refuses unavailable at once and does not ask again", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("plugins.callRpc", async () => { throw Error("plugin is disabled"); });
+    const data = await catalogWithin(f, 100, { hostId: "host-one" });
+    expect(poolCalls(f, "status.get")).toBe(1);
+    expect(data.poolAvailable).toBe(false);
+    expect(data).not.toHaveProperty("poolTimedOut");
+    expect(data.connections[0]).toMatchObject({ selectable: false, detail: "Пул недоступен", detailCode: "poolUnavailable" });
+  });
+  it("calls the pool unavailable when it refuses the second request", async () => {
+    const f = await setup();
+    let calls = 0;
+    f.harness.sdk.stub("plugins.callRpc", async (raw: unknown) => {
+      if (++calls === 1) return answerAfter(60_000, raw, {});
+      throw Error("plugin is disabled");
+    });
+    const data = await catalogWithin(f, 8_100, { hostId: "host-one" });
+    expect(data.connections[0]).toMatchObject({ selectable: false, detailCode: "poolUnavailable" });
   });
   it("refuses to apply or create through a pool that did not answer", async () => {
     const f = await setup();
     slowPool(f, { status: 9_000, account: 0 });
     for (const [method, input] of [["apply", apply], ["create", create()]] as const)
-      expect(await within(8_100, f.harness.behavior.callRpc(method, input)))
-        .toEqual({ error: expect.stringContaining("Подключение изменилось") });
+      expect(await within(16_100, f.harness.behavior.callRpc(method, input)))
+        .toEqual({ error: expect.stringContaining("Пул не успел ответить") });
+    expect(await f.bb.storage.kv.get("creation-claims") ?? []).toEqual([]);
     expect(f.harness.inspection.sdk.callsTo("threads.update")).toHaveLength(0);
     expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
   });
@@ -644,8 +718,11 @@ describe("time limits on a loaded machine", () => {
     slowPool(f, { status: 6_000, account: 6_000 });
     const slow = await catalogWithin(f, 12_100, { threadId: "thread-one" });
     expect(slow.connections[0]).toMatchObject({ id: "codex", selectable: true });
-    slowPool(f, { status: 6_000, account: 9_000 });
-    const late = await catalogWithin(f, 14_100, { threadId: "thread-one" });
+    slowPool(f, { status: 100, account: [60_000, 300] });
+    const repeated = await catalogWithin(f, 8_500, { threadId: "thread-one" });
+    expect(repeated.connections[0]).toMatchObject({ id: "codex", selectable: true });
+    slowPool(f, { status: 100, account: 9_000 });
+    const late = await catalogWithin(f, 16_200, { threadId: "thread-one" });
     expect(late.connections).toMatchObject([
       { id: "codex", selectable: false, detail: "Маршрут треда не подтверждён" },
       { id: "pi", group: "local", selectable: true },
@@ -674,12 +751,40 @@ describe("time limits on a loaded machine", () => {
       { id: "server-engine", selectable: false, detailCode: "needsCheck" },
     ]);
   });
+  it("takes no time from the models of a server provider while the pool is asked twice", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("providers.list", async () => [engine("codex", "Codex"), { ...engine("server-engine", "Server"), placement: "server" }]);
+    f.harness.sdk.stub("providers.models", async (raw: unknown) =>
+      answerAfter(5_000, raw, { models: [{ model: "one" }], selectedOnlyModels: [], modelLoadError: null }));
+    slowPool(f, { status: 60_000, account: 0 });
+    const data = await catalogWithin(f, 16_100, { hostId: "host-one" });
+    expect(data.connections).toMatchObject([
+      { id: "codex", selectable: false, detailCode: "poolTimeout" },
+      { id: "server-engine", selectable: true, detailCode: "onServer" },
+    ]);
+  });
+  it("reports a failed list of providers without an unhandled rejection", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("providers.list", async () => { throw Error("no providers"); });
+    expect(await within(100, f.harness.behavior.callRpc("catalog", { hostId: "host-one" })))
+      .toEqual({ error: expect.stringContaining("no providers") });
+  });
   it("never waits longer than 20 seconds in total for the pool", async () => {
     const f = await setup();
     slowEngines(f, 19_000);
     slowPool(f, { status: 100, account: 5_000 });
     const data = await catalogWithin(f, 20_100, { threadId: "thread-one" });
     expect(data.connections[0]).toMatchObject({ id: "codex", selectable: false });
+    expect(poolCalls(f, "thread.account")).toBe(1);
+  });
+  it("stops the second attempt at 20 seconds in total", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("hosts.list", async (raw: unknown) =>
+      answerAfter(6_000, raw, [makeHostResponse({ id: "host-one", name: "Test machine" })]));
+    slowPool(f, { status: 60_000, account: 0 });
+    const data = await catalogWithin(f, 20_100, { hostId: "host-one" });
+    expect(poolCalls(f, "status.get")).toBe(2);
+    expect(data.connections[0]).toMatchObject({ selectable: false, detailCode: "poolTimeout" });
   });
   it("explains a required request that takes longer than 20 seconds", async () => {
     const f = await setup();

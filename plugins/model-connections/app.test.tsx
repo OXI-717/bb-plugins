@@ -15,6 +15,7 @@ import type {
   PluginThreadHeaderActionProps,
 } from "@get-bb/plugin-sdk/app";
 import { classifyConnections } from "./catalog";
+import { copy } from "./copy";
 import plugin, { ConnectionsPanel } from "./app";
 import { NARROW_HEADER_PX } from "./narrow-header";
 const state = vi.hoisted(() => ({ call: vi.fn(), toThread: vi.fn(), openThreadPanel: vi.fn() }));
@@ -175,6 +176,46 @@ describe("separate model chooser", () => {
     expect(
       state.call.mock.calls.filter((x) => x[0] === "create")[1][1].requestId,
     ).toBe(id);
+  });
+  it("shows why a new thread was not created and clears it with the next attempt", async () => {
+    let fail = true;
+    state.call.mockImplementation(async (method: string) => {
+      if (method === "catalog") return snapshot();
+      if (method === "create" && fail) throw Error(copy.ru.server.threadTreeTooDeep);
+      return method === "create" ? new Promise(() => {}) : { ok: true };
+    });
+    render(<ConnectionsPanel threadId="thread-one" />);
+    const openForm = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: /^Cursor/ }));
+      fireEvent.click(screen.getByText("Выбрать тестовую модель"));
+      fireEvent.click(screen.getByText("Продолжить в новом треде"));
+    };
+    await openForm();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByText("Отправить новый тред"));
+    expect((await screen.findByRole("alert")).textContent).toContain(copy.ru.server.threadTreeTooDeep);
+    fireEvent.click(screen.getByText("EN"));
+    expect(screen.getByRole("alert").textContent).toBe(`${copy.en.createFailed} ${copy.en.server.threadTreeTooDeep}`);
+    fireEvent.click(screen.getByText("RU"));
+    fireEvent.click(screen.getByText("← К подключениям"));
+    fireEvent.click(screen.getByText("Продолжить в новом треде"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByText("Отправить новый тред"));
+    await screen.findByRole("alert");
+    fail = false;
+    fireEvent.click(screen.getByText("Отправить новый тред"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+  it("tells a pool that was too slow from one that is unavailable", async () => {
+    state.call.mockImplementation(async () => ({ ...snapshot(), poolAvailable: false, poolTimedOut: true }));
+    const slow = render(<ConnectionsPanel threadId="thread-one" />);
+    await screen.findByText(copy.ru.poolTimeoutNotice);
+    expect(screen.queryByText(copy.ru.poolUnavailableNotice)).toBeNull();
+    slow.unmount();
+    state.call.mockImplementation(async () => ({ ...snapshot(), poolAvailable: false }));
+    render(<ConnectionsPanel threadId="thread-one" />);
+    await screen.findByText(copy.ru.poolUnavailableNotice);
+    expect(screen.queryByText(copy.ru.poolTimeoutNotice)).toBeNull();
   });
   it("separates local and pooled connections and collapses unavailable entries", async () => {
     render(<ConnectionsPanel threadId="thread-one" />);

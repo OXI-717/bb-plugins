@@ -60,6 +60,8 @@ export function ConnectionsPanel({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
+  // The BB form keeps the draft after a refusal but does not say why it was refused.
+  const [createError, setCreateError] = useState<string | null>(null);
   const generation = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
@@ -245,6 +247,7 @@ export function ConnectionsPanel({
           draftKey={`model-connections:${threadId ?? projectId ?? "new"}:${catalog.hostId}:${chosen.id}`}
           layout="document"
           onSubmit={async (request) => {
+            setCreateError(null);
             const scope = `${threadId ?? projectId ?? "new"}:${catalog.hostId}:${chosen.id}`;
             try {
               const requestId = requestIdFor(localStorage, scope);
@@ -260,12 +263,18 @@ export function ConnectionsPanel({
             } catch (cause) {
               const message =
                 cause instanceof Error ? cause.message : String(cause);
+              if (alive.current) setCreateError(message);
               throw new Error(serverText(copy[readUiLanguage()], message), {
                 cause,
               });
             }
           }}
         />
+        {createError !== null ? (
+          <p className="mc-error" role="alert">
+            {t.createFailed} {serverText(t, createError)}
+          </p>
+        ) : null}
       </section>
     );
   return (
@@ -339,7 +348,9 @@ export function ConnectionsPanel({
         </p>
       ) : null}
       {catalog && !catalog.poolAvailable ? (
-        <p className="mc-muted">{t.poolUnavailableNotice}</p>
+        <p className="mc-muted">
+          {catalog.poolTimedOut ? t.poolTimeoutNotice : t.poolUnavailableNotice}
+        </p>
       ) : null}
       <div className="mc-list">
         {(["local", "pool"] as const).map((group) => {
@@ -429,7 +440,10 @@ export function ConnectionsPanel({
                 !chosen.selectable ||
                 chosen.hidden
               }
-              onClick={() => setCreating(true)}
+              onClick={() => {
+                setCreateError(null);
+                setCreating(true);
+              }}
             >
               {threadId ? t.continueInNewThread : t.createThread}
             </button>

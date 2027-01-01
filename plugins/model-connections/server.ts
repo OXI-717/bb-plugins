@@ -1,10 +1,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { classifyConnections, pooledRoutes } from "./catalog";
+import { classifyConnections, pooledRoutes, type Connection } from "./catalog";
 import { contract, catalogInput } from "./contract";
 import { copy } from "./copy";
-import { knownSpawnRejection } from "./spawn-rejection";
+import { spawnRejection } from "./spawn-rejection";
 
 const poolOutput = z.object({
   remoteCodex: z.object({
@@ -30,11 +30,36 @@ const poolOutput = z.object({
 const CATALOG_TIMEOUT_MS = 20_000;
 // Each pool request has its own shorter limit: a slow pool closes its routes, not the list.
 const POOL_TIMEOUT_MS = 8_000;
+const POOL_ATTEMPTS = 2;
 // The same for the models of a provider that runs in the BB server.
 const SERVER_MODELS_TIMEOUT_MS = 8_000;
 // Older BB versions do not send this field, and the types of the oldest supported SDK do not have it.
 const isOnServer = (provider: object) =>
   "placement" in provider && provider.placement === "server";
+// Asks once more when the pool did not answer in time, but not when it refused.
+async function askPool<T>(
+  signal: AbortSignal,
+  ask: (signal: AbortSignal) => Promise<T>,
+): Promise<T | "failed" | "timeout"> {
+  for (let attempt = 1; ; attempt++) {
+    const limited = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(POOL_TIMEOUT_MS),
+    ]);
+    try {
+      return await ask(limited);
+    } catch {
+      if (!limited.aborted) return "failed";
+      if (signal.aborted || attempt === POOL_ATTEMPTS) return "timeout";
+    }
+  }
+}
+function requireUsable(row: Connection | undefined, group: Connection["group"]) {
+  if (row?.detailCode === "poolTimeout")
+    throw Error(copy.ru.server.poolTimeout);
+  if (!row?.selectable || row.group !== group)
+    throw Error(copy.ru.server.connectionChanged);
+}
 const hiddenSchema = z.array(z.string().min(1).max(160)).max(512);
 export default function plugin(bb: BbPluginApi) {
   const creations = z
@@ -70,8 +95,6 @@ export default function plugin(bb: BbPluginApi) {
     targetProject: string | undefined,
     signal: AbortSignal,
   ) {
-    const poolSignal = () =>
-      AbortSignal.any([signal, AbortSignal.timeout(POOL_TIMEOUT_MS)]);
     const thread = input.threadId
       ? await bb.sdk.threads.get({ threadId: input.threadId, signal })
       : null;
@@ -105,48 +128,54 @@ export default function plugin(bb: BbPluginApi) {
     const routing = thread?.environmentId
       ? { environmentId: thread.environmentId }
       : { hostId };
-    const [providers, states, poolResult, hiddenRaw] = await Promise.all([
-      bb.sdk.providers.list({ ...routing, signal }),
+    const listed = bb.sdk.providers.list({ ...routing, signal });
+    // Starts with the list of providers and is awaited last, so that a slow pool and a
+    // slow list of models take no time from each other. It never rejects: a failed list
+    // of providers is reported below.
+    const modelCounts = listed.then(
+      (providers) =>
+        Promise.all(
+          providers.filter(isOnServer).map(async (p) => {
+            const count = await bb.sdk.providers
+              .models({
+                ...routing,
+                providerId: p.id,
+                signal: AbortSignal.any([
+                  signal,
+                  AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
+                ]),
+              })
+              .then(
+                (answer) =>
+                  answer.modelLoadError ? null : answer.models.length,
+                () => null,
+              );
+            return [p.id, count] as const;
+          }),
+        ),
+      () => [],
+    );
+    const [providers, states, poolAnswer, hiddenRaw] = await Promise.all([
+      listed,
       bb.sdk.system.providerStates({ ...routing, signal }),
-      bb.sdk.plugins
-        .callRpc({
+      askPool(signal, (limited) =>
+        bb.sdk.plugins.callRpc({
           pluginId: "account-pool-balanced",
           method: "status.get",
           input: null,
           outputSchema: poolOutput,
-          signal: poolSignal(),
-        })
-        .then(
-          (value) => value,
-          () => null,
-        ),
+          signal: limited,
+        }),
+      ),
       bb.storage.kv.get(`hidden:${hostId}`),
     ]);
-    // Runs beside the check of the thread route below, so that a slow list of models
-    // takes no time from it. It never rejects.
-    const modelCounts = Promise.all(
-      providers.filter(isOnServer).map(async (p) => {
-        const count = await bb.sdk.providers
-          .models({
-            ...routing,
-            providerId: p.id,
-            signal: AbortSignal.any([
-              signal,
-              AbortSignal.timeout(SERVER_MODELS_TIMEOUT_MS),
-            ]),
-          })
-          .then(
-            (answer) => (answer.modelLoadError ? null : answer.models.length),
-            () => null,
-          );
-        return [p.id, count] as const;
-      }),
-    );
+    const poolResult = typeof poolAnswer === "string" ? null : poolAnswer;
+    const poolTimedOut = poolAnswer === "timeout";
     let bypassedProvider: string | null = null;
     let threadRouteUnknown = false;
     if (thread && poolResult) {
-      const status = await bb.sdk.plugins
-        .callRpc({
+      const status = await askPool(signal, (limited) =>
+        bb.sdk.plugins.callRpc({
           pluginId: "account-pool-balanced",
           method: "thread.account",
           input: { threadId: thread.id },
@@ -158,11 +187,12 @@ export default function plugin(bb: BbPluginApi) {
               "unsupported",
             ]),
           }),
-          signal: poolSignal(),
-        })
-        .catch(() => null);
-      if (status?.state === "bypassed") bypassedProvider = thread.providerId;
-      if (status === null && pooledRoutes[thread.providerId] !== undefined)
+          signal: limited,
+        }),
+      );
+      if (typeof status !== "string") {
+        if (status.state === "bypassed") bypassedProvider = thread.providerId;
+      } else if (pooledRoutes[thread.providerId] !== undefined)
         threadRouteUnknown = true;
     }
     const serverModels = new Map(await modelCounts);
@@ -182,6 +212,7 @@ export default function plugin(bb: BbPluginApi) {
       poolResult,
       hidden.success ? hidden.data : [],
       bypassedProvider,
+      poolTimedOut,
     );
     // The remote client does not use any of the local pool's accounts or bypasses.
     const remote = poolResult?.remoteCodex;
@@ -213,6 +244,7 @@ export default function plugin(bb: BbPluginApi) {
       projectId: thread?.projectId ?? null,
       currentProviderId: thread?.providerId ?? null,
       poolAvailable: poolResult !== null,
+      ...(poolTimedOut ? { poolTimedOut } : {}),
       connections,
     };
   }
@@ -221,8 +253,7 @@ export default function plugin(bb: BbPluginApi) {
     if (current.currentProviderId !== input.providerId)
       throw Error(copy.ru.server.otherEngineNewThread);
     const row = current.connections.find((r) => r.id === input.providerId);
-    if (!row?.selectable || row.group !== input.expectedGroup)
-      throw Error(copy.ru.server.connectionChanged);
+    requireUsable(row, input.expectedGroup);
     await bb.sdk.threads.update({
       threadId: input.threadId,
       model: input.model,
@@ -305,8 +336,7 @@ export default function plugin(bb: BbPluginApi) {
         throw Error(copy.ru.server.chooseMachineEnvironment);
       const snapshot = await catalog(hostId ? { hostId } : {}, request.projectId);
       const row = snapshot.connections.find((r) => r.id === expectedProviderId);
-      if (!row?.selectable || row.group !== expectedGroup)
-        throw Error(copy.ru.server.connectionChanged);
+      requireUsable(row, expectedGroup);
       if (sourceThreadId) {
         const source = await bb.sdk.threads.get({ threadId: sourceThreadId });
         if (
@@ -352,7 +382,8 @@ export default function plugin(bb: BbPluginApi) {
           ...(sourceThreadId ? { parentThreadId: sourceThreadId } : {}),
         })
         .catch(async (error) => {
-          if (knownSpawnRejection(error))
+          const rejection = spawnRejection(error);
+          if (rejection)
             await journal(async () => {
               const rows = creations.parse(
                 await bb.storage.kv.get("creation-claims"),
@@ -369,6 +400,8 @@ export default function plugin(bb: BbPluginApi) {
                 ),
               );
             });
+          if (rejection === "threadTreeTooDeep")
+            throw Error(copy.ru.server.threadTreeTooDeep, { cause: error });
           throw error;
         });
       await journal(async () => {

@@ -1,7 +1,9 @@
 import { useEffect } from "react";
 import { classifyConnections, type CatalogProvider } from "../catalog";
+import { copy } from "../copy";
 const state = new URLSearchParams(location.search).get("state");
 const hidden = new Set<string>();
+// "slow-pool": the pool did not answer in time.
 // "server": the thread itself has no machine. "signed-out": its engine offers no models yet.
 const providers: CatalogProvider[] = [
   ["claude-code", "Claude Code"],
@@ -36,7 +38,8 @@ const snapshot = () => ({
   environmentId: state === "server" ? null : "environment-example",
   projectId: "project-example",
   currentProviderId: state === "server" ? "server-example" : "codex",
-  poolAvailable: true,
+  poolAvailable: state !== "slow-pool",
+  ...(state === "slow-pool" ? { poolTimedOut: true } : {}),
   connections: classifyConnections(
     providers,
     new Map([
@@ -46,7 +49,7 @@ const snapshot = () => ({
       ["pi", "not_installed"],
       ["acp-grok", "unauthenticated"],
     ]),
-    {
+    state === "slow-pool" ? null : {
       routing: {
         codex: true,
         claude: false,
@@ -62,6 +65,7 @@ const snapshot = () => ({
     },
     [...hidden],
     null,
+    state === "slow-pool",
   ),
 });
 const rpc = {
@@ -80,7 +84,8 @@ const rpc = {
       return { ok: true };
     }
     if (method === "apply") return { ok: true };
-    throw Error("Preview only: no thread is created");
+    // What BB answers for a thread tree that is too deep. No thread is created.
+    throw Error(copy.ru.server.threadTreeTooDeep);
   },
 };
 export const defineRpcContract = (value: unknown) => value;
@@ -163,13 +168,20 @@ export function experimental_ProviderModelPicker({
 }
 export function experimental_NewThreadComposer({
   defaultEnvironment,
+  onSubmit,
 }: {
   defaultEnvironment?: { type: string };
+  onSubmit: (request: unknown) => Promise<void>;
 }) {
   return (
-    <p>
-      Демонстрация формы. Реальные треды в preview не создаются. Среда по
-      умолчанию: {defaultEnvironment?.type}.
-    </p>
+    <>
+      <p>
+        Демонстрация формы. Реальные треды в preview не создаются. Среда по
+        умолчанию: {defaultEnvironment?.type}.
+      </p>
+      <button type="button" className="mc-button" onClick={() => void onSubmit({}).catch(() => {})}>
+        Отправить
+      </button>
+    </>
   );
 }

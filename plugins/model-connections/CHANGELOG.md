@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+
+- A new thread that BB refuses for good no longer blocks the next attempt. This covers a thread tree that is too deep, a busy workspace, a disabled provider and other refusals after which BB leaves no thread. An unclear outcome, such as a lost connection, a timeout or any 5xx answer, still holds the request, so that no second thread is created.
+- The creation form shows why the request did not complete. For a thread tree that is too deep it says what to do.
+- A pool that did not answer within 8 seconds is asked once more, within the limit of 20 seconds for the whole list. If it is late again, the list says that the pool did not respond in time instead of calling it unavailable. Its connections stay closed, and an earlier answer is never shown as the current one.
+- `catalog` and `bb model-connections list` carry `poolTimedOut` and the detail code `poolTimeout` for this case.
+
 ## 0.1.11
 
 - Providers that BB runs in its own server, such as `bb-harness`, can be selected. They report no sign-in state, so the chooser asks BB for their models instead: with at least one model the row is available and says that it runs on the BB server, without any it stays closed and points to the sign-in. A sign-in state that a provider does report still decides.
