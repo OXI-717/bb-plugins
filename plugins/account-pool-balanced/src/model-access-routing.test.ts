@@ -72,7 +72,9 @@ async function setup(provider: PoolProvider = "opencode-go") {
     return (await readFile(output, "utf8")).trim();
   };
   const chat = async (threadId: string | null, projectId = "project-one") => {
-    const env = await harness.behavior.resolveProviderEnv("acp-opencode-go", { threadId, projectId, hostId: "host-one" });
+    const env = await harness.behavior.resolveProviderEnv("acp-opencode-go",
+      // BB sends a null chat as well, which the SDK type does not name.
+      { threadId, projectId, hostId: "host-one" } as { threadId: string; projectId: string; hostId: string });
     return env.find(entry => entry.name === "OPENCODE_API_KEY")!.value as string;
   };
   const send = async (token: string, model: string | undefined, route = CHAT_PATH, method = "POST") => {
