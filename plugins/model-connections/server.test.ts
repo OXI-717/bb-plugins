@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { pooledRoutes } from "./catalog";
 import plugin from "./server";
 import { z } from "zod";
-import { catalogOutput } from "./contract";
+import { catalogOutput, pickerOutput } from "./contract";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -278,6 +278,49 @@ describe("model connections RPC", () => {
             "routing.set",
         ),
     ).toBe(true);
+  });
+  it("answers the list at the message field without asking the pool or the providers", async () => {
+    const f = await setup();
+    const asked = () => f.harness.inspection.sdk.calls.map((call) => call.path);
+    const favorite = { providerId: "codex", model: "model-one", name: "Model one" };
+    await f.harness.behavior.callRpc("favorite", { favorite, starred: true });
+    await f.harness.behavior.callRpc("favorite", { favorite: { ...favorite, model: "two" }, starred: true });
+    await f.harness.behavior.callRpc("favorite", { favorite, starred: false });
+    await f.harness.behavior.callRpc("visibility", { hostId: "host-one", providerId: "pi", hidden: true });
+    const before = asked().length;
+    expect(await f.harness.behavior.callRpc("picker", { environmentId: "environment-one" })).toEqual({
+      hostId: "host-one", environmentId: "environment-one", projectId: null, currentProviderId: null,
+      hidden: ["pi"], favorites: [{ ...favorite, model: "two" }], groups: null,
+    });
+    expect(asked().slice(before)).toEqual(["environments.get"]);
+    expect(await f.harness.behavior.callRpc("picker", { threadId: "thread-one" })).toMatchObject({
+      hostId: "host-one", environmentId: "environment-one", projectId: "project-one", currentProviderId: "codex",
+    });
+    expect(asked().slice(before + 1)).toEqual(["threads.get", "environments.get"]);
+  });
+  it("remembers the groups only when the pool confirmed them for the machine", async () => {
+    const f = await setup();
+    const groups = async () =>
+      pickerOutput.parse(await f.harness.behavior.callRpc("picker", { hostId: "host-one" })).groups;
+    f.setBypassed(true);
+    await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" });
+    expect(await groups()).toBeNull();
+    f.setBypassed(false);
+    await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" });
+    expect(await groups()).toMatchObject({ codex: "pool", pi: "local" });
+    f.harness.sdk.stub("plugins.callRpc", async () => { throw Error("down"); });
+    await f.harness.behavior.callRpc("catalog", { hostId: "host-one" });
+    expect(await groups()).toMatchObject({ codex: "pool" });
+  });
+  it("hides and restores without waiting for the pool, and only what the machine has", async () => {
+    const f = await setup();
+    f.harness.sdk.stub("plugins.callRpc", () => new Promise(() => {}));
+    await f.harness.behavior.callRpc("visibility", { hostId: "host-one", providerId: "pi", hidden: true });
+    await expect(f.harness.behavior.callRpc("visibility", { hostId: "host-one", providerId: "gone", hidden: true }))
+      .rejects.toThrow("Подключение не найдено");
+    await expect(f.harness.behavior.callRpc("visibility", { hostId: "other", providerId: "pi", hidden: true }))
+      .rejects.toThrow("Выберите доступную машину");
+    expect(await f.bb.storage.kv.get("hidden:host-one")).toEqual(["pi"]);
   });
   it("preserves concurrent visibility edits on the same host", async () => {
     const f = await setup();

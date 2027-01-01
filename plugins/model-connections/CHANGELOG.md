@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+
+- A **Models** button at the message field opens a list of every provider with its name: a sheet from the bottom on a phone, a window above the field on a computer. BB's own model button stays where it is.
+- The list shows the providers of BB at once. What the machine and the pool say about them comes later: it changes the text of a row and never moves the rows. When the pool does not answer, you can still choose.
+- Groups: **Favorites**, **Via the pool** and **Direct**. A provider stands in the pool group only after the pool has confirmed it. Until the first answer there is one group without such a claim.
+- One search covers providers and models. The models of a provider are asked for when you open it or search, two providers at a time.
+- A star keeps a model in Favorites. Hiding a provider hides it in this chooser only, and the search still finds it with a button to restore it.
+- A choice sets the model at the message field and keeps the text. In a started chat the list says before the tap that another provider opens a new chat.
+- A provider that cannot be used is listed with the reason.
+- Hiding or restoring a connection in the panel no longer waits for the pool.
+
 ## 0.1.13
 
 - In a chat of an engine that runs in the BB server, such as `bb-harness`, the list shows what works in this chat and what works as a child chat, instead of local and pooled connections. Each row still says whether it goes through the pool.
