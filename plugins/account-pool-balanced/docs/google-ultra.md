@@ -40,7 +40,7 @@ OpenCode starts this plan only in the projects switched on here, each by itself.
 Google may read prompts and code of these projects and train models on them, so
 switch on only projects without an NDA. Nothing is allowed by default, and then the
 model does not start. In a new chat of an allowed project choose
-**OXI · Google AI Ultra**. A project that was
+**Google AI Ultra · Direct**. A project that was
 removed from BB stays in the list until it is switched off.
 
 A damaged list, or one that other users of the machine can open, is reported and
