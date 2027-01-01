@@ -56,7 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        plugin: [account-pool-balanced, automation-catalog, vpn-guard, oxi-projects, model-connections, federation-pilot, pool-maintenance, oxi-browser]
+        plugin: [account-pool-balanced, automation-catalog, vpn-guard, oxi-projects, model-connections, federation-pilot, pool-maintenance, oxi-browser, account-pool-route]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -90,13 +90,13 @@ jobs:
         working-directory: plugins/oxi-browser
         run: python3 -B -m unittest discover -s . -p 'test_copy_profile.py'
       - name: Build with the published BB CLI
-        if: matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance' && matrix.plugin != 'oxi-browser'
+        if: matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance' && matrix.plugin != 'oxi-browser' && matrix.plugin != 'account-pool-route'
         working-directory: plugins/${{ matrix.plugin }}
         run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'account-pool-balanced' && '0.46.1' || '0.43.3' }} -- bb plugin build .
       - name: Build plugins with their supported BB CLI
-        if: matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser'
+        if: matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser' || matrix.plugin == 'account-pool-route'
         working-directory: plugins/${{ matrix.plugin }}
-        run: npm exec --yes --package=bb-app@${{ (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+        run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'account-pool-route' && '0.52.1' || (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
       - name: Ensure checks leave tracked files clean
         run: git diff --exit-code
 

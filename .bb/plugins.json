@@ -46,6 +46,10 @@
     {
       "name": "oxi-browser",
       "source": "./plugins/oxi-browser"
+    },
+    {
+      "name": "account-pool-route",
+      "source": "./plugins/account-pool-route"
     }
   ]
 }

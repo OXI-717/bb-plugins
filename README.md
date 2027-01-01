@@ -8,7 +8,7 @@ Every plugin lives in its own directory under `plugins/` with independent tests,
 
 ## Quickstart
 
-### Option 1 — Full `oxi-public` Git Marketplace (all 12 plugins, works immediately, includes `auto-archive`)
+### Option 1 — Full `oxi-public` Git Marketplace (all 13 plugins, works immediately, includes `auto-archive`)
 
 ```sh
 bb marketplace add git:https://github.com/OXI-717/bb-plugins@main
@@ -18,7 +18,7 @@ bb plugin list
 
 Expected result: `bb plugin list` reports `account-pool-balanced@<version>  running`.
 
-### Option 2 — Built-in BB Store (11 original OXI plugins, once indexed)
+### Option 2 — Built-in BB Store (12 original OXI plugins, once indexed)
 
 Open **Settings -> Plugins -> Browse** in BB and search for **OXI**, or install directly by plugin ID via CLI:
 
@@ -47,6 +47,7 @@ bb plugin update <plugin-id>
 - **[OXI Model Connections](plugins/model-connections/README.md)** (`model-connections`) — Searchable chooser grouping local provider logins and Account Pool routes with per-machine visibility controls.
 - **[OXI Account Pool](plugins/account-pool-balanced/README.md)** (`account-pool-balanced`) — Quota-aware balancing, primary/reserve accounts, per-account caps, schedules, and external client proxy for Claude, Codex, Antigravity, Cursor, Devin Local CLI, Kimi, Z.AI, OpenCode Go, and Grok.
 - **[OXI VPN Guard](plugins/vpn-guard/README.md)** (`vpn-guard`) — Observe-first VPN admission control that pauses/stops protected turns and fails closed on Account Pool traffic when VPN is unavailable.
+- **[OXI Account Pool Route](plugins/account-pool-route/README.md)** (`account-pool-route`, *BB 0.52.2 and newer*) — Connects `bb harness` to OXI Account Pool.
 - **[OXI Pool Maintenance](plugins/pool-maintenance/README.md)** (`pool-maintenance`, *optional*) — Bounded exclusive maintenance leases that hold BB dispatches in the native queue during pool maintenance.
 - **[OXI Provider Icons](plugins/oxi-provider-icons/README.md)** (`oxi-provider-icons`, *optional*) — Theme-aware local vector icons for custom OXI provider IDs in BB's model picker and usage header.
 
@@ -101,14 +102,15 @@ bb plugin install auto-archive@oxi-public
 
 ---
 
-## Full Plugin Catalog (12 Open-Source Plugins)
+## Full Plugin Catalog (13 Open-Source Plugins)
 
-11 original OXI plugins are published to both `oxi-public` and the official BB community marketplace manifest (`.bb/plugins.json`). `auto-archive` preserves its upstream ID inside `oxi-public` (`marketplace.json`) only to avoid colliding with upstream `slogsdon/bb-plugin-auto-archive`.
+12 original OXI plugins are published to both `oxi-public` and the official BB community marketplace manifest (`.bb/plugins.json`). `auto-archive` preserves its upstream ID inside `oxi-public` (`marketplace.json`) only to avoid colliding with upstream `slogsdon/bb-plugin-auto-archive`.
 
 | Plugin | ID | Category | Stack | Docs & Releases |
 |---|---|---|---|---|
 | **OXI Account Pool** | `account-pool-balanced` | Token Usage & Limits | A | [README](plugins/account-pool-balanced/README.md) · [Overview](plugins/account-pool-balanced/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/account-pool-balanced/CHANGELOG.md) |
 | **OXI Model Connections** | `model-connections` | Agents & Providers | A | [README](plugins/model-connections/README.md) · [Overview](plugins/model-connections/PLUGIN_OVERVIEW.md) |
+| **OXI Account Pool Route** | `account-pool-route` | Agents & Providers | A *(BB 0.52.2+)* | [README](plugins/account-pool-route/README.md) · [Overview](plugins/account-pool-route/PLUGIN_OVERVIEW.md) |
 | **OXI VPN Guard** | `vpn-guard` | Security | A, B | [README](plugins/vpn-guard/README.md) · [Overview](plugins/vpn-guard/PLUGIN_OVERVIEW.md) · [CHANGELOG](plugins/vpn-guard/CHANGELOG.md) |
 | **OXI Pool Maintenance** | `pool-maintenance` | Utilities | A *(opt)* | [README](plugins/pool-maintenance/README.md) · [Overview](plugins/pool-maintenance/PLUGIN_OVERVIEW.md) |
 | **OXI Provider Icons** | `oxi-provider-icons` | Themes & Appearance | A *(opt)* | [README](plugins/oxi-provider-icons/README.md) · [Overview](plugins/oxi-provider-icons/PLUGIN_OVERVIEW.md) |

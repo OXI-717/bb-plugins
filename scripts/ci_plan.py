@@ -8,7 +8,8 @@ from ci_reuse import range_tested
 from ci_versions import coherent_version_paths, git, metadata_paths, scoped_release, version_only
 
 PLUGINS = ['account-pool-balanced', 'automation-catalog', 'vpn-guard', 'oxi-projects',
-           'model-connections', 'federation-pilot', 'pool-maintenance', 'oxi-browser']
+           'model-connections', 'federation-pilot', 'pool-maintenance', 'oxi-browser',
+           'account-pool-route']
 REQUIRED_CHECK_PLUGINS = {'account-pool-balanced', 'automation-catalog'}
 # The hub uses portable Node HTTP APIs. Its server suite uses injected host
 # services or localhost. Host entrypoints and their own suites stay on Mac.

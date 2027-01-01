@@ -144,13 +144,13 @@ jobs:
         working-directory: plugins/oxi-browser
         run: python3 -B -m unittest discover -s . -p 'test_copy_profile.py'
       - name: Build with the published BB CLI
-        if: matrix.run && (matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance' && matrix.plugin != 'oxi-browser')
+        if: matrix.run && (matrix.plugin != 'vpn-guard' && matrix.plugin != 'oxi-projects' && matrix.plugin != 'model-connections' && matrix.plugin != 'federation-pilot' && matrix.plugin != 'pool-maintenance' && matrix.plugin != 'oxi-browser' && matrix.plugin != 'account-pool-route')
         working-directory: plugins/${{ matrix.plugin }}
         run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'account-pool-balanced' && '0.46.1' || '0.43.3' }} -- bb plugin build .
       - name: Build plugins with their supported BB CLI
-        if: matrix.run && (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser')
+        if: matrix.run && (matrix.plugin == 'vpn-guard' || matrix.plugin == 'oxi-projects' || matrix.plugin == 'model-connections' || matrix.plugin == 'federation-pilot' || matrix.plugin == 'pool-maintenance' || matrix.plugin == 'oxi-browser' || matrix.plugin == 'account-pool-route')
         working-directory: plugins/${{ matrix.plugin }}
-        run: npm exec --yes --package=bb-app@${{ (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
+        run: npm exec --yes --package=bb-app@${{ matrix.plugin == 'account-pool-route' && '0.52.1' || (matrix.plugin == 'federation-pilot' || matrix.plugin == 'oxi-browser') && '0.50.1' || (matrix.plugin == 'model-connections' || matrix.plugin == 'pool-maintenance') && '0.46.1' || '0.46.0' }} -- bb plugin build .
       - name: Check the built plugin against the star policy
         if: matrix.run
         run: node scripts/check-star-policy.mjs
