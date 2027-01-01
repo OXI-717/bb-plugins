@@ -142,11 +142,15 @@ describe("model connections RPC", () => {
     await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow("Подключение изменилось");
     expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
   });
-  it.each([["current pool", true], ["pool without NeuralDeep", false]])(
-    "keeps every pooled route through the check of the pool answer: %s", async (_name, sendsNeuralDeep) => {
+  it.each([
+    ["current pool", null, []],
+    ["pool without NeuralDeep", "neuraldeep", [["acp-opencode-neuraldeep", "routeDisabled"]]],
+    ["pool without Antigravity", "agy", [["acp-agy", "routeDisabled"]]],
+  ])(
+    "keeps every pooled route through the check of the pool answer: %s", async (_name, missing, expected) => {
       const f = await setup();
       const ids = Object.keys(pooledRoutes);
-      const keys = [...new Set(Object.values(pooledRoutes))].filter((key) => sendsNeuralDeep || key !== "neuraldeep");
+      const keys = [...new Set(Object.values(pooledRoutes))].filter((key) => key !== missing);
       f.harness.sdk.stub("providers.list", async () =>
         ids.map((id) => ({ id, displayName: id, available: true, logoUrl: null, icon: { glyph: "Bot" } })));
       f.harness.sdk.stub("system.providerStates", async () => ({
@@ -157,13 +161,14 @@ describe("model connections RPC", () => {
           .object({ method: z.string(), outputSchema: z.custom<z.ZodType>() }).parse(raw);
         return outputSchema.parse(method === "thread.account" ? { state: "unobserved" } : {
           routing: Object.fromEntries(keys.map((key) => [key, true])),
-          accounts: keys.map((provider) => ({ provider, enabled: true })),
+          // The pool does not report Antigravity accounts to other plugins.
+          accounts: keys.filter((key) => key !== "agy").map((provider) => ({ provider, enabled: true })),
         });
       });
       const { connections } = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" }));
       const closed = connections.filter((row) => row.group !== "pool" || !row.selectable).map((row) => [row.id, row.detailCode]);
       expect(connections).toHaveLength(ids.length);
-      expect(closed).toEqual(sendsNeuralDeep ? [] : [["acp-opencode-neuraldeep", "routeDisabled"]]);
+      expect(closed).toEqual(expected);
     });
   it("marks the external route unavailable for another machine or a missing credential", async () => {
     for (const [hostId, configured] of [["other", true], ["host-one", false]] as const) {

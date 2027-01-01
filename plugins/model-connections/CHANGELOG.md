@@ -5,6 +5,7 @@
 - In a chat of an engine that runs in the BB server, such as `bb-harness`, the list shows what works in this chat and what works as a child chat, instead of local and pooled connections. Each row still says whether it goes through the pool.
 - For another engine the panel says there that it works in a child chat on a machine, and that you can create it here or ask the harness. Other chats look as before.
 - NeuralDeep is listed among the Pooler connections instead of asking for a local check.
+- Antigravity through the pool (`acp-agy`) is listed there too instead of as a local sign-in. It is open when the route is on and the client is ready on the machine: the pool does not tell other plugins about its Antigravity accounts. The Antigravity client that BB brings itself stays local.
 
 ## 0.1.12
 
