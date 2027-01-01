@@ -215,6 +215,7 @@ export function fixture(name: string) {
         limitWindows: [["primary", 1440, 0.21, 6 * hour], ["secondary", 10_080, 0.63, 24 * hour]].map(([slot, windowMinutes, utilization, left]) =>
           ({ slot, windowMinutes, utilization, resetAt: now + Number(left), status: null, observedAt: now, source: "usage" })) },
     ]
+    : name === "models" ? [{...httpAccount(0, false), provider: "opencode-go"}]
     : name === "exit-fixed" ? [{...httpAccount(0, false), provider: "cursor"}]
     : name === "exit-unavailable" ? [{...httpAccount(0, false), status: "error", eligible: false,
       error: "Assigned account egress unavailable; no fallback or replay."}] : [];
@@ -267,6 +268,15 @@ export function fixture(name: string) {
       bindings: Object.fromEntries([...accounts.flatMap(({id, provider}) => provider === "cursor" ? [] : id), "example"].map(id => [id, {id: "exit-one", version: 1}])),
     }),
     "config.get": rpc["config.get"].output.parse({}),
+    "models.access": rpc["models.access"].output.parse(name === "models" ? {
+      providers: [{provider: "opencode-go", models: ["example-flash"]}],
+      grants: [{provider: "opencode-go", model: "example-pro", threadId: "thread-open", client: null, projectId: null, grantedAt: now - hour, expiresAt: now + 3 * hour}],
+      refusals: [
+        {provider: "opencode-go", model: "example-large", threadId: "thread-refused", client: null, projectId: null, count: 3, lastAt: now - 5 * 60_000},
+        {provider: "opencode-go", model: `vendor/${"long-model-name-".repeat(5)}`, threadId: null, client: "external_laptop", projectId: "project-one", count: 1, lastAt: now - 2 * hour},
+      ],
+      titles: {"project-one": "Example project", "thread-open": "Сверка документов", "thread-refused": `Чат-${"без-пробелов-".repeat(7)}`},
+    } : {providers: [], grants: [], refusals: [], titles: {}}),
     "codexResets.status": rpc["codexResets.status"].output.parse({source: codexResetSource, state: "disabled"}),
   };
 }

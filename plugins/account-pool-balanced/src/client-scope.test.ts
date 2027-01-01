@@ -1461,7 +1461,7 @@ it.each([false, true])('isolates an operator decision on a shared Codex account 
   const row = async () => (await f.hub.status()).accounts.find(a => a.id === id);
   expect(await row()).toMatchObject({ eligible: false, capLimit: null,
     weeklySpending: { inherited: true, ceiling: .5, nextChangeAt: reset - 48 * 3600000 } });
-  expect((await f.request()).text).toMatch(/50%.*Provider weekly rule.*Next step/);
+  expect((await f.request()).text).toContain(`50%. Общее правило / Provider weekly rule. Откроется / Opens: ${new Date(reset - 48 * 3600000).toISOString()}.`);
   const off = await f.tokens.clientQuotaPolicy(host);
   expect(off.enabled).toBe(false);
   const on = await f.tokens.clientQuotaPolicy(host, { expected: off, enabled: true });

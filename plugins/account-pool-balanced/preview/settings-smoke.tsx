@@ -1,6 +1,7 @@
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { agyMachinesFixture } from "../src/agy-machines-fixture.js";
 import { ACCOUNT_POOL_ACCOUNTS_CHANGED } from "../src/realtime.js";
+import type { ModelAccessView, ModelGrantInput, ModelPair } from "../src/model-access-wire.js";
 import type { fixture } from "./fixtures.js";
 
 declare const __PREVIEW_RESPONSES__: Record<string, ReturnType<typeof fixture>>;
@@ -58,6 +59,7 @@ if (scenario.startsWith("__canary_")) {
   });
   let reservedSlots: number | undefined;
   let bound: {accountId: string; ref: {id: string; version: number} | null} | undefined;
+  let models: ModelAccessView = data["models.access"];
   const slot = renderSlot(app.settingsSections[0]!, {}, {
     rpc: {
       "status.get": () => {
@@ -67,6 +69,14 @@ if (scenario.startsWith("__canary_")) {
       "remoteSubscription.set": () => subscription = data["remoteSubscription.set"],
       "remoteSubscription.refresh": () => { throw new Error("Внешний пул не принял токен."); },
       "config.get": () => data["config.get"],
+      "models.access": () => models,
+      // As on the server: a refusal becomes a grant, and a closed grant is gone.
+      "models.grant": input => {
+        const {hours, ...pair} = input as ModelGrantInput;
+        return models = {...models, refusals: models.refusals.filter(row => row.model !== pair.model),
+          grants: [...models.grants, {...pair, grantedAt: Date.now(), expiresAt: Date.now() + hours * 3_600_000}]};
+      },
+      "models.revoke": input => models = {...models, grants: models.grants.filter(row => row.model !== (input as ModelPair).model)},
       "config.set": input => ({ ...data["config.get"],
         pinnedFailover: typeof input === "object" && input !== null && "pinnedFailover" in input && input.pinnedFailover === true }),
       // The server reports the reserve in force, so a saved one shows on the next read.

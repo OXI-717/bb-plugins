@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { OPEN_MODEL_PROVIDERS } from "./model-access-wire.js";
 import { createClaudeAdapter } from "./claude-adapter.js";
 import { createCodexAdapter } from "./codex-adapter.js";
 import { createCursorAdapter } from "./cursor-adapter.js";
@@ -79,7 +80,7 @@ describe("model rules", () => {
     expect(modelRulesSchema.safeParse([{ pattern: "m-1", mode: "pin" }, { pattern: "m-1", mode: "allow" }]).success).toBe(true);
   });
 
-  it("offers rules exactly for the providers whose adapter reads the model of a request", () => {
+  it("offers rules and a list of open models only for providers whose adapter reads the model of a request", () => {
     const compatible = (provider: PoolProvider, mountPrefix: string) => createOpenAiCompatibleAdapter({
       provider, upstreamName: provider, mountPrefix, upstreamBaseUrl: () => "https://upstream.invalid", usagesUrl: "https://upstream.invalid/usages", parseUsages: () => null,
     });
@@ -96,7 +97,8 @@ describe("model rules", () => {
     };
     const body = new TextEncoder().encode(JSON.stringify({ model: "probe-model" }));
     const seesModel = (adapter: ProviderAdapter) => { try { return typeof adapter.parseRequest(body, new Headers()).model === "string"; } catch { return false; } };
-    for (const provider of providerSchema.options) expect(modelRulesApply(provider), provider).toBe(provider !== "agy" && seesModel(adapters[provider]));
+    for (const provider of providerSchema.options) expect(modelRulesApply(provider), provider).toBe(provider !== "kimi" && provider !== "agy" && seesModel(adapters[provider]));
+    for (const provider of providerSchema.options) expect(OPEN_MODEL_PROVIDERS.includes(provider), provider).toBe(provider !== "agy" && seesModel(adapters[provider]));
     expect([...MODEL_RULE_PROVIDERS].sort()).toEqual(providerSchema.options.filter(modelRulesApply).sort());
   });
 });

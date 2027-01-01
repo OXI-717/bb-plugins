@@ -23,6 +23,11 @@ or contacting a provider. Readiness is advisory; actual dispatch checks again.
 It does not prove that a model request will succeed or that a launcher exists
 on a particular machine. Native BB provider states check that installation.
 
+A request refused with `POOL_MODEL_NOT_OPEN` names a model that the owner has not opened.
+Do not repeat it and do not look for another way to that model. Use one of the models named in
+the refusal, or ask the owner to open it on the Account Pooler page. `bb pool models --json`
+shows the allowed models and the current permissions; it changes nothing.
+
 For account login/import, secret handling, quota refresh, routing settings,
 ordering, or failover, read
 [references/accounts-and-routing.md](references/accounts-and-routing.md).

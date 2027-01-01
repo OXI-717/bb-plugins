@@ -40,11 +40,13 @@ import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueFor
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
+import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, modelClosedText, type ModelAccess, type ModelCaller } from "./model-access.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
 import type { QuotaNeed } from "./quota-wake.js";
-import { policyThresholds, reserveHours, scheduleAllows, scheduleOpenings } from "./account-policy.js";
+import { policyThresholds, reserveHours, scheduleAllows, scheduleOpenings, type QuotaThresholds } from "./account-policy.js";
+import { freshCodexDenial } from "./codex-budget.js";
 import type {
   Account,
   AccountPoolConfig,
@@ -88,6 +90,7 @@ import type {
   ImportedCodexCredentials,
 } from "./credentials.js";
 import {
+  capOpensAt,
   capStanding,
   drainOpensAt,
   gateMembership,
@@ -188,6 +191,8 @@ interface HubOptions {
   /** The last catalogs, for issued clients. Without it each of their reads goes to the provider. */
   catalogMemory?: CatalogMemory;
   onClientLimit?: (event: ClientLimitEvent) => void;
+  /** The models that the owner has opened. Without it all of them are open. */
+  modelAccess?: Pick<ModelAccess, "limited" | "closed">;
   getSettings: () => AccountPoolConfig;
   /** Where requests with the access of an account may go. */
   upstreamHosts: UpstreamHosts;
@@ -294,8 +299,8 @@ class QuotaReachedDenied extends ClientPolicyDenied {}
 
 class UpstreamAddressDenied extends ClientPolicyDenied {}
 
-/** A plugin has lost what it had when its request began. */
-class PluginRefused extends ClientPolicyDenied {
+/** What the request had when it began is gone: the access of its plugin, or its model is closed now. */
+class AccessWithdrawn extends ClientPolicyDenied {
   constructor(readonly response: Response) { super(); }
 }
 
@@ -803,8 +808,8 @@ export class AccountPoolHub {
       ({ projectId } = plugin);
       recheckPlugin = async () => {
         const now = await this.admitPlugin(adapter, request, principal);
-        if (now instanceof Response) throw new PluginRefused(now);
-        if (now.projectId !== projectId) throw new PluginRefused(this.errorResponse(adapter, request, 503,
+        if (now instanceof Response) throw new AccessWithdrawn(now);
+        if (now.projectId !== projectId) throw new AccessWithdrawn(this.errorResponse(adapter, request, 503,
           "Проект плагина изменился во время обработки запроса, повторите запрос / The project of the plugin changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_PLUGIN_PROJECT_CHANGED","retry-after":"1"}));
       };
@@ -1577,7 +1582,7 @@ export class AccountPoolHub {
     const unpacking = this.largeRequests.unpacking(hostId, reading);
     let parsed;
     try {
-      const outline = modelRulesApply(adapter.provider)
+      const outline = modelRulesApply(adapter.provider) || this.options.modelAccess?.limited(adapter.provider)
         ? await outlinePacked(body, request.headers.get("content-encoding"), { ...unpacking, signal: reading }) : undefined;
       parsed = adapter.parseRequest(body, request.headers, request, outline);
     } catch (error) {
@@ -1614,6 +1619,12 @@ export class AccountPoolHub {
       return response;
     };
     this.observe(trace,{event:'request'});
+    // Before an account is chosen: the refusal says nothing about the accounts, and nothing leaves the server.
+    const closedModel = () => this.closedModelResponse(adapter, request, parsed.model, { threadId, client: hostId, projectId });
+    const closed = closedModel();
+    if (closed) return result(closed);
+    /** And again when it is sent: the owner may have closed the model while the request waited. */
+    const assertModelOpen = () => { const now = closedModel(); if (now) throw new AccessWithdrawn(now); };
     // BB falls back to its local catalog on 404. Only the machine's initial
     // catalog request qualifies, and only when project policy excludes every
     // enabled account. No account selection or upstream credential is needed.
@@ -1683,7 +1694,7 @@ export class AccountPoolHub {
           !this.options.getSettings().pinnedFailover && this.eligibleEntries(adapter.provider, projectId,
             accounts.filter(a => a.id !== pinnedRouteAccountId && candidateIds.has(a.id)),
             family, this.options.now(), purpose, freeTier, exempt, client?.reserve).eligible.length > 0;
-        return this.noEligibleResponse(candidates, family, adapter, projectId, request, threadId, purpose, exempt,
+        return this.noEligibleResponse(candidates, family, adapter, projectId, request, threadId, purpose, exempt, isPluginPrincipal(hostId),
           blockedByPin ? (threadId !== null && accountScope === undefined ? "thread" : "external") : undefined);
       };
       if (pinnedRouteAccountId !== null && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))
@@ -1979,7 +1990,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,threadId,ownBody:sent!==body,wire:parsed.wire,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,threadId,ownBody:sent!==body,wire:parsed.wire,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,assertModelOpen,allowUnknownResetProbe:allowHeldProbe,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -2025,7 +2036,7 @@ export class AccountPoolHub {
               break;
             }
             if (error instanceof ClientPolicyDenied) {
-              if (error.quotaAccount || error instanceof UpstreamAddressDenied || error instanceof PluginRefused) throw error;
+              if (error.quotaAccount || error instanceof UpstreamAddressDenied || error instanceof AccessWithdrawn) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
               break;
             }
@@ -2348,9 +2359,9 @@ export class AccountPoolHub {
           inClientScope(error.quotaAccount.id, accountScope) && error.quotaAccount.enabled &&
           !error.quotaAccount.draft && projectTier(error.quotaAccount, projectId) !== null &&
           (purpose !== "autopilot" || error.quotaAccount.autopilotAllowed)) {
-        return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException()));
+        return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException(), isPluginPrincipal(hostId)));
       }
-      if (error instanceof PluginRefused) return result(error.response);
+      if (error instanceof AccessWithdrawn) return result(error.response);
       if (error instanceof UpstreamAddressDenied) return result(this.errorResponse(adapter, request, 403,
         `Адрес ${adapter.upstreamName} в настройках пула не принят, запрос не отправлен / The address of ${adapter.upstreamName} in the pool settings is not accepted, the request was not sent.`,
         {"x-bb-pool-error":"POOL_UPSTREAM_ADDRESS"}));
@@ -3198,7 +3209,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {wire:RequestWire|undefined;catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;threadId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {wire:RequestWire|undefined;catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;threadId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;assertModelOpen:()=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, lifetimes: readonly AbortSignal[],
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -3378,6 +3389,7 @@ export class AccountPoolHub {
               if (!current.some(entry => entry.account.id === account.id))
                 throw new ClientPolicyDenied(admission.accountScope ? accounts.find(a => a.id === account.id && scopedProvider(a.provider)) : undefined);
               admission.assertModelRule?.(accounts);
+              if (!upstreamStarted) admission.assertModelOpen();
               // Metadata serialization can outlast admission: never start new work after its deadline.
               if (this.options.now() >= deadline) throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
               // Snapshot acquisition is asynchronous: another response may have set a hold.
@@ -3632,6 +3644,15 @@ export class AccountPoolHub {
     return adapter.errorResponse(status, message, headers, request);
   }
 
+  /** The owner has limited the models of this provider, and the one of this request is not among them. */
+  private closedModelResponse(adapter: ProviderAdapter, request: Request, model: string | null | undefined, caller: ModelCaller): Response | null {
+    // Catalogs and the settings of a client name no model and spend nothing.
+    if (["GET", "HEAD"].includes(request.method) && !isModelRequest(request, adapter.provider)) return null;
+    const open = this.options.modelAccess?.closed(adapter.provider, model, caller);
+    return open ? this.errorResponse(adapter, request, MODEL_CLOSED_STATUS, modelClosedText(adapter.upstreamName, adapter.provider, model, open),
+      { "x-bb-pool-error": MODEL_CLOSED_CODE }) : null;
+  }
+
   /** The account a manual choice or an enforced session pin names is one the rules keep off this model. That is
    * a conflict to report, never an account to switch to silently; it names no account but the caller's choice. */
   private modelRuleConflictResponse(adapter: ProviderAdapter, request: Request, model: string | null, reason: ModelRuleReason): Response {
@@ -3692,29 +3713,48 @@ export class AccountPoolHub {
   /** The first moment from `from` (now) up to `until` when the ordinary selection rules leave one of the accounts
    * that the need names. Null: none is known. Nothing is read from a provider. */
   async quotaAvailableAt(need: QuotaNeed, until: number, from?: number): Promise<number | null> {
-    const now = from ?? this.options.now(), settings = this.options.getSettings();
-    const accounts = (await this.options.accounts.list()).filter(account =>
-      account.provider === need.provider && need.accountIds.includes(account.id));
+    return this.quotaOpening(need, await this.options.accounts.list(), from ?? this.options.now(), until)?.at ?? null;
+  }
+
+  /** The account that opens first, and when. Every account is judged by itself, as in the selection. */
+  private quotaOpening(need: QuotaNeed, all: readonly Account[], now: number, until = Number.POSITIVE_INFINITY): { at: number; account: Account } | null {
+    let first: { at: number; account: Account } | null = null;
+    for (const account of all) {
+      if (account.provider !== need.provider || !need.accountIds.includes(account.id)) continue;
+      const at = this.openingMoments(need, account, now, until).find(at => this.eligibleEntries(need.provider, need.projectId, [account],
+        need.family, at, need.purpose, false, need.exempt).eligible.some(({ quota }) => (quota.heldUntil ?? 0) <= at));
+      if (at !== undefined && (first === null || at < first.at)) first = { at, account };
+    }
+    return first;
+  }
+
+  /** The moments at which an account may open, in order. */
+  private openingMoments(need: QuotaNeed, account: Account, now: number, until: number): number[] {
+    const settings = this.options.getSettings(), quota = this.options.quotas.get(account.id);
     const moments = new Set([now]);
-    for (const account of accounts) {
-      const quota = this.options.quotas.get(account.id);
-      for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
-        ...quota.limitWindows.map(window => window.resetAt)]) if (at) moments.add(at);
-      for (const at of scheduleOpenings(account.policy, now)) moments.add(at);
-      const member = budgetAccount(account, settings);
-      for (let at = now, step = 0; step < 12; step++) {
-        const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
-        if (!change || change <= at) break;
-        moments.add(at = change);
-      }
+    for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
+      ...quota.limitWindows.map(window => window.resetAt)]) if (at && at > now) moments.add(at);
+    const member = budgetAccount({ ...account, role: projectRole(account, need.projectId) }, settings);
+    for (let at = now, step = 0; step < 12; step++) {
+      const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
+      if (!change || change <= at) break;
+      moments.add(at = change);
     }
-    // The opening of a reserve has no stored moment, and it stays open until a reset.
-    for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
-    for (const at of [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right)) {
-      if (this.eligibleEntries(need.provider, need.projectId, accounts, need.family, at, need.purpose, false, need.exempt)
-        .eligible.some(({ quota }) => (quota.heldUntil ?? 0) <= at)) return at;
+    // A cap grows until the reset, and a window may reset while the schedule is closed.
+    for (const from of [...moments]) {
+      const grown = capOpensAt(member, quota, from, { restDays: settings.restDays, offsetMinutes: -new Date(from).getTimezoneOffset() });
+      if (grown !== null) moments.add(grown);
     }
-    return null;
+    for (const from of [...moments]) for (let day = 0; day < 8; day++) {
+      // From just before the minute, or an interval that starts in it is passed over every day.
+      const open = scheduleOpenings(account.policy, Math.floor(from / 60_000) * 60_000 - 1 + day * 86_400_000).filter(at => scheduleAllows(account.policy, at));
+      if (open.length === 0) continue;
+      moments.add(Math.min(...open));
+      break;
+    }
+    // With a limit, look in between as well. A refusal has none: its reset may be years away.
+    if (Number.isFinite(until)) for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
+    return [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right);
   }
 
   private noEligibleResponse(
@@ -3726,6 +3766,7 @@ export class AccountPoolHub {
     threadId: string | null,
     purpose: "autopilot" | undefined,
     exempt: boolean,
+    plugin: boolean,
     blockedByPin?: "thread" | "external",
   ): Response {
     const refusal = (status: number, code: string, message: string, pinnedReason: string) => {
@@ -3767,30 +3808,17 @@ export class AccountPoolHub {
         `${adapter.upstreamName}: accounts have stored credential or connection errors. Check their cards.`,
         "Ошибка входа или подключения / Credential or connection error.");
     }
-    this.rememberQuotaRefusal(threadId, { provider: adapter.provider, projectId, family, purpose, exempt,
-      accountIds: allowed.map(account => account.id) });
+    const need: QuotaNeed = { provider: adapter.provider, projectId, family, purpose, exempt,
+      accountIds: allowed.map(account => account.id) };
+    this.rememberQuotaRefusal(threadId, need);
     const settings = this.options.getSettings();
-    const next = accounts
-      .filter((account) => account.enabled)
-      .flatMap((account) => {
-        const quota = this.options.quotas.get(account.id);
-        if (quota.error !== null) return [];
-        const effectiveThreshold = exempt ? 1 : policyThresholds(account, settings, quota, now);
-        const quotaResetAt = blockingResetAt(quota, family, effectiveThreshold, now);
-        if (
-          quotaResetAt === null &&
-          isQuotaExhausted(quota, family, effectiveThreshold, now)
-        )
-          return [];
-        const resetAt = Math.max(quota.heldUntil ?? 0, quotaResetAt ?? 0);
-        return resetAt > now ? [resetAt] : [];
-      })
-      .sort((left, right) => left - right)[0];
+    // A provider-wide denial names no time, and the end of its evidence is not an opening.
+    const found = this.quotaOpening(need, allowed.filter(account => !freshCodexDenial(this.options.quotas.get(account.id), now)), now);
+    const opening = found !== null && found.at > now ? found : null;
     // A refusal, not a rate limit with a hint to wait: short pacing has already been sat
     // out by the selector, so anything reaching here needs a decision from the caller. A
     // 429 carrying `retry-after` was worse than useless — coding agents honour it in
     // silence, and an exhausted weekly quota looked like a hang with no error at all.
-    const resetAt = next === undefined ? null : new Date(next).toISOString();
     const usable = accounts.filter(account => this.options.quotas.get(account.id).error === null);
     const quotaBlocked = usable.every(account => {
       const quota = this.options.quotas.get(account.id);
@@ -3815,42 +3843,38 @@ export class AccountPoolHub {
       : "Ограничение настроек пула / Pool policy restriction.";
     let details = "";
     if (quotaBlocked && !providerSpent) {
-      const account = usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
+      // The share, the threshold and the time belong to one account: the one that opens first.
+      const account = opening?.account ?? usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
       if (account) {
         const q = this.options.quotas.get(account.id);
-        const limits = policyThresholds(account, settings, q, now);
-        const member = budgetAccount(account, settings);
-        const budget = currentWeeklyBudget(member, q, now);
-        const windows = [
-          {used:q.fiveHourUtilization,reset:q.fiveHourResetAt,limit:limits.fiveHour},
-          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:limits.weekly,weekly:true},
-          {used:q.familyWeekly[family]?.utilization??null,reset:q.familyWeekly[family]?.resetAt??null,limit:limits.familyWeekly??limits.weekly},
-          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:thresholdFor(limits, w.windowMinutes),weekly:w.windowMinutes===10080})),
+        const limitsAt = (at: number) => policyThresholds(account, settings, q, at);
+        const windows: { used: number | null; reset: number | null; limit: (limits: QuotaThresholds) => number; weekly?: boolean }[] = [
+          {used:q.fiveHourUtilization,reset:q.fiveHourResetAt,limit:l=>l.fiveHour},
+          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:l=>l.weekly,weekly:true},
+          {used:q.familyWeekly[family]?.utilization??null,reset:q.familyWeekly[family]?.resetAt??null,limit:l=>l.familyWeekly??l.weekly},
+          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:(l:QuotaThresholds)=>thresholdFor(l, w.windowMinutes),weekly:w.windowMinutes===10080})),
         ];
-        const window = windows.find(w=>w.used!==null&&w.used>=w.limit&&(w.reset===null||w.reset>now));
-        if (window) details += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit*100).toFixed(2))}%.`;
-        if (window?.weekly && budget) {
-          if (!account.weeklyBudget) details += " Общее правило / Provider weekly rule.";
-          if (budget.mode === "scheduled" && budget.nextChangeAt !== null && budget.nextChangeAt !== window.reset)
-            details += ` Следующая ступень / Next step: ${new Date(budget.nextChangeAt).toISOString()}.`;
-        }
+        const closedAt = (at: number) => windows.filter(w=>w.used!==null&&w.used>=w.limit(limitsAt(at))&&(w.reset===null||w.reset>at));
+        const closed = closedAt(now);
+        // Of several closed windows, the one that keeps the account closed the longest.
+        const window = (opening ? closedAt(opening.at - 1)[0] : closed.find(w=>w.reset===null)) ?? closed[0];
+        if (window) details += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit(limitsAt(now))*100).toFixed(2))}%.`;
+        if (window?.weekly && !account.weeklyBudget && currentWeeklyBudget(budgetAccount(account, settings), q, now))
+          details += " Общее правило / Provider weekly rule.";
       }
     }
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
       (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "neuraldeep");
-    if (resetAt !== null) {
-      const resetText = openCodeQuota
-        ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
-        : resetAt;
-      details += upstreamHeld
-        ? ` Повторная попытка не ранее / Retry no earlier than: ${resetText}.`
-        : ` Сброс / reset: ${resetText}.`;
-    } else if (providerSpent) {
-      details += " Дата сброса неизвестна / Reset date unknown.";
+    if (opening) {
+      const time = new Date(opening.at).toISOString();
+      details += ` Откроется / Opens: ${openCodeQuota ? `${time.slice(0, 10)} ${time.slice(11, 16)} UTC` : time}.`;
+    } else if (quotaBlocked || upstreamHeld) {
+      details += " Когда откроется, неизвестно / Opening time unknown.";
     }
-    const status = openCodeQuota ? 400 : 403;
+    // So does bb harness, which reaches the pool as a plugin.
+    const status = openCodeQuota || (plugin && quotaBlocked) ? 400 : 403;
     return refusal(status, reason, message + details, pinnedReason + details);
   }
 
@@ -3917,6 +3941,7 @@ export function createHub(options: {
   clientUsage?: HubOptions["clientUsage"];
   catalogMemory?: HubOptions["catalogMemory"];
   onClientLimit?: HubOptions["onClientLimit"];
+  modelAccess?: HubOptions["modelAccess"];
   getSettings: () => AccountPoolConfig;
   /** By default the providers' own servers and what the settings name at the start. */
   upstreamHosts?: UpstreamHosts;
@@ -4051,6 +4076,7 @@ export function createHub(options: {
     clientUsage: options.clientUsage,
     catalogMemory: options.catalogMemory,
     onClientLimit: options.onClientLimit,
+    modelAccess: options.modelAccess,
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,
     admitPlugin: options.admitPlugin,

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.211
+
+**A refusal for quota now speaks of one account and gives one time.** With several accounts the text mixed them: the share used and the next step came from one account, and the time of the reset from another.
+
+- The share, the threshold and the time now belong to the account that opens first. The time counts the resets of its windows, the steps of a weekly rule, a pause and the allowed schedule. It is the time at which Pooler wakes a waiting chat.
+- The text has one date, `Opens: …`, instead of `reset`, `Next step` and `Retry no earlier than`. When no time is known, it says so.
+- Codes, statuses and headers are the same as before.
+
+## 0.4.210
+
+**A chat of `bb harness` now learns at once that the quota in Pooler is spent.** Pooler answered with HTTP 403 and the error type `api_error`. The harness repeated the request three times and then told the person to sign in again, although the sign-in was good.
+
+- A request of a plugin that is refused for quota now gets an HTTP 400 with the error type `invalid_request_error`, which is not repeated. This is for `POOL_QUOTA_THRESHOLD` and `POOL_QUOTA_EXHAUSTED`, for Claude and Codex.
+- The text is the same as before. It names the share used, the threshold and the time of the reset.
+- Nothing changes for other clients, and plugins get the other refusals, such as one for a project, as before.
+
+## 0.4.209
+
+**The owner can now decide which models of a provider are used freely.** The Pooler page has a new setting, **Models without approval**, for Claude, Codex, Kimi, Z.AI, OpenCode Go, NeuralDeep and Grok. It is a list of exact model ids. Every other model of that provider is refused before an account is chosen and before anything leaves the server. An empty list, the default, limits nothing.
+
+- A refusal names the model, what to use instead and where the owner can open it, in Russian and English. It is an HTTP 400 with the code `POOL_MODEL_NOT_OPEN`, which clients do not repeat. It does not pause the account, count as its error or move the chat to another one.
+- The page lists recent refusals. **Allow this chat** opens the model for that chat only, for 1, 4 or 24 hours. A client that names no chat gets it for its key. The permission ends by itself or with **Close now**, lasts over a reload and is written to the journal. A response that has begun is never cut off; a request that still waits for a place is not sent.
+- `bb pool models [--json]` shows the lists, the open permissions and the refusals. It changes nothing.
+- This keeps agents from spending on the wrong model by mistake. It does not hold off an agent that sets out to get around it: BB does not tell a command run by an agent from the page of the owner. See [the README](README.md#models-without-approval).
+- While a list is set for Codex, requests to a connected external Codex pool are refused, because Pooler does not read the model there.
+
+**An error of Pooler on the Messages path of OpenCode Go now has the form that its clients read.**
+
+**A request that Pooler rejects with HTTP 400 now has the error type `invalid_request_error`.** It was `api_error`, a fault of the server, and `bb harness` repeated such a request three times whatever the status.
+
+**The page names the Google AI Ultra provider as the model menu does:** Google AI Ultra · Direct.
+
 ## 0.4.208
 
 **Prepared for the way newer versions of BB look for the pool.** From the 0.52.2 preview on, `bb harness` no longer calls `account-pool.v1.route`. It looks for the service `account-pool/route`, which BB accepts only from a plugin written for its new API. Without it the rows **Claude through Account Pooler** and **ChatGPT through Account Pooler** are missing. Pooler now answers a small companion plugin, `account-pool-route`, that provides this service.

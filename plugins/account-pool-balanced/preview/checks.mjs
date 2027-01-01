@@ -222,6 +222,21 @@ export async function checks(page, {name, expect}, check) {
     await day.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }
+  if (name === 'models') {
+    const models = page.getByRole('region', {name: 'Модели без подтверждения: OpenCode Go', exact: true});
+    await visible(models.getByText(expect, {exact: true}));
+    const allow = models.getByRole('button', {name: /^Разрешить example-large: Чат-/});
+    await models.getByRole('combobox', {name: 'Открыть на'}).selectOption({label: '4 часа'});
+    await allow.click();
+    const close = models.getByRole('button', {name: /^Закрыть сейчас example-large: Чат-/});
+    await visible(close);
+    check(await allow.count() === 0, 'an opened model still stands among the refusals');
+    await close.click();
+    await close.waitFor({state: 'detached'});
+    await visible(models.getByText('ключ laptop · Example project', {exact: false}));
+    await models.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
+    return;
+  }
   if (name === 'team-keys') {
     await claude.getByRole('button', {name: 'Открыть snapshot@example.com', exact: true}).click();
     const note = claude.getByRole('note', {name: expect});

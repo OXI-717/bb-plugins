@@ -31,6 +31,7 @@
     {"name": "exit-unavailable", "expect": "Назначенный выход аккаунта недоступен."},
     {"name": "exit-fixed", "expect": "Выбор выхода для этого провайдера пока не поддержан."},
     {"name": "codex-cache", "expect": "96,4% из кэша"},
+    {"name": "models", "expect": "example-flash"},
     {"name": "team-keys", "expect": "Сработал внутренний порог Pooler"},
     {"name": "google-exit", "expect": "Адрес для запуска: 127.0.0.1:18460."},
     {"name": "google-connect", "expect": "Выход в сеть: Exit one"},

@@ -8,6 +8,7 @@ import {
   clampFraction,
   remainingShare,
   remainingWorkMs,
+  windowOpensAt,
   workingMs,
   type ProgressiveCap,
   type QuotaWindow,
@@ -176,6 +177,13 @@ export function capLimit(
   const window = progressiveWindow(account, quotaWindows(quota, now));
   if (cap === null || (account.weeklyBudget && window === null)) return null;
   return allowedUtilization(cap, window, now, week);
+}
+
+/** When a progressive cap that is reached at `now` lets the account in again. Null: it is not reached, or the reset is unknown. */
+export function capOpensAt(account: PoolMembership, quota: AccountQuota, now: number, week: WorkWeek = CALENDAR_WEEK): number | null {
+  const cap = effectiveCap(account), window = progressiveWindow(account, quotaWindows(quota, now));
+  if (cap === null || window === null || window.resetAt === null || window.utilization < allowedUtilization(cap, window, now, week)) return null;
+  return windowOpensAt(cap, { ...window, resetAt: window.resetAt }, now, week);
 }
 
 /** Where an account stands against its weekly limits, for the account list. The same for every provider. */

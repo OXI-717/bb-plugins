@@ -267,7 +267,7 @@ it('names the threshold and the reset when every account has reached its thresho
  const refused=await waiting,text=await refused.text();
  expect([refused.status,refused.headers.get('x-bb-pool-error')]).toEqual([403,'POOL_QUOTA_THRESHOLD']);
  expect(text).toContain('used 90%, порог / threshold 90%');
- expect(text).toContain(`reset: ${new Date(reset).toISOString()}`);
+ expect(text).toContain(`Opens: ${new Date(reset).toISOString()}`);
  // The same answer as for a request that comes now, and nothing was sent.
  expect(await (await f.send()).text()).toBe(text);
  expect(f.used).toHaveLength(2);

@@ -41,7 +41,7 @@ async function pool(config: Record<string, unknown> = {}) {
     const body = JSON.stringify({ model: 'claude-sonnet-fixture', messages: [] });
     const response: Response = await internal.forward(new Request('http://localhost/v1/messages', { method: 'POST', body }),
       new TextEncoder().encode(body), internal.options.adapters.get('claude'), 'host', 'project', threadId);
-    return { status: response.status, text: await response.text() };
+    return { status: response.status, code: response.headers.get('x-bb-pool-error'), text: await response.text() };
   };
   const wake = () => hub.quotaAvailableAt(hub.quotaRefusal('thread-one', 'claude')!, clock.now + 6 * HOUR);
   return { hub, add, send, wake, clock, quotas, accounts, fetch };
@@ -116,6 +116,113 @@ it('does not count on an account with an error', async () => {
   await f.send();
   f.quotas.put({ ...f.quotas.get(account.id), error: 'synthetic' });
   expect(await f.wake()).toBeNull();
+});
+
+/** What the refusal says after its reason. It may hold one date only. */
+const said = ({ text }: { text: string }) => JSON.parse(text).error.message.replace(/^.*?Pool quota threshold reached\./, '').trim();
+const opens = (at: number) => `Откроется / Opens: ${new Date(at).toISOString()}.`;
+const share = (used: number, threshold: number) => `Использовано / used ${used}%, порог / threshold ${threshold}%.`;
+const WEEKLY = 'Общее правило / Provider weekly rule.';
+const steps = (...hours: number[]) => ({ weeklyRules: { claude: { mode: 'scheduled', ceiling: 50, steps: hours.map((hoursBeforeReset, index) => ({ hoursBeforeReset, ceiling: 80 + index * 15 })) } } });
+
+it.each([false, true])('takes the share, the threshold and the time of a refusal from the account that opens first (listed first: %s)', async first => {
+  const f = await pool({ fiveHourSwitchThreshold: 0.9, ...steps(48) });
+  // The week opens with the step in two days, the five hours at noon.
+  const week = () => f.add('week', { sevenDayUtilization: 0.5, sevenDayResetAt: NOW + 96 * HOUR });
+  const session = () => f.add('session', { fiveHourUtilization: 0.93, fiveHourResetAt: NOW + 2 * HOUR, sevenDayUtilization: 0.1, sevenDayResetAt: NOW + 72 * HOUR });
+  for (const add of first ? [session, week] : [week, session]) await add();
+  const refused = await f.send();
+  expect([refused.status, refused.code, said(refused)]).toEqual([403, 'POOL_QUOTA_THRESHOLD', `${share(93, 90)} ${opens(NOW + 2 * HOUR)}`]);
+  expect(await f.wake()).toBe(NOW + 2 * HOUR);
+});
+
+it('names the next step of a weekly rule when it comes before every reset', async () => {
+  const f = await pool({ fiveHourSwitchThreshold: 0.9, ...steps(46) });
+  await f.add('session', { fiveHourUtilization: 0.93, fiveHourResetAt: NOW + 4 * HOUR });
+  await f.add('week', { sevenDayUtilization: 0.6, sevenDayResetAt: NOW + 48 * HOUR });
+  expect(said(await f.send())).toBe(`${share(60, 50)} ${WEEKLY} ${opens(NOW + 2 * HOUR)}`);
+});
+
+it('passes over a step that is still too low', async () => {
+  const f = await pool(steps(46, 24));
+  await f.add('week', { sevenDayUtilization: 0.85, sevenDayResetAt: NOW + 48 * HOUR });
+  expect(said(await f.send())).toBe(`${share(85, 50)} ${WEEKLY} ${opens(NOW + 24 * HOUR)}`);
+});
+
+it('names the window that keeps one account closed the longest', async () => {
+  const f = await pool(steps(46));
+  await f.add('both', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + HOUR, sevenDayUtilization: 0.6, sevenDayResetAt: NOW + 48 * HOUR });
+  expect(said(await f.send())).toBe(`${share(60, 50)} ${WEEKLY} ${opens(NOW + 2 * HOUR)}`);
+});
+
+it('counts a pause that lasts longer than the window', async () => {
+  const f = await pool();
+  await f.add('held', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + HOUR, heldUntil: NOW + 2 * HOUR });
+  await f.add('later', { fiveHourUtilization: 0.7, fiveHourResetAt: NOW + 3 * HOUR });
+  expect(said(await f.send())).toBe(`${share(90, 50)} ${opens(NOW + 2 * HOUR)}`);
+});
+
+it('names the end of the schedule pause when a window resets at night', async () => {
+  const f = await pool();
+  const account = await f.add('day', { sevenDayUtilization: 1, sevenDayResetAt: NOW + 41 * HOUR });
+  await f.accounts.setPolicy(account.id, { enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
+    schedule: { timeZone: 'UTC', intervals: [{ days: [0, 1, 2, 3, 4, 5, 6], start: '09:00', end: '18:00' }] } });
+  const refused = await f.send();
+  expect([refused.code, refused.text.includes(opens(NOW + 47 * HOUR))]).toEqual(['POOL_QUOTA_EXHAUSTED', true]);
+});
+
+it.each([
+  ['after the end of the allowed day', 12 * HOUR, 167 * HOUR],
+  ['at the hour of the start on another day', 191 * HOUR, 335 * HOUR],
+  ['within the minute of the start on another day', 191 * HOUR + 30_000, 335 * HOUR],
+])('names the next allowed day of a schedule when the reset is %s', async (_name, reset, open) => {
+  const f = await pool();
+  // NOW is a Monday, the only allowed day.
+  const account = await f.add('mondays', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + reset });
+  await f.accounts.setPolicy(account.id, { enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
+    schedule: { timeZone: 'UTC', intervals: [{ days: [1], start: '09:00', end: '18:00' }] } });
+  expect(said(await f.send())).toBe(`${share(90, 50)} ${opens(NOW + open)}`);
+});
+
+it('names the moment at which the cap of a reserve has grown enough', async () => {
+  const f = await pool();
+  const account = await f.add('reserve', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + HOUR, sevenDayUtilization: 0.7, sevenDayResetAt: NOW + 84 * HOUR });
+  await f.accounts.setRole(account.id, 'reserve');
+  const at = Date.parse(/Opens: (\S+Z)\./.exec((await f.send()).text)![1]!);
+  const need: QuotaNeed = { provider: 'claude', projectId: 'project', family: 'other', exempt: false, accountIds: [account.id] };
+  expect(at).toBeGreaterThan(NOW + HOUR);
+  expect(at).toBeLessThan(NOW + 84 * HOUR);
+  expect(await f.hub.quotaAvailableAt(need, at, at)).toBe(at);
+  expect(await f.hub.quotaAvailableAt(need, at - MINUTE, at - MINUTE)).toBeNull();
+});
+
+it('takes no time from a denial that names none', async () => {
+  const f = await pool();
+  await f.add('denied', { fiveHourUtilization: 0.6, fiveHourResetAt: NOW + HOUR, codexUsageEvidence: {
+    source: 'usage', observedAt: NOW, allowed: false, limitReached: true, primary: 'present', secondary: 'present' } });
+  const { text } = await f.send();
+  expect(text).toContain('Opening time unknown.');
+  expect(text).not.toContain('Opens:');
+});
+
+it('answers at once when the reset is years away', async () => {
+  const f = await pool();
+  const far = Date.parse('2099-01-01T00:00:00Z');
+  await f.add('far', { sevenDayUtilization: 1, sevenDayResetAt: far });
+  const read = vi.spyOn(f.quotas, 'get');
+  expect((await f.send()).text).toContain(opens(far));
+  expect(read.mock.calls.length).toBeLessThan(40);
+});
+
+it.each([
+  ['an unknown reset', { fiveHourUtilization: 0.9, fiveHourResetAt: null }, 90],
+  ['an unknown reset next to a known one', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + HOUR, sevenDayUtilization: 0.95, sevenDayResetAt: null }, 95],
+])('says that the time is unknown for %s', async (_name, quota, used) => {
+  const f = await pool({ weeklySwitchThreshold: 0.5 });
+  await f.add('only', quota);
+  const refused = await f.send();
+  expect([refused.status, refused.code, said(refused)]).toEqual([403, 'POOL_QUOTA_THRESHOLD',
+    `${share(used, 50)} Когда откроется, неизвестно / Opening time unknown.`]);
 });
 
 it('remembers a refusal per chat and provider for ten minutes only', async () => {

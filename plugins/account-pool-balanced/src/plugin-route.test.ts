@@ -395,6 +395,41 @@ describe("requests of a plugin", () => {
     expect((await (provider === "claude" ? f.claude(route, "one") : f.codex(route, "one"))).status).toBe(429);
   });
 
+  // bb harness repeats a 403 and an `api_error`, and tells the person to sign in again after a 403.
+  it.each([
+    ["claude", 94, "POOL_QUOTA_THRESHOLD", "Anthropic: достигнут порог квоты в настройках пула / Pool quota threshold reached. Использовано / used 94%, порог / threshold 90%."],
+    ["claude", 100, "POOL_QUOTA_EXHAUSTED", "Anthropic: лимит провайдера исчерпан / Provider quota exhausted."],
+    ["codex", 94, "POOL_QUOTA_THRESHOLD", "ChatGPT: достигнут порог квоты в настройках пула / Pool quota threshold reached. Использовано / used 94%, порог / threshold 90%."],
+    ["codex", 100, "POOL_QUOTA_EXHAUSTED", "ChatGPT: лимит провайдера исчерпан / Provider quota exhausted."],
+  ] as const)("ends a request of a plugin at a spent quota of %s (%i%%) with a final 400, and answers a chat of BB as before", async (provider, used, code, text) => {
+    const reset = Math.floor(Date.now() / 1_000) + 86_400;
+    const week = provider === "claude"
+      ? { "anthropic-ratelimit-unified-7d-status": "allowed", "anthropic-ratelimit-unified-7d-utilization": String(used / 100), "anthropic-ratelimit-unified-7d-reset": String(reset) }
+      : { "x-codex-secondary-used-percent": String(used), "x-codex-secondary-window-minutes": "10080", "x-codex-secondary-reset-at": String(reset) };
+    const f = await pool({ provider, config: { weeklySwitchThreshold: 0.9 }, answer: (_seen, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream", ...week });
+      response.end(SSE.join(""));
+    } });
+    const route = await f.routed();
+    const env = await f.host.harness.behavior.resolveProviderEnv(provider === "claude" ? "claude-code" : "codex", { threadId: "thread-one", projectId: "project-one", hostId: "host-one" });
+    const chat = { ...route, token: env.find(entry => entry.name === (provider === "claude" ? "ANTHROPIC_AUTH_TOKEN" : "CODEX_POOL_AUTH_TOKEN"))!.value as string };
+    const send = (key: typeof route) => provider === "claude" ? f.claude(key) : f.codex(key);
+    const first = await send(route);
+    expect(first.status).toBe(200);
+    await first.text();
+    const body = (type: string) => {
+      const error = { type, code, message: `[${code}] ${text} Откроется / Opens: ${new Date(reset * 1_000).toISOString()}.` };
+      return JSON.stringify(provider === "claude" ? { type: "error", error } : { error });
+    };
+    const toPlugin = await send(route), toChat = await send(chat);
+    expect(reason(toPlugin)).toEqual([400, code]);
+    expect(await toPlugin.text()).toBe(body("invalid_request_error"));
+    expect(toPlugin.headers.has("retry-after")).toBe(false);
+    expect(reason(toChat)).toEqual([403, code]);
+    expect(await toChat.text()).toBe(body("api_error"));
+    expect(f.seen).toHaveLength(1);
+  });
+
   it("does not tell a plugin whose account it works on", async () => {
     const f = await pool({ provider: "codex", answer: (_seen, response) => {
       response.writeHead(200, { "content-type": "text/event-stream", "chatgpt-account-id": "private", "openai-organization": "private", "x-codex-primary-used-percent": "10" });
