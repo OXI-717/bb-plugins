@@ -12,6 +12,8 @@
 
 **An error of Pooler on the Messages path of OpenCode Go now has the form that its clients read.**
 
+**The page names the Google AI Ultra provider as the model menu does:** Google AI Ultra · Direct.
+
 ## 0.4.208
 
 **Prepared for the way newer versions of BB look for the pool.** From the 0.52.2 preview on, `bb harness` no longer calls `account-pool.v1.route`. It looks for the service `account-pool/route`, which BB accepts only from a plugin written for its new API. Without it the rows **Claude through Account Pooler** and **ChatGPT through Account Pooler** are missing. Pooler now answers a small companion plugin, `account-pool-route`, that provides this service.
