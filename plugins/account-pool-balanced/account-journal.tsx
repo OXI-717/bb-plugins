@@ -39,6 +39,7 @@ const OWN_FIELD: Partial<Record<AdminJournalAction, Field>> = {
   "remote.codex-set": "remoteUrl", "remote.subscription-set": "remoteUrl", "native.set-projects": "projects",
   "native.work-gateway": "workGateway", "native.set-egress": "egressRef", "native.move-thread": "selectedAccountId",
   "native.executor-enabled": "enabled", "native.executor-autopilot": "autopilotAllowed", "native.pause": "pauseMinutes", "google-ultra.project": "projectId",
+  "models.open": "openModels", "models.grant": "model", "models.revoke": "model",
 };
 
 type Formatters = { [F in Field]?: (value: NonNullable<AdminJournalState[F]>) => string };

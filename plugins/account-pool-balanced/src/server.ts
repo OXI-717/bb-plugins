@@ -86,6 +86,8 @@ import type {
   ImportedCodexCredentials,
 } from "./credentials.js";
 import { createHub } from "./hub.js";
+import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, ModelAccess } from "./model-access.js";
+import { poolErrorResponse } from "./pool-errors.js";
 import { CURSOR_RPC_PATH_HEADER, isCursorRpcPath } from "./cursor-rpc.js";
 import {
   CURSOR_EXCHANGE_PATH,
@@ -105,7 +107,8 @@ import { registerUsageSource } from "./usage-source.js";
 import { closedByProjectsText, registerPluginRoute } from "./plugin-route.js";
 import { PluginClients, type PluginAccess } from "./plugin-clients.js";
 import { isPluginPrincipal } from "./plugin-principal.js";
-import { accountPoolRpcContract, createRpcHandlers, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
+import type { ModelAccessView } from "./model-access-wire.js";
+import { accountPoolRpcContract, createRpcHandlers, type ModelOwnerActions, type NativeOwnerActions, type ThreadAccountChoices } from "./rpc.js";
 import { BrowserExitHost } from "./browser-exit-host.js";
 import { GoogleUltraPanel } from "./google-ultra-panel.js";
 import { AgyAccounts } from "./agy-accounts.js";
@@ -118,6 +121,7 @@ import { GrokDeviceLogin } from "./grok-device-login.js";
 import {
   ACCOUNT_POOL_ACCOUNTS_CHANGED,
   ACCOUNT_POOL_CONFIG_CHANGED,
+  ACCOUNT_POOL_MODELS_CHANGED,
   ACCOUNT_POOL_NATIVE_CHANGED,
 } from "./realtime.js";
 import {
@@ -582,6 +586,12 @@ export function createAccountPoolPlugin(
     bb.onDispose(()=>Promise.all([hubTokens.settled(),externalClients.tokens.settled()]).then(()=>undefined));
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));
     const routing = new RoutingStore(bb.storage.kv, now);
+    const modelAccess = new ModelAccess(bb.storage.kv, now, {
+      changed: () => bb.realtime.publish(ACCOUNT_POOL_MODELS_CHANGED, {}),
+      unstored: () => bb.log.warn("Account Pooler cannot store the list of refused models; it is kept in memory and written with the next refusal."),
+    });
+    await modelAccess.initialize();
+    bb.onDispose(() => modelAccess.close());
     // bb resolves provider env with a null thread and project when it lists models.
     const isThreadBypassed = async (context: ProviderEnvScope) =>
       context.threadId !== null && (await routing.isBypassed(context.threadId));
@@ -712,6 +722,7 @@ export function createAccountPoolPlugin(
       isMachineToken: token => hubTokens.isMachineCredential(token),
       admitPlugin: (principal, provider) => pluginAccess(principal, provider),
       isHostEnrolled: async (id, signal) => (await bb.sdk.hosts.list({signal})).some(host => host.id === id),
+      modelAccess,
       getSettings: () => currentSettings,
       upstreamHosts,
       fetch: upstreamFetch,fetchIpv4:options.fetchIpv4??transport?.fetchIpv4,
@@ -822,7 +833,11 @@ export function createAccountPoolPlugin(
     bb.onDispose(() => relayClient.dispose());
     for (const route of RELAY_ROUTES) {
       bb.http.route(route === "/models" ? "GET" : "POST", RELAY_PREFIX + route,
-        context => relayClient.relay(context.req.raw, route), { auth: "none" });
+        // The other pool gets the request unread, so a list of models cannot be kept to here.
+        context => route !== "/models" && modelAccess.limited("codex")
+          ? poolErrorResponse("codex", MODEL_CLOSED_STATUS, "Модели Codex ограничены списком «Модели без подтверждения», а через внешний пул Pooler модель не проверяет. Снять ограничение может только владелец на странице Account Pooler" +
+            ' / The models of Codex are limited by the list "Models without approval", and Pooler does not check the model of a request to an external pool. Only the owner can lift the limit on the Account Pooler page.', { "x-bb-pool-error": MODEL_CLOSED_CODE })
+          : relayClient.relay(context.req.raw, route), { auth: "none" });
     }
     /** The external pool that serves Codex here now: pinned, or connected on the settings page. */
     const externalCodex = () => remote ?? (subscription?.engaged() ? subscription : null);
@@ -1151,6 +1166,28 @@ export function createAccountPoolPlugin(
     nativeSessions.setConnections(agyAccounts);
     // A damaged record leaves the accounts as they are. Their machines are then neither shown nor changed.
     await agyAccounts.initialize().catch(() => bb.log.error("Account Pooler: the saved Antigravity connections cannot be read."));
+    const titles = new Map<string, { title: string | null; until: number }>();
+    /** A chat that is deleted or that BB cannot name now is shown by its id. */
+    const chatTitle = async (threadId: string) => {
+      const known = titles.get(threadId);
+      if (known && known.until > now()) return known.title;
+      const title = await bb.sdk.threads.get({ threadId, signal: AbortSignal.timeout(3_000) }).then(thread => thread.title || null, () => null);
+      if (titles.size >= 200) titles.clear();
+      titles.set(threadId, { title, until: now() + 60_000 });
+      return title;
+    };
+    const modelView = async (): Promise<ModelAccessView> => {
+      const report = modelAccess.report();
+      const ids = [...new Set([...report.grants, ...report.refusals].flatMap(({ threadId }) => threadId ?? []))];
+      const named = await Promise.all(ids.map(async id => [id, await chatTitle(id)] as const));
+      return { ...report, titles: Object.fromEntries(named.flatMap(([id, title]) => title === null ? [] : [[id, title]])) };
+    };
+    const modelOwner: ModelOwnerActions = {
+      view: modelView,
+      setOpen: async input => { await modelAccess.setOpen(input); return modelView(); },
+      grant: async input => { await modelAccess.grant(input); return modelView(); },
+      revoke: async pair => { await modelAccess.revoke(pair); return modelView(); },
+    };
     registerManagementRpc(bb,
       createRpcHandlers(operations, login, codexLogin, config, async (threadId) => {
         const thread = await bb.sdk.threads.get({ threadId, include: "environment" });
@@ -1197,7 +1234,7 @@ export function createAccountPoolPlugin(
         if (!inventory.some(account => account.id === accountId)) throw new Error("Account no longer exists");
         await browser.open(accountId,url);
         return { opened: true };
-      }, egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal,googleUltra,agyAccounts),
+      }, egress,grokLogin,nativeAccountsWithQuota,(accountId,projects,revision)=>nativeSessions.setProjects(accountId,projects,revision),(executorId,revision)=>nativeSessions.prefer(executorId,revision),maintenanceApi,input=>nativeSessions.updateAccount(input),input=>nativeSessions.probe(input,async()=>{try{return (await browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})).protocol===1;}catch{return false;}},request=>browserHost.call('nativeProbe',request,{hostId:input.hostId,timeoutMs:125000})),selection,checkNativeStopped,nativeOwner,remote,()=>codexResetMonitor.snapshot(),subscription,adminJournal,googleUltra,agyAccounts,modelOwner),
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
@@ -1238,7 +1275,7 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats,pluginClients);
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats,pluginClients,()=>modelAccess.report());
     registerUsageSource(bb, hub, false, nativeQuota);
     operations.prunePluginKeys = () => pluginClients.prune();
     operations.pluginProjects = () => pluginClients.bound();

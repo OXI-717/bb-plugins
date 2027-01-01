@@ -3,6 +3,7 @@ import {
   type AdminJournal,
   type AdminJournalEntry,
 } from "./admin-journal.js";
+import type { ModelAccessReport, ModelPair } from "./model-access-wire.js";
 import { modelRulesSchema } from "./model-rules.js";
 import {nativeProbeInputSchema} from './native-probe-wire.js';
 import { clientAccountScopeSchema } from "./client-scope.js";
@@ -117,6 +118,7 @@ const HELP = [
   "  bb pool guard-probe --provider cursor [--delay-stage guard-rpc] [--delay-ms 4100] [--delay-attempts first|all] [--json]",
   "  bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]",
   "  bb pool journal [--provider <provider>] [--account <id>] [--limit <1..200>] [--offset <0..10000>] [--json]",
+  "  bb pool models [--json]",
   "  bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
   "  bb pool config",
   "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
@@ -465,6 +467,19 @@ function formatJournal(entries: readonly AdminJournalEntry[]): string {
   ].join("\n") + "\n";
 }
 
+function formatModels({ providers, grants, refusals }: ModelAccessReport): string {
+  const who = ({ threadId, client }: ModelPair) => threadId ?? client ?? "-", time = (at: number) => new Date(at).toISOString();
+  return [
+    "Models without approval:",
+    ...providers.length ? providers.map(({ provider, models }) => `  ${provider}\t${models.join(", ")}`) : ["  No limits: all models are open."],
+    "Opened by the owner:",
+    ...grants.length ? grants.map(grant => `  ${grant.provider}\t${grant.model}\t${who(grant)}\tuntil ${time(grant.expiresAt)}`) : ["  Nothing."],
+    "Refused:",
+    ...refusals.length ? refusals.map(refusal => `  ${refusal.provider}\t${refusal.model}\t${who(refusal)}\t${refusal.count} times, last ${time(refusal.lastAt)}`) : ["  Nothing."],
+    "Only the owner opens models, on the Account Pooler page.",
+  ].join("\n") + "\n";
+}
+
 const CHAT_STATE = { running: "answering", failed: "last turn failed", idle: "idle" } as const;
 const CHAT_STAYS = { "no-target": "no other account can take it now", launcher: "an old process of the chat is still open",
   unconfirmed: "the stop of its process is not confirmed yet", cooldown: "it was moved a short time ago" } as const;
@@ -499,6 +514,7 @@ export function registerPoolCli(
   adminJournal?: Pick<AdminJournal, "list">,
   accountChats: (accountId?: string) => Promise<NativeAccountChats> = async () => ({ chats: [] }),
   pluginClients?: Pick<PluginClients, "project">,
+  modelAccess?: () => ModelAccessReport,
 ): void {
   const waitingChats = async (accountId?: string) => (await accountChats(accountId)).chats.filter(chat => chat.closed);
   bb.cli.register({
@@ -588,6 +604,11 @@ export function registerPoolCli(
         usage: "bb pool status --read-only [--project <id>] [--json]",
       },
       {
+        name: "models",
+        summary: "Show which models are open without approval, which the owner has opened for a chat, and recent refusals (read-only)",
+        usage: "bb pool models [--json]",
+      },
+      {
         name: "routing",
         summary: "Enable or disable pooled routing for one provider",
         usage: "bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
@@ -644,6 +665,11 @@ export function registerPoolCli(
             ...(flags.values.has("offset") ? { offset: parseIntFlag("offset", 0, 10_000) } : {}),
           }));
           return { exitCode: 0, stdout: flags.booleans.has("json") ? json(page) : formatJournal(page.entries) };
+        }
+        if (argv[0] === "models") {
+          if (!modelAccess) throw Error("Model access unavailable.");
+          const flags = parseFlags(argv.slice(1), ["json"], []);
+          return { exitCode: 0, stdout: flags.booleans.has("json") ? json(modelAccess()) : formatModels(modelAccess()) };
         }
         if(argv[0]==='maintenance'){
           if(!maintenance)throw Error('Model maintenance unavailable');

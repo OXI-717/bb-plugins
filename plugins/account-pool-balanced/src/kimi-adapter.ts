@@ -81,6 +81,7 @@ export function createKimiAdapter(options: { usagesUrl: string }): ProviderAdapt
     parseRequest(body, _headers, _request, outline) {
       const parsed = parseRequestBody(body, outline);
       return {
+        model: parsed.model,
         family: parsed.family,
         affinityId: parsed.affinityId,
         parentAffinityId: parsed.parentAffinityId,

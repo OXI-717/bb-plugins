@@ -265,6 +265,7 @@ function render(
       rpc: {
         "status.get": () => status(accounts),
         "config.get": () => config(),
+        "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
         "native.accounts": () => ({managed: false, accounts: []}),
         "codexResets.status": () => ({ source: "codex-resets.com", state: "disabled" }),
         ...extraRpc,
@@ -1466,6 +1467,7 @@ describe("Account Pool settings", () => {
     const slot = render([account({ provider: "codex", weeklySpending: { inherited: true, mode: "scheduled",
       ceiling: .5, utilization: .3, resetAt, nextChangeAt: resetAt - 48 * 3600000 } })], {
       "config.get": () => persisted,
+      "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
       "config.set": ({ weeklyRuleChange }) => persisted = config({ weeklyRules: weeklyRuleChange.rule
         ? { codex: weeklyRuleChange.rule } : {} }),
     });
@@ -1502,6 +1504,7 @@ describe("Account Pool settings", () => {
     let persisted = config({ switchThreshold: .85 });
     const rpc = {
       "config.get": () => persisted,
+      "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
       "config.set": (patch: Partial<AccountPoolConfig>) => persisted = { ...persisted, ...patch },
     };
     const slot = render([account()], rpc);
@@ -1529,6 +1532,7 @@ describe("Account Pool settings", () => {
     let persisted = config({ weeklySwitchThreshold: .8, fiveHourSwitchThreshold: .6 });
     const slot = render([account()], {
       "config.get": () => persisted,
+      "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
       "config.set": (patch: Partial<AccountPoolConfig>) => persisted = { ...persisted, ...patch },
     });
     fireEvent.click(await slot.findByRole("button", { name: "Дополнительно" }));
@@ -2516,6 +2520,7 @@ describe("thread subscription indicator", () => {
         } } }),
         "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [] }),
         "config.get": () => config(),
+        "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
       },
     });
     const button = await ui.findByRole("button", { name: `Подписка треда: Example Google · ${state}` });

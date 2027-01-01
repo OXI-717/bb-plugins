@@ -786,6 +786,7 @@ describe("a Google account in the thread header", () => {
         account: { label: "native@example.com", role: "primary", used: 1, capacity: 8, quota, quotaStatus, quotaWindows, admission: { state: "open", opensAt: null } }, ...native } }),
       "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [] }),
       "config.get": () => data["config.get"],
+      "models.access": () => data["models.access"],
     } });
   };
   it.each([
@@ -885,6 +886,7 @@ describe("moving a begun chat to another account", () => {
       "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [], native }),
       "native.moveThread": move,
       "config.get": () => fixture("providers")["config.get"],
+      "models.access": () => fixture("providers")["models.access"],
     } });
   const moves = (ui: ReturnType<typeof show>) => ui.rpcCalls.filter(call => call.method === "native.moveThread").map(call => call.input);
 
@@ -1005,6 +1007,7 @@ describe("a chat whose account is closed", () => {
       "thread.accountChoices": () => ({ available: false, currentAccountId: null, mode: "auto", pinned: false, accounts: [], native: native() }),
       "native.moveThread": move ?? (input => { current = (input as { accountId: string }).accountId; return native(); }),
       "config.get": () => fixture("providers")["config.get"],
+      "models.access": () => fixture("providers")["models.access"],
     } });
     fireEvent.click(await ui.findByRole("button", { name: /Подписка треда/ }));
     const section = within(await ui.findByRole("region", { name: "Выбор аккаунта" }));

@@ -27,6 +27,8 @@ import type { AccountProjects } from "./src/contracts.js";
 import { AccountProjectsForm } from "./account-projects-form";
 import { AccountModelRulesForm } from "./account-model-rules-form";
 import { modelRulesApply, type ModelRules } from "./src/model-rules.js";
+import { ModelAccessSection, type ModelAccessActions } from "./model-access-section";
+import { OPEN_MODEL_PROVIDERS, type ModelAccessView } from "./src/model-access-wire.js";
 import { ProviderWeeklyForm, WeeklyBudgetForm, weeklyModeLabel } from "./weekly-budget-form";
 import type { WeeklyBudgetChange } from "./src/contracts.js";
 import { AccountPolicyForm } from "./account-policy-form";
@@ -125,6 +127,7 @@ import { DEFAULT_RESERVE_CAP } from "./src/balancer.js";
 import {
   ACCOUNT_POOL_ACCOUNTS_CHANGED,
   ACCOUNT_POOL_CONFIG_CHANGED,
+  ACCOUNT_POOL_MODELS_CHANGED,
   ACCOUNT_POOL_NATIVE_CHANGED,
 } from "./src/realtime.js";
 import type { GrokDeviceLoginStart } from "./src/grok-device-login.js";
@@ -1167,6 +1170,13 @@ function AccountPoolSettings() {
   /** The machines answer this themselves, so it is read once and after every action, never on a schedule. */
   const agyRead = useKeptData(() => rpc.call("agyAccounts.status", null), { poll: false });
   const configRead = useKeptData<AccountPoolConfig>(() => rpc.call("config.get", null), { poll: false });
+  const modelsRead = useKeptData<ModelAccessView>(() => rpc.call("models.access", null));
+  useRealtime(ACCOUNT_POOL_MODELS_CHANGED, () => { void modelsRead.refresh(); });
+  const modelActions: ModelAccessActions = {
+    setOpen: async input => modelsRead.set(await rpc.call("models.setOpen", input)),
+    grant: async input => modelsRead.set(await rpc.call("models.grant", input)),
+    revoke: async pair => modelsRead.set(await rpc.call("models.revoke", pair)),
+  };
   const { data: status, refresh } = statusRead, { data: nativeAccounts, refresh: refreshNative } = nativeRead;
   const { data: config, refresh: refreshConfig, set: applyConfig } = configRead;
   const [statusError, nativeError, configError] = [statusRead, nativeRead, configRead].map(({ error }) => error === null ? null : errorText(error)) as [string | null, string | null, string | null];
@@ -1905,6 +1915,7 @@ function AccountPoolSettings() {
         clear={() => rpc.call("remoteSubscription.clear", null)}
         settled={refresh}
       />}
+      {modelsRead.error !== null && <p role="alert" className="text-sm text-destructive-text">{t.modelAccess.title}: {errorText(modelsRead.error)}</p>}
       <StaleAbove.Provider value={statusRead.staleSince !== null}>
       {PROVIDERS.map((provider) => {
         const remote = provider.id === "codex" ? remoteCodex : null;
@@ -2092,6 +2103,8 @@ function AccountPoolSettings() {
                 </SortableContext>
               </DndContext>
             )}
+            {modelsRead.data && OPEN_MODEL_PROVIDERS.includes(provider.id) && <ModelAccessSection provider={provider.id} title={provider.title} view={modelsRead.data}
+              actions={modelActions} errorText={errorText} exactTime={exactTime} relative={relative} />}
           </SettingsSection>
           {provider.id === "agy" && <div className="mt-6">{ultra}</div>}
           </div>

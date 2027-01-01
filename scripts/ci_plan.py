@@ -41,7 +41,7 @@ GUARD_UI = {'copy.ts', 'change-copy.ts', 'protection-changes.ts', 'event-copy.ts
             'remote-evidence.ts', 'passive-state.ts', 'vpn-evidence.ts', 'ui-language.ts'}
 POOL_UI = {'reset-credit-status.ts', 'native-account-view.ts', 'narrow-header.ts', 'ui-language.ts', 'copy.ts', 'use-copy.ts', 'server-text.ts',
            'src/account-policy.ts', 'src/balancer.ts',
-           'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts',
+           'src/codex-budget.ts', 'src/contracts.ts', 'src/model-rules.ts', 'src/model-access-wire.ts',
            'src/project-policy.ts', 'src/quota.ts', 'src/weekly-budget.ts',
            'src/rpc.ts', 'src/realtime.ts', 'src/native-quota-wire.ts', 'src/native-model-groups.ts',
            'src/native-management-wire.ts', 'src/native-chats-wire.ts', 'src/native-probe-wire.ts',

@@ -52,6 +52,7 @@ function open(more: Record<string, (input: any) => object | null | Promise<objec
     "status.get": () => ({ route: "/preview", enabledAccountCount: listed.length, inFlight: 2, accepting: true, accounts: listed,
       hosts: [{ hostId: "host-one", hostName: "bee", mintedAt: 1, lastUsedAt: 2 }], activeAccounts: { ...every(null), claude: listed[0]?.id ?? null }, routing: every(true),
       uncertainNativeLeases: [], vpn: { state: "unknown", guardEnabled: true, blockedProviders: ["codex"] } }),
+    "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
     "config.get": () => ({ ...DEFAULT_ACCOUNT_POOL_CONFIG, restDays: [0, 6], weeklyRules: { claude: { mode: "fixed", ceiling: 80 } } }),
     "native.accounts": () => ({ managed: true, selectionRevision: "one", accounts: listed.length ? [google] : [] }),
     "codexResets.status": () => ({ source: codexResetSource, state: "disabled" }),
@@ -190,6 +191,7 @@ it("shows the thread header and its dialog in English", async () => {
       "thread.accountChoices": () => ({ available: true, currentAccountId: accounts[0]!.id, mode: "manual", pinned: true, accounts: [
         { id: accounts[0]!.id, label: "claude@example.com", state: "ready", until: null, selectable: true, assigned: true },
         { id: accounts[1]!.id, label: "second@example.com", state: "exhausted", until: now + HOUR, selectable: false, assigned: false }] }),
+      "models.access": () => ({ providers: [], grants: [], refusals: [], titles: {} }),
       "config.get": () => DEFAULT_ACCOUNT_POOL_CONFIG,
     } });
   fireEvent.click(await ui.findByRole("button", { name: "Thread subscription: claude@example.com · available" }));

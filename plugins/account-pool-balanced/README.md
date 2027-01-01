@@ -8,6 +8,7 @@ Route BB agent sessions across multiple provider accounts with quota-aware balan
 - **Quota tracking & smart failover:** Displays usage, reset timestamps, and saved usage-limit resets per account card where the provider reports them. Automatically switches to reserve accounts when caps or weekly/window limits are reached, or drains one account until exhaustion on demand.
 - **Antigravity on equal terms:** Google accounts get the same quota scales, reserve role, spending limit and priorities. Sign-in stays with the official client on your machine, and a chat keeps its account and history. When that account is off or out of quota, the chat can go on elsewhere without the agent's memory of it, by hand or [by itself](docs/native-agy.md#moves-that-pooler-makes-itself).
 - **Project-scoped policies & external clients:** Assign primary/reserve roles and restrictions per project, isolate client tokens to chosen accounts, and connect compatible external Claude Code or Codex clients through the local pool proxy.
+- **Models under the owner's control:** Name the models of a provider that every chat may use. Any other one is refused until you open it on the page, for one chat and for 1, 4 or 24 hours. See [Models without approval](#models-without-approval).
 - **VPN & maintenance aware:** Integrates optionally with OXI VPN Guard for fail-closed VPN admission checks and with OXI Pool Maintenance to queue turns during maintenance.
 
 ## Requirements and boundaries
@@ -117,6 +118,39 @@ Native inventory errors remain visible even with routing switched off.
 Cursor keeps its last quota observation during a refresh without extending
 its lifetime or billing cycle. A failed usage check revokes the proof.
 Optional plan metadata is independent of the usage result.
+
+## Models without approval
+
+Some plans give many models for one price per request or per token, and an agent may
+pick an expensive one. In the section of a provider, **Models without approval** takes
+the exact ids of the models that all chats may use. Everything else is refused. An
+empty list, the default, limits nothing.
+
+- Ids are compared whole, without the name of the provider in front. With `example-flash`
+  on the list, `opencode-go/example-flash` passes, while `example-flash-free` and
+  `example-flash-fast` do not. A request whose model cannot be read is refused as well.
+- The check comes before the choice of an account, so a refusal does not pause an account,
+  count as its error or move the chat. Model catalogs stay readable.
+- The answer is an HTTP 400 with `x-bb-pool-error: POOL_MODEL_NOT_OPEN` and the same value in
+  `error.code`. Clients do not repeat it. Rely on the code; the text may change.
+- The page lists recent refusals with the chat, the model and the time. **Allow this chat**
+  opens that model for that chat for 1, 4 or 24 hours. For a client that names no chat, such
+  as one with an issued key, the permission belongs to the key. It ends by itself or with
+  **Close now**. A response that has begun goes on to its end; the next request is refused.
+- `bb pool models --json` prints `providers`, `grants` (`provider`, `model`, `threadId` or
+  `client`, `grantedAt`, `expiresAt`) and `refusals`. Times are in milliseconds since 1970.
+  The command only reads. Changes of the lists and permissions are in `bb pool journal`.
+
+The setting exists for Claude, Codex, Kimi, Z.AI, OpenCode Go, NeuralDeep and Grok. Pooler
+cannot read the model in requests of Cursor, Devin and Antigravity. While Codex has a list,
+Pooler sends no Codex requests to a connected external pool, where it does not see the model.
+
+**What this does not do.** It guards against spending by mistake, not against intent. BB tells
+Pooler whether a call comes from a plugin or from a client, and plugins are refused. But a
+command that an agent runs on the server is a client to BB, exactly like this page, so such an
+agent could call the same method by itself. Every permission is in the journal. A chat that
+does not go through Pooler at all (routing off, `bb pool bypass`, or the provider's own sign-in
+on the machine) is not checked either.
 
 ## Public Codex resets
 

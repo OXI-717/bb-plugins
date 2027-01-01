@@ -62,6 +62,7 @@ import {
 import type { PoolOperations } from "./operations.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
 import {nativeAccountChatsInputSchema,nativeWaitingChatsSchema,nativeAccountChatsSchema,type NativeWaitingChats,type NativeAccountChats} from "./native-chats-wire.js";
+import { modelAccessViewSchema, modelGrantInputSchema, modelPairSchema, openModelsInputSchema, type ModelAccessView, type ModelGrantInput, type ModelPair, type OpenModelsInput } from "./model-access-wire.js";
 import type { CodexDeviceLogin } from "./codex-device-login.js";
 import type { GrokDeviceLogin } from "./grok-device-login.js";
 import { PINNED_SUBSCRIPTION, type RemoteSubscriptionClient } from "./remote-subscription.js";
@@ -218,6 +219,11 @@ export const accountPoolRpcContract = defineRpcContract({
     input: z.object({ accountId: accountRefSchema }).strict(),
     output: z.object({ account: z.union([accountSummarySchema, nativeAccountSummarySchema]).nullable() }).strict(),
   },
+  // The owner decides here which models are open. `bb pool` only shows them.
+  "models.access": { input: z.null(), output: modelAccessViewSchema },
+  "models.setOpen": { input: openModelsInputSchema, output: modelAccessViewSchema },
+  "models.grant": { input: modelGrantInputSchema, output: modelAccessViewSchema },
+  "models.revoke": { input: modelPairSchema, output: modelAccessViewSchema },
   "routing.set": {
     input: routingSetInputSchema,
     output: z
@@ -306,7 +312,7 @@ export const RPC_JOURNAL_METHODS: Record<
   "native.priorityReserve": "read", "native.priorityThreads": "read", "native.accountChats": "read", "native.waitingChats": "read", "native.egress": "read",
   "egress.status": "read", "browser.open": "read", "thread.accountChoices": "read", "thread.account": "read",
   "account.list": "read", "projects.list": "read", "account.refreshUsage": "read", "vpnPolicy.get": "read",
-  "config.get": "read", "status.get": "read", "status.routedThreads": "read", "remoteSubscription.refresh": "read",
+  "config.get": "read", "models.access": "read", "status.get": "read", "status.routedThreads": "read", "remoteSubscription.refresh": "read",
   "journal.list": "read", "googleUltra.status": "read", "googleUltra.loginProgress": "read",
   "agyAccounts.status": "read", "agyAccounts.check": "read", "agyAccounts.loginProgress": "read",
   "login.start": "session", "login.reauthorize": "session", "codexLogin.start": "session",
@@ -324,6 +330,7 @@ export const RPC_JOURNAL_METHODS: Record<
   "account.setDrainOnce": "account.drain", "account.setCap": "account.cap", "account.reorder": "account.reorder",
   "routing.set": "routing.set", "config.set": ["config.set", "config.vpn-only", "config.weekly-rule"],
   "login.complete": "account.add", "codexLogin.poll": "account.add", "grokLogin.poll": "account.add",
+  "models.setOpen": "models.open", "models.grant": "models.grant", "models.revoke": "models.revoke",
   "token.rotate": "token.rotate", "bypass.set": "bypass.set", "thread.switchAccount": "thread.switch-account",
   "egress.proxy": "egress.proxy", "egress.registerProxy": "egress.register-proxy", "egress.bind": "egress.bind",
   "egress.configure": "egress.configure", "egress.retire": "egress.retire",
@@ -420,6 +427,13 @@ export interface NativeOwnerActions {
   setEgress(input:{accountId:string;ref:NativeEgressRef|null}):Promise<NativeSetEgressResult>;
 }
 
+export interface ModelOwnerActions {
+  view(): Promise<ModelAccessView>;
+  setOpen(input: OpenModelsInput): Promise<ModelAccessView>;
+  grant(input: ModelGrantInput): Promise<ModelAccessView>;
+  revoke(pair: ModelPair): Promise<ModelAccessView>;
+}
+
 export function createRpcHandlers(
   operations: PoolOperations,
   login: ClaudeOAuthLogin,
@@ -445,10 +459,12 @@ export function createRpcHandlers(
   adminJournal?: Pick<AdminJournal, "list">,
   googleUltra?: Pick<GoogleUltraPanel, "status" | "start" | "progress" | "submit" | "cancel" | "setProject" | "logout">,
   agyAccounts?: Pick<AgyAccounts, "status" | "connect" | "check" | "repair" | "loginStart" | "loginProgress" | "loginSubmit" | "loginCancel">,
+  modelOwner?: ModelOwnerActions,
 ): PluginRpcHandlers<typeof accountPoolRpcContract> {
   const external = () => { if (!subscription) throw Error(PINNED_SUBSCRIPTION); return subscription; };
   const ultra = () => { if (!googleUltra) throw Error("Google AI Ultra sign-in unavailable"); return googleUltra; };
   const agy = () => { if (!agyAccounts) throw Error("Antigravity connections unavailable"); return agyAccounts; };
+  const models = () => { if (!modelOwner) throw Error("Model access unavailable"); return modelOwner; };
   const owner=()=>{if(!nativeOwner)throw Error('Native owner actions unavailable');return nativeOwner;};
   return {
     "codexResets.status": () => codexResetStatus(),
@@ -533,6 +549,10 @@ export function createRpcHandlers(
       await operations.reorder(provider, accountIds);
       return null;
     },
+    "models.access": () => models().view(),
+    "models.setOpen": input => models().setOpen(input),
+    "models.grant": input => models().grant(input),
+    "models.revoke": input => models().revoke(input),
     "routing.set": async ({ provider, enabled }) => {
       await operations.setRouting(provider, enabled);
       return { provider, enabled };

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.209
+
+**The owner can now decide which models of a provider are used freely.** The Pooler page has a new setting, **Models without approval**, for Claude, Codex, Kimi, Z.AI, OpenCode Go, NeuralDeep and Grok. It is a list of exact model ids. Every other model of that provider is refused before an account is chosen and before anything leaves the server. An empty list, the default, limits nothing.
+
+- A refusal names the model, what to use instead and where the owner can open it, in Russian and English. It is an HTTP 400 with the code `POOL_MODEL_NOT_OPEN`, which clients do not repeat. It does not pause the account, count as its error or move the chat to another one.
+- The page lists recent refusals. **Allow this chat** opens the model for that chat only, for 1, 4 or 24 hours. A client that names no chat gets it for its key. The permission ends by itself or with **Close now**, lasts over a reload and is written to the journal. A response that has begun is never cut off.
+- `bb pool models [--json]` shows the lists, the open permissions and the refusals. It changes nothing.
+- This keeps agents from spending on the wrong model by mistake. It does not hold off an agent that sets out to get around it: BB does not tell a command run by an agent from the page of the owner. See [the README](README.md#models-without-approval).
+- While a list is set for Codex, requests to a connected external Codex pool are refused, because Pooler does not read the model there.
+
+**An error of Pooler on the Messages path of OpenCode Go now has the form that its clients read.**
+
 ## 0.4.208
 
 **Prepared for the way newer versions of BB look for the pool.** From the 0.52.2 preview on, `bb harness` no longer calls `account-pool.v1.route`. It looks for the service `account-pool/route`, which BB accepts only from a plugin written for its new API. Without it the rows **Claude through Account Pooler** and **ChatGPT through Account Pooler** are missing. Pooler now answers a small companion plugin, `account-pool-route`, that provides this service.

@@ -40,6 +40,7 @@ import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueFor
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
+import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, modelClosedText, type ModelAccess } from "./model-access.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
@@ -188,6 +189,8 @@ interface HubOptions {
   /** The last catalogs, for issued clients. Without it each of their reads goes to the provider. */
   catalogMemory?: CatalogMemory;
   onClientLimit?: (event: ClientLimitEvent) => void;
+  /** The models that the owner has opened. Without it all of them are open. */
+  modelAccess?: Pick<ModelAccess, "limited" | "closed">;
   getSettings: () => AccountPoolConfig;
   /** Where requests with the access of an account may go. */
   upstreamHosts: UpstreamHosts;
@@ -1577,7 +1580,7 @@ export class AccountPoolHub {
     const unpacking = this.largeRequests.unpacking(hostId, reading);
     let parsed;
     try {
-      const outline = modelRulesApply(adapter.provider)
+      const outline = modelRulesApply(adapter.provider) || this.options.modelAccess?.limited(adapter.provider)
         ? await outlinePacked(body, request.headers.get("content-encoding"), { ...unpacking, signal: reading }) : undefined;
       parsed = adapter.parseRequest(body, request.headers, request, outline);
     } catch (error) {
@@ -1614,6 +1617,9 @@ export class AccountPoolHub {
       return response;
     };
     this.observe(trace,{event:'request'});
+    // Before an account is chosen: the refusal says nothing about the accounts, and nothing leaves the server.
+    const closed = this.closedModelResponse(adapter, request, parsed.model, { threadId, client: hostId });
+    if (closed) return result(closed);
     // BB falls back to its local catalog on 404. Only the machine's initial
     // catalog request qualifies, and only when project policy excludes every
     // enabled account. No account selection or upstream credential is needed.
@@ -3632,6 +3638,15 @@ export class AccountPoolHub {
     return adapter.errorResponse(status, message, headers, request);
   }
 
+  /** The owner has limited the models of this provider, and the one of this request is not among them. */
+  private closedModelResponse(adapter: ProviderAdapter, request: Request, model: string | null | undefined, caller: { threadId: string | null; client: string }): Response | null {
+    // Catalogs and the settings of a client name no model and spend nothing.
+    if (["GET", "HEAD"].includes(request.method) && !isModelRequest(request, adapter.provider)) return null;
+    const open = this.options.modelAccess?.closed(adapter.provider, model, caller);
+    return open ? this.errorResponse(adapter, request, MODEL_CLOSED_STATUS, modelClosedText(adapter.upstreamName, adapter.provider, model, open),
+      { "x-bb-pool-error": MODEL_CLOSED_CODE }) : null;
+  }
+
   /** The account a manual choice or an enforced session pin names is one the rules keep off this model. That is
    * a conflict to report, never an account to switch to silently; it names no account but the caller's choice. */
   private modelRuleConflictResponse(adapter: ProviderAdapter, request: Request, model: string | null, reason: ModelRuleReason): Response {
@@ -3917,6 +3932,7 @@ export function createHub(options: {
   clientUsage?: HubOptions["clientUsage"];
   catalogMemory?: HubOptions["catalogMemory"];
   onClientLimit?: HubOptions["onClientLimit"];
+  modelAccess?: HubOptions["modelAccess"];
   getSettings: () => AccountPoolConfig;
   /** By default the providers' own servers and what the settings name at the start. */
   upstreamHosts?: UpstreamHosts;
@@ -4051,6 +4067,7 @@ export function createHub(options: {
     clientUsage: options.clientUsage,
     catalogMemory: options.catalogMemory,
     onClientLimit: options.onClientLimit,
+    modelAccess: options.modelAccess,
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,
     admitPlugin: options.admitPlugin,
