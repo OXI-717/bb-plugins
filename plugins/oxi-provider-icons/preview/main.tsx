@@ -4,7 +4,7 @@ import type { ComponentType } from "react";
 // The real registration loop from app.tsx runs at import time against the
 // aliased preview shim, so every captured mark below is a real component.
 import "../app.js";
-import { registeredProviderIcons } from "./sdk.js";
+import { publishedProviderIcons } from "./sdk.js";
 
 interface PreviewRow {
   id: string;
@@ -20,6 +20,9 @@ const REGISTRY_ROWS: PreviewRow[] = [
   { id: "acp-opencode-go", name: "OpenCode Go" },
   { id: "acp-opencode-zai", name: "Z.ai" },
   { id: "acp-opencode-neuraldeep", name: "NeuralDeep" },
+  // From the setting, see EXTRA_ICONS in sdk.tsx.
+  { id: "acp-demo-direct", name: "Demo direct" },
+  { id: "acp-demo-pooled", name: "Demo pooled" },
 ];
 
 // Deliberately not claimed: builtins and unknown ids keep the host artwork.
@@ -37,7 +40,7 @@ const theme = params.get("theme") === "dark" ? "dark" : "light";
 const pane = Number(params.get("pane")) || null;
 document.documentElement.classList.toggle("dark", theme === "dark");
 
-const registrations = registeredProviderIcons();
+const registrations = await publishedProviderIcons();
 
 function resolveMark(
   providerId: string,
@@ -257,7 +260,7 @@ function PreviewPage() {
   return (
     <main style={pane ? { maxWidth: `${pane}px` } : undefined}>
       <Toolbar />
-      <h2>Model picker drawer — live-DOM replica, 12 provider tabs</h2>
+      <h2>Model picker drawer — live-DOM replica, 14 provider tabs</h2>
       <p className="hint">
         Drawer <code>flex min-h-0 flex-col p-0 w-max min-w-64 max-w-80 flex-1
         overflow-y-hidden</code> with the host&apos;s inline{" "}
