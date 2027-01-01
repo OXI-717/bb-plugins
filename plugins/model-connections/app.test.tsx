@@ -460,7 +460,7 @@ describe("repository link", () => {
       get: (_, key: string) => (options: { component: React.ComponentType<Record<string, unknown>> }) =>
         views.set(key, options.component),
     });
-    (plugin as unknown as (app: unknown) => void)({ slots });
+    (plugin as unknown as (app: unknown) => void)({ slots, composer: { customize: () => {} } });
     const View = views.get(slot)!;
     const props = {
       navPanel: { subPath: "" },
@@ -523,7 +523,7 @@ describe("thread header button", () => {
         if (slot === "experimental_threadHeaderAction") Header = registration.component;
       },
     });
-    (plugin as unknown as (app: unknown) => void)({ slots });
+    (plugin as unknown as (app: unknown) => void)({ slots, composer: { customize: () => {} } });
     if (!Header) throw Error("the header button is not registered");
     return render(<Wrapper><Header threadId="thread-one" projectId="project" isCompactViewport={isCompactViewport} /></Wrapper>);
   }

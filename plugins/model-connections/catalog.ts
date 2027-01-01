@@ -43,6 +43,18 @@ const signInProblems: Readonly<Record<string, DetailCode>> = {
   expired: "reloginRequired",
   unsupported_version: "updateRequired",
 };
+const marks: Readonly<Record<string, string>> = {
+  kimi: "K",
+  zai: "GLM",
+  "opencode-go": "Go",
+  devin: "D",
+  cursor: "↗",
+};
+/** A short mark for a pooled connection that BB draws with its general tool icon. */
+export function markOf(id: string, logoUrl: string | null, icon: string): string | null {
+  const key = pooledRoutes[id];
+  return !logoUrl && icon === "Toolbox" && key ? (marks[key] ?? null) : null;
+}
 export function classifyConnections(
   providers: CatalogProvider[],
   states: ReadonlyMap<string, string>,
@@ -97,13 +109,6 @@ export function classifyConnections(
     if (state === "not_installed") detailCode = "notInstalled";
     else if (local) detailCode = signInProblems[state] ?? detailCode;
     if (!p.available) detailCode = "connectionUnavailable";
-    const marks: Record<string, string> = {
-      kimi: "K",
-      zai: "GLM",
-      "opencode-go": "Go",
-      devin: "D",
-      cursor: "↗",
-    };
     rows.push({
       ...p,
       group: local ? "local" : "pool",
@@ -114,8 +119,7 @@ export function classifyConnections(
         (onServer ? !!modelCount : local ? state === "ready" : !!configured),
       detail: copy.ru.details[detailCode],
       detailCode,
-      mark:
-        !p.logoUrl && p.icon === "Toolbox" && key ? (marks[key] ?? null) : null,
+      mark: markOf(p.id, p.logoUrl, p.icon),
     });
   }
   return rows;

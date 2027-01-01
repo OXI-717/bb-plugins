@@ -1,8 +1,12 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { classifyConnections, type CatalogProvider } from "../catalog";
 import { copy } from "../copy";
 const state = new URLSearchParams(location.search).get("state");
+const poolDelay = Number(new URLSearchParams(location.search).get("pool-delay") ?? 150);
 const hidden = new Set<string>();
+let favorites: { providerId: string; model: string; name: string }[] = [
+  { providerId: "codex", model: "codex-model-1", name: "Codex Model 1" },
+];
 // "slow-pool": the pool did not answer in time.
 // "server": the thread itself has no machine. "signed-out": its engine offers no models yet.
 const providers: CatalogProvider[] = [
@@ -75,7 +79,17 @@ const snapshot = () => ({
 });
 const rpc = {
   call: async (method: string, input: Record<string, unknown>) => {
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) =>
+      setTimeout(resolve, method === "catalog" ? poolDelay : 150),
+    );
+    if (method === "picker")
+      return { hostId: "host-example", environmentId: "environment-example", projectId: "project-example", currentProviderId: "codex", hidden: [...hidden], favorites, groups: null };
+    if (method === "favorite") {
+      const item = input.favorite as (typeof favorites)[number];
+      favorites = favorites.filter((other) => other.model !== item.model);
+      if (input.starred) favorites.push(item);
+      return { ok: true };
+    }
     if (method === "catalog") {
       if (state === "loading") return new Promise(() => {});
       if (state === "error") throw Error("Synthetic connection failure");
@@ -100,6 +114,42 @@ export const useBbNavigate = () => ({
   toThread: () => {},
   openThreadPanel: () => true,
 });
+// The message field that the list beside the composer writes to.
+let selection = { providerId: "codex", model: "codex-model-1" };
+export const useComposer = () => {
+  const [value, setValue] = useState(selection);
+  return {
+    scope: { kind: "thread", threadId: "thread-example" },
+    selection: value,
+    setSelection: async (next: typeof selection) => {
+      setValue((selection = next));
+      return next;
+    },
+    experimental_openPopup: () => true,
+    experimental_closePopup: () => true,
+  };
+};
+const sdk = {
+  providers: {
+    models: async ({ providerId }: { providerId: string }) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const name = providers.find((p) => p.id === providerId)?.name ?? providerId;
+      return {
+        modelLoadError: null,
+        models: [1, 2, 3].map((n) => ({
+          model: `${providerId}-model-${n}`,
+          displayName: `${name} Model ${n}`,
+        })),
+      };
+    },
+  },
+};
+export const useSdk = () => sdk;
+const directory = {
+  status: "ready",
+  providers: providers.map(({ name, icon, ...p }) => ({ ...p, displayName: name, icon: { glyph: icon } })),
+};
+export const experimental_useProviders = () => directory;
 // The two BB icons of the repository link, drawn as BB draws them.
 const artwork: Record<string, { d: string; line?: boolean }[]> = {
   GithubLogo: [{ d: "M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943" }],

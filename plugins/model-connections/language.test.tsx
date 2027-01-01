@@ -227,7 +227,7 @@ function renderHeader(isCompactViewport: boolean) {
       },
     },
   );
-  (plugin as unknown as (app: unknown) => void)({ slots });
+  (plugin as unknown as (app: unknown) => void)({ slots, composer: { customize: () => {} } });
   if (!Header) throw Error("the header button is not registered");
   return render(
     <Header
