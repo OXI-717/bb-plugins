@@ -323,6 +323,32 @@
       },
       "category": "agents-and-providers",
       "overview": "Lets agents work in a browser where you are already signed in. You choose the browser profile for each project or thread; without one, agents get no browser tools. Agents get no tools for saved passwords or payment cards. Needs [BrowserOS](https://github.com/browseros-ai/BrowserOS) running on one of your BB machines.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
+    },
+    {
+      "id": "account-pool-route",
+      "displayName": "OXI Account Pool Route",
+      "description": "Connects bb harness to OXI Account Pool. Needed on BB 0.52.2 and newer.",
+      "author": {
+        "name": "OXI",
+        "github": "OXI-717"
+      },
+      "tags": [
+        "agents",
+        "accounts"
+      ],
+      "icon": {
+        "url": "./icons/account-pool.svg"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/OXI-717/bb-plugins.git",
+          "subdir": "plugins/account-pool-route",
+          "range": "^0.1.0",
+          "tagPrefix": "account-pool-route/"
+        }
+      },
+      "category": "agents-and-providers",
+      "overview": "Connects bb harness to OXI Account Pool. You need it on BB 0.52.2 and newer if bb harness uses Claude or ChatGPT through the pool. On BB 0.52.1 it changes nothing, so you can install it before the update. There is nothing to set up, and it keeps no keys: accounts, projects and limits stay with the pool.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     }
   ]
 }
