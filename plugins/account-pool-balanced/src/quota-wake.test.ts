@@ -171,6 +171,45 @@ it('names the end of the schedule pause when a window resets at night', async ()
   expect([refused.code, refused.text.includes(opens(NOW + 47 * HOUR))]).toEqual(['POOL_QUOTA_EXHAUSTED', true]);
 });
 
+it('names the next allowed day of a schedule', async () => {
+  const f = await pool();
+  // NOW is a Monday. The five hours reset at 22:00, after the end of the only allowed day.
+  const account = await f.add('mondays', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + 12 * HOUR });
+  await f.accounts.setPolicy(account.id, { enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
+    schedule: { timeZone: 'UTC', intervals: [{ days: [1], start: '09:00', end: '18:00' }] } });
+  expect(said(await f.send())).toBe(`${share(90, 50)} ${opens(NOW + 167 * HOUR)}`);
+});
+
+it('names the moment at which the cap of a reserve has grown enough', async () => {
+  const f = await pool();
+  const account = await f.add('reserve', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + HOUR, sevenDayUtilization: 0.7, sevenDayResetAt: NOW + 84 * HOUR });
+  await f.accounts.setRole(account.id, 'reserve');
+  const at = Date.parse(/Opens: (\S+Z)\./.exec((await f.send()).text)![1]!);
+  const need: QuotaNeed = { provider: 'claude', projectId: 'project', family: 'other', exempt: false, accountIds: [account.id] };
+  expect(at).toBeGreaterThan(NOW + HOUR);
+  expect(at).toBeLessThan(NOW + 84 * HOUR);
+  expect(await f.hub.quotaAvailableAt(need, at, at)).toBe(at);
+  expect(await f.hub.quotaAvailableAt(need, at - MINUTE, at - MINUTE)).toBeNull();
+});
+
+it('takes no time from a denial that names none', async () => {
+  const f = await pool();
+  await f.add('denied', { fiveHourUtilization: 0.6, fiveHourResetAt: NOW + HOUR, codexUsageEvidence: {
+    source: 'usage', observedAt: NOW, allowed: false, limitReached: true, primary: 'present', secondary: 'present' } });
+  const { text } = await f.send();
+  expect(text).toContain('Opening time unknown.');
+  expect(text).not.toContain('Opens:');
+});
+
+it('answers at once when the reset is years away', async () => {
+  const f = await pool();
+  const far = Date.parse('2099-01-01T00:00:00Z');
+  await f.add('far', { sevenDayUtilization: 1, sevenDayResetAt: far });
+  const read = vi.spyOn(f.quotas, 'get');
+  expect((await f.send()).text).toContain(opens(far));
+  expect(read.mock.calls.length).toBeLessThan(40);
+});
+
 it.each([
   ['an unknown reset', { fiveHourUtilization: 0.9, fiveHourResetAt: null }, 90],
   ['an unknown reset next to a known one', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + HOUR, sevenDayUtilization: 0.95, sevenDayResetAt: null }, 95],

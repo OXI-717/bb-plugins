@@ -90,6 +90,7 @@ import type {
   ImportedCodexCredentials,
 } from "./credentials.js";
 import {
+  capOpensAt,
   capStanding,
   drainOpensAt,
   gateMembership,
@@ -3715,33 +3716,44 @@ export class AccountPoolHub {
     return this.quotaOpening(need, await this.options.accounts.list(), from ?? this.options.now(), until)?.at ?? null;
   }
 
-  /** The same moment with the account that opens then. Without `until` it looks as far as the last reset or step it knows. */
-  private quotaOpening(need: QuotaNeed, all: readonly Account[], now: number, until?: number): { at: number; account: Account } | null {
-    const settings = this.options.getSettings();
-    const accounts = all.filter(account => account.provider === need.provider && need.accountIds.includes(account.id));
+  /** The account that opens first, and when. Every account is judged by itself, as in the selection. */
+  private quotaOpening(need: QuotaNeed, all: readonly Account[], now: number, until = Number.POSITIVE_INFINITY): { at: number; account: Account } | null {
+    let first: { at: number; account: Account } | null = null;
+    for (const account of all) {
+      if (account.provider !== need.provider || !need.accountIds.includes(account.id)) continue;
+      const at = this.openingMoments(need, account, now, until).find(at => this.eligibleEntries(need.provider, need.projectId, [account],
+        need.family, at, need.purpose, false, need.exempt).eligible.some(({ quota }) => (quota.heldUntil ?? 0) <= at));
+      if (at !== undefined && (first === null || at < first.at)) first = { at, account };
+    }
+    return first;
+  }
+
+  /** The moments at which an account may open, in order. */
+  private openingMoments(need: QuotaNeed, account: Account, now: number, until: number): number[] {
+    const settings = this.options.getSettings(), quota = this.options.quotas.get(account.id);
     const moments = new Set([now]);
-    for (const account of accounts) {
-      const quota = this.options.quotas.get(account.id);
-      for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
-        ...quota.limitWindows.map(window => window.resetAt)]) if (at) moments.add(at);
-      const member = budgetAccount(account, settings);
-      for (let at = now, step = 0; step < 12; step++) {
-        const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
-        if (!change || change <= at) break;
-        moments.add(at = change);
-      }
-      // A window may reset while the schedule is closed.
-      for (const from of [...moments]) for (const at of scheduleOpenings(account.policy, from)) moments.add(at);
+    for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
+      ...quota.limitWindows.map(window => window.resetAt)]) if (at && at > now) moments.add(at);
+    const member = budgetAccount({ ...account, role: projectRole(account, need.projectId) }, settings);
+    for (let at = now, step = 0; step < 12; step++) {
+      const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
+      if (!change || change <= at) break;
+      moments.add(at = change);
     }
-    const last = until ?? Math.max(...moments);
-    // The opening of a reserve has no stored moment, and it stays open until a reset. After a day an hour is close enough.
-    for (let at = now + QUOTA_SCAN_MS; at <= last; at += at - now < 86_400_000 ? QUOTA_SCAN_MS : 4 * QUOTA_SCAN_MS) moments.add(at);
-    for (const at of [...moments].filter(at => at >= now && at <= last).sort((left, right) => left - right)) {
-      const open = this.eligibleEntries(need.provider, need.projectId, accounts, need.family, at, need.purpose, false, need.exempt)
-        .eligible.find(({ quota }) => (quota.heldUntil ?? 0) <= at);
-      if (open) return { at, account: open.account };
+    // A cap grows until the reset, and a window may reset while the schedule is closed.
+    for (const from of [...moments]) {
+      const grown = capOpensAt(member, quota, from, { restDays: settings.restDays, offsetMinutes: -new Date(from).getTimezoneOffset() });
+      if (grown !== null) moments.add(grown);
     }
-    return null;
+    for (const from of [...moments]) for (let day = 0; day < 8; day++) {
+      const open = scheduleOpenings(account.policy, from + day * 86_400_000).filter(at => scheduleAllows(account.policy, at));
+      if (open.length === 0) continue;
+      moments.add(Math.min(...open));
+      break;
+    }
+    // With a limit, look in between as well. A refusal has none: its reset may be years away.
+    if (Number.isFinite(until)) for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
+    return [...moments].filter(at => at <= until).sort((left, right) => left - right);
   }
 
   private noEligibleResponse(
