@@ -135,11 +135,11 @@ empty list, the default, limits nothing.
   `error.code`. Clients do not repeat it. Rely on the code; the text may change.
 - The page lists recent refusals with the chat, the model and the time. **Allow this chat**
   opens that model for that chat for 1, 4 or 24 hours. For a client that names no chat, such
-  as one with an issued key, the permission belongs to the key and ends when the key is revoked.
+  as one with an issued key, the permission belongs to the key and its project, and ends when the key is revoked.
   It also ends by itself or with **Close now**. A response that has begun goes on to its end.
   The next request is refused, and so is one that still waits for a place.
 - `bb pool models --json` prints `providers`, `grants` (`provider`, `model`, `threadId` or
-  `client`, `grantedAt`, `expiresAt`) and `refusals`. Times are in milliseconds since 1970.
+  `client` with `projectId`, `grantedAt`, `expiresAt`) and `refusals`. Times are in milliseconds since 1970.
   The command only reads. Changes of the lists and permissions are in `bb pool journal`.
 
 The setting exists for Claude, Codex, Kimi, Z.AI, OpenCode Go, NeuralDeep and Grok. Pooler

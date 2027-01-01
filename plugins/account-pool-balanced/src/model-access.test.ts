@@ -4,8 +4,8 @@ import type { ModelPair } from "./model-access-wire.js";
 
 const HOUR = 3_600_000;
 const FLASH = "deepseek-v4.1-flash";
-const CHAT = { threadId: "thread-one", client: "host-one" }, KEY = { threadId: null, client: "external_laptop" };
-const pair = (model: string, threadId: string | null = CHAT.threadId, client: string | null = null): ModelPair => ({ provider: "opencode-go", model, threadId, client });
+const CHAT = { threadId: "thread-one", client: "host-one", projectId: "project-one" }, KEY = { threadId: null, client: "external_laptop", projectId: null };
+const pair = (model: string, threadId: string | null = CHAT.threadId, client: string | null = null): ModelPair => ({ provider: "opencode-go", model, threadId, client, projectId: null });
 
 beforeEach(() => { vi.useFakeTimers({ now: Date.UTC(2030, 0, 1, 12) }); });
 afterEach(() => { vi.useRealTimers(); });
@@ -108,14 +108,23 @@ describe("a model opened by the owner", () => {
     access.closed("opencode-go", "glm-5.3", KEY);
     await access.grant({ ...pair("glm-5.3", null, KEY.client), hours: 1 });
     expect(access.closed("opencode-go", "glm-5.3", KEY)).toBeNull();
-    expect(access.closed("opencode-go", "glm-5.3", { threadId: null, client: "external_other" })).toEqual([FLASH]);
+    expect(access.closed("opencode-go", "glm-5.3", { ...KEY, client: "external_other" })).toEqual([FLASH]);
     // A chat is never covered by a key.
-    expect(access.closed("opencode-go", "glm-5.3", { threadId: "thread-one", client: KEY.client })).toEqual([FLASH]);
+    expect(access.closed("opencode-go", "glm-5.3", { ...KEY, threadId: "thread-one" })).toEqual([FLASH]);
+  });
+
+  it("is open for one project of a machine, each of which has a key of its own", async () => {
+    const { access } = await limited();
+    const one = { threadId: null, client: "host-one", projectId: "project-one" };
+    access.closed("opencode-go", "glm-5.3", one);
+    await access.grant({ ...pair("glm-5.3", null, "host-one"), projectId: "project-one", hours: 1 });
+    expect(access.closed("opencode-go", "glm-5.3", one)).toBeNull();
+    for (const projectId of ["project-two", null]) expect(access.closed("opencode-go", "glm-5.3", { ...one, projectId })).toEqual([FLASH]);
   });
 
   it("is closed with the key it was given to, for good", async () => {
     const { access, storage, saved } = await limited();
-    for (const caller of [KEY, { threadId: null, client: "external_other" }]) {
+    for (const caller of [KEY, { ...KEY, client: "external_other" }]) {
       access.closed("opencode-go", "glm-5.3", caller);
       access.closed("opencode-go", "mimo-v2.6-pro", caller);
       await access.grant({ ...pair("glm-5.3", null, caller.client), hours: 24 });

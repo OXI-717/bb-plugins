@@ -1180,7 +1180,9 @@ export function createAccountPoolPlugin(
       const report = modelAccess.report();
       const ids = [...new Set([...report.grants, ...report.refusals].flatMap(({ threadId }) => threadId ?? []))];
       const named = await Promise.all(ids.map(async id => [id, await chatTitle(id)] as const));
-      return { ...report, titles: Object.fromEntries(named.flatMap(([id, title]) => title === null ? [] : [[id, title]])) };
+      const keyed = [...report.grants, ...report.refusals].some(({ projectId }) => projectId !== null);
+      const projects = keyed ? await bb.sdk.projects.list({ includePersonal: true, signal: AbortSignal.timeout(3_000) }).catch(() => []) : [];
+      return { ...report, titles: Object.fromEntries([...named.flatMap(([id, title]) => title === null ? [] : [[id, title]]), ...projects.map(({ id, name }) => [id, name])]) };
     };
     const modelOwner: ModelOwnerActions = {
       view: modelView,

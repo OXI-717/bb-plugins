@@ -40,7 +40,7 @@ import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueFor
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
-import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, modelClosedText, type ModelAccess } from "./model-access.js";
+import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, modelClosedText, type ModelAccess, type ModelCaller } from "./model-access.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
@@ -1618,7 +1618,7 @@ export class AccountPoolHub {
     };
     this.observe(trace,{event:'request'});
     // Before an account is chosen: the refusal says nothing about the accounts, and nothing leaves the server.
-    const closedModel = () => this.closedModelResponse(adapter, request, parsed.model, { threadId, client: hostId });
+    const closedModel = () => this.closedModelResponse(adapter, request, parsed.model, { threadId, client: hostId, projectId });
     const closed = closedModel();
     if (closed) return result(closed);
     /** And again when it is sent: the owner may have closed the model while the request waited. */
@@ -3643,7 +3643,7 @@ export class AccountPoolHub {
   }
 
   /** The owner has limited the models of this provider, and the one of this request is not among them. */
-  private closedModelResponse(adapter: ProviderAdapter, request: Request, model: string | null | undefined, caller: { threadId: string | null; client: string }): Response | null {
+  private closedModelResponse(adapter: ProviderAdapter, request: Request, model: string | null | undefined, caller: ModelCaller): Response | null {
     // Catalogs and the settings of a client name no model and spend nothing.
     if (["GET", "HEAD"].includes(request.method) && !isModelRequest(request, adapter.provider)) return null;
     const open = this.options.modelAccess?.closed(adapter.provider, model, caller);

@@ -233,7 +233,7 @@ export async function checks(page, {name, expect}, check) {
     check(await allow.count() === 0, 'an opened model still stands among the refusals');
     await close.click();
     await close.waitFor({state: 'detached'});
-    await visible(models.getByText('ключ laptop', {exact: false}));
+    await visible(models.getByText('ключ laptop · Example project', {exact: false}));
     await models.evaluate(element => element.scrollIntoView({block: 'center', behavior: 'instant'}));
     return;
   }

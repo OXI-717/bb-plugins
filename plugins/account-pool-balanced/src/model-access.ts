@@ -19,7 +19,9 @@ const savedModelsSchema = z.record(z.string(), openModelsInputSchema.shape.model
 
 interface Storage { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> }
 
-const pairKey = ({ provider, model, threadId, client }: ModelPair) => JSON.stringify([provider, model, threadId, client]);
+const pairKey = ({ provider, model, threadId, client, projectId }: ModelPair) => JSON.stringify([provider, model, threadId, client, projectId]);
+/** Whoever sends a request. `client` is the machine or the name of an issued key. */
+export interface ModelCaller { threadId: string | null; client: string; projectId: string | null }
 
 /** The id as the provider knows it. OpenCode also writes the provider in front of it. */
 export function bareModel(provider: PoolProvider, model: string): string {
@@ -49,14 +51,15 @@ export class ModelAccess {
   limited(provider: PoolProvider): boolean { return this.open.has(provider); }
 
   /** Null: the request may go on. Otherwise the models that may be used instead. `model` is what the request names, if anything. */
-  closed(provider: PoolProvider, model: string | null | undefined, caller: { threadId: string | null; client: string }): readonly string[] | null {
+  closed(provider: PoolProvider, model: string | null | undefined, caller: ModelCaller): readonly string[] | null {
     const open = this.open.get(provider);
     if (!open) return null;
     const bare = model == null ? null : bareModel(provider, model);
     if (bare !== null && open.includes(bare)) return null;
     // The owner has nothing to open when the request names no model.
     if (bare === null || !MODEL_ID.test(bare)) return open;
-    const pair = { provider, model: bare, threadId: caller.threadId, client: caller.threadId === null ? caller.client : null };
+    const pair: ModelPair = { provider, model: bare, ...caller.threadId === null ? { threadId: null, client: caller.client, projectId: caller.projectId }
+      : { threadId: caller.threadId, client: null, projectId: null } };
     if (this.active(this.grants.get(pairKey(pair)))) return null;
     this.note(pair);
     return open;
@@ -134,7 +137,7 @@ export class ModelAccess {
     // The map goes from the oldest refusal to the newest.
     this.refusals.set(key, { ...pair, count: (known?.count ?? 0) + 1, lastAt: this.now() });
     if (!known) {
-      const own = [...this.refusals].filter(([, row]) => row.threadId === pair.threadId && row.client === pair.client);
+      const own = [...this.refusals].filter(([, row]) => row.threadId === pair.threadId && row.client === pair.client && row.projectId === pair.projectId);
       if (own.length > MAX_REFUSALS_OF_ONE) this.refusals.delete(own[0]![0]);
       else if (this.refusals.size > MAX_REFUSALS) this.refusals.delete(this.refusals.keys().next().value!);
     }

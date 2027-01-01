@@ -468,7 +468,7 @@ function formatJournal(entries: readonly AdminJournalEntry[]): string {
 }
 
 function formatModels({ providers, grants, refusals }: ModelAccessReport): string {
-  const who = ({ threadId, client }: ModelPair) => threadId ?? client ?? "-", time = (at: number) => new Date(at).toISOString();
+  const who = ({ threadId, client, projectId }: ModelPair) => threadId ?? [client, projectId].filter(Boolean).join(" "), time = (at: number) => new Date(at).toISOString();
   return [
     "Models without approval:",
     ...providers.length ? providers.map(({ provider, models }) => `  ${provider}\t${models.join(", ")}`) : ["  No limits: all models are open."],

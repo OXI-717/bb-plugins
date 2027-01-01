@@ -22,8 +22,10 @@ const pairShape = {
   threadId: z.string().min(1).max(200).nullable(),
   /** The key that sent the request. Null when a chat is named. */
   client: z.string().min(1).max(200).nullable(),
+  /** The project of that key: on one machine each project has a key of its own. Null for a chat, which names its project itself. */
+  projectId: z.string().min(1).max(200).nullable(),
 };
-export const modelPairSchema = z.object(pairShape).strict().refine(pair => (pair.threadId === null) !== (pair.client === null));
+export const modelPairSchema = z.object(pairShape).strict().refine(pair => pair.threadId === null ? pair.client !== null : pair.client === null && pair.projectId === null);
 export type ModelPair = z.infer<typeof modelPairSchema>;
 
 export const modelGrantSchema = z.object({ ...pairShape, grantedAt: z.number(), expiresAt: z.number() }).strict();
@@ -39,7 +41,7 @@ export const modelAccessReportSchema = z.object({
 }).strict();
 export type ModelAccessReport = z.infer<typeof modelAccessReportSchema>;
 
-/** For the page: the same with the titles of the chats. */
+/** For the page: the same with the titles of the chats and the names of the projects. */
 export const modelAccessViewSchema = modelAccessReportSchema.extend({ titles: z.record(z.string(), z.string()) }).strict();
 export type ModelAccessView = z.infer<typeof modelAccessViewSchema>;
 

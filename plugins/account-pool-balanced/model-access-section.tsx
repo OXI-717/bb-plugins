@@ -12,8 +12,8 @@ export interface ModelAccessActions {
 
 /** Shown before "Show all". */
 const SHORT_LIST = 5;
-const pairOf = ({ provider, model, threadId, client }: ModelPair): ModelPair => ({ provider, model, threadId, client });
-const keyOf = (pair: ModelPair) => JSON.stringify([pair.model, pair.threadId, pair.client]);
+const pairOf = ({ provider, model, threadId, client, projectId }: ModelPair): ModelPair => ({ provider, model, threadId, client, projectId });
+const keyOf = (pair: ModelPair) => JSON.stringify([pair.model, pair.threadId, pair.client, pair.projectId]);
 
 /** The models of one provider that need no approval, and what the owner opens beyond them. */
 export function ModelAccessSection({ provider, title, view, actions, errorText, exactTime, relative }: {
@@ -38,7 +38,8 @@ export function ModelAccessSection({ provider, title, view, actions, errorText, 
   const listed = draft === null ? [] : draft.text.split(/[\s,]+/u).filter(Boolean);
   const wrong = listed.find(model => !MODEL_ID.test(model));
   const save = async () => { if (await run(() => actions.setOpen({ provider, models: listed, expected: draft!.expected }))) setDraft(null); };
-  const who = ({ threadId, client }: ModelPair) => threadId === null ? t.key((client ?? "").replace(/^external_/u, "")) : view.titles[threadId] ?? threadId;
+  const who = ({ threadId, client, projectId }: ModelPair) => threadId !== null ? view.titles[threadId] ?? threadId
+    : [t.key((client ?? "").replace(/^external_/u, "")), projectId && (view.titles[projectId] ?? projectId)].filter(Boolean).join(" · ");
 
   return <section aria-label={`${t.title}: ${title}`} className="min-w-0 space-y-3 border-t border-border py-3 text-sm">
     <div className="flex flex-wrap items-start justify-between gap-2">

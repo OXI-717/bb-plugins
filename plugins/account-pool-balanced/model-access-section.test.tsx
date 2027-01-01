@@ -8,13 +8,13 @@ import type { ModelAccessView, ModelRefusal } from "./src/model-access-wire.js";
 afterEach(() => { cleanup(); localStorage.clear(); });
 
 const refusal = (model: string, threadId: string | null = "thread-one", client: string | null = null): ModelRefusal =>
-  ({ provider: "opencode-go", model, threadId, client, count: 1, lastAt: 1 });
+  ({ provider: "opencode-go", model, threadId, client, projectId: client && "project-one", count: 1, lastAt: 1 });
 const VIEW: ModelAccessView = {
   providers: [{ provider: "opencode-go", models: ["example-flash"] }, { provider: "zai", models: ["foreign-list"] }],
-  grants: [{ provider: "opencode-go", model: "example-pro", threadId: "thread-two", client: null, grantedAt: 1, expiresAt: 2 },
-    { provider: "zai", model: "foreign-grant", threadId: "thread-two", client: null, grantedAt: 1, expiresAt: 2 }],
+  grants: [{ provider: "opencode-go", model: "example-pro", threadId: "thread-two", client: null, projectId: null, grantedAt: 1, expiresAt: 2 },
+    { provider: "zai", model: "foreign-grant", threadId: "thread-two", client: null, projectId: null, grantedAt: 1, expiresAt: 2 }],
   refusals: [{ ...refusal("example-large"), count: 3 }, refusal("example-large", null, "external_laptop"), { ...refusal("foreign-refusal"), provider: "zai" }],
-  titles: { "thread-one": "Сверка документов" },
+  titles: { "thread-one": "Сверка документов", "project-one": "Demo" },
 };
 function show(view = VIEW) {
   const actions = { setOpen: vi.fn(async () => {}), grant: vi.fn(async () => {}), revoke: vi.fn(async () => {}) };
@@ -30,24 +30,24 @@ describe("models without approval on the page", () => {
     const opened = within(screen.getByRole("list", { name: "Открыто вами" })), refused = within(screen.getByRole("list", { name: "Недавние отказы" }));
     expect(opened.getByText("thread-two · до time 2")).toBeTruthy();
     expect(refused.getByText("Сверка документов · ago 1 · 3 раза")).toBeTruthy();
-    expect(refused.getByText("ключ laptop · ago 1")).toBeTruthy();
+    expect(refused.getByText("ключ laptop · Demo · ago 1")).toBeTruthy();
     expect(ui.container.textContent).not.toMatch(/foreign/);
   });
 
   it("opens a refused model for its chat or key and for the chosen time", async () => {
     const { actions, button } = show();
     fireEvent.click(button("Разрешить example-large: Сверка документов"));
-    await waitFor(() => expect(actions.grant).toHaveBeenCalledWith({ provider: "opencode-go", model: "example-large", threadId: "thread-one", client: null, hours: 1 }));
-    await waitFor(() => expect(button("Разрешить example-large: ключ laptop").hasAttribute("disabled")).toBe(false));
+    await waitFor(() => expect(actions.grant).toHaveBeenCalledWith({ provider: "opencode-go", model: "example-large", threadId: "thread-one", client: null, projectId: null, hours: 1 }));
+    await waitFor(() => expect(button("Разрешить example-large: ключ laptop · Demo").hasAttribute("disabled")).toBe(false));
     fireEvent.change(screen.getByRole("combobox", { name: "Открыть на" }), { target: { value: "24" } });
-    fireEvent.click(button("Разрешить example-large: ключ laptop"));
-    await waitFor(() => expect(actions.grant).toHaveBeenLastCalledWith({ provider: "opencode-go", model: "example-large", threadId: null, client: "external_laptop", hours: 24 }));
+    fireEvent.click(button("Разрешить example-large: ключ laptop · Demo"));
+    await waitFor(() => expect(actions.grant).toHaveBeenLastCalledWith({ provider: "opencode-go", model: "example-large", threadId: null, client: "external_laptop", projectId: "project-one", hours: 24 }));
   });
 
   it("closes an open model at once", async () => {
     const { actions, button } = show();
     fireEvent.click(button("Закрыть сейчас example-pro: thread-two"));
-    await waitFor(() => expect(actions.revoke).toHaveBeenCalledWith({ provider: "opencode-go", model: "example-pro", threadId: "thread-two", client: null }));
+    await waitFor(() => expect(actions.revoke).toHaveBeenCalledWith({ provider: "opencode-go", model: "example-pro", threadId: "thread-two", client: null, projectId: null }));
   });
 
   it("saves a changed list against the one it began with, and keeps the text when that fails", async () => {

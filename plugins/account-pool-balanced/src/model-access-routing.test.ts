@@ -37,6 +37,7 @@ async function setup(provider: PoolProvider = "opencode-go") {
     sdk: {
       hosts: { list: async () => [makeHostResponse({ id: "host-one" })] },
       system: { providerStates: async () => ({ providers: [] }) },
+      projects: { list: async () => [{ id: "project-one", name: "Example project" }] },
       threads: {
         events: { list: async () => [] },
         get: async ({ threadId }) => ({ ...makeThreadResponse({ id: threadId, title: `Chat ${threadId}`, providerId: "acp-opencode-go", projectId: "project-one" }), environment: { hostId: "host-one" } }) as never,
@@ -70,8 +71,8 @@ async function setup(provider: PoolProvider = "opencode-go") {
     expect((await cli("client", "add", name, "--output", output)).exitCode).toBe(0);
     return (await readFile(output, "utf8")).trim();
   };
-  const chat = async (threadId: string) => {
-    const env = await harness.behavior.resolveProviderEnv("acp-opencode-go", { threadId, projectId: "project-one", hostId: "host-one" });
+  const chat = async (threadId: string | null, projectId = "project-one") => {
+    const env = await harness.behavior.resolveProviderEnv("acp-opencode-go", { threadId, projectId, hostId: "host-one" });
     return env.find(entry => entry.name === "OPENCODE_API_KEY")!.value as string;
   };
   const send = async (token: string, model: string | undefined, route = CHAT_PATH, method = "POST") => {
@@ -161,7 +162,7 @@ describe("the owner opens a refused model", () => {
     expect(await f.send(one, "glm-5.3")).toMatchObject(CLOSED);
     const seen = await f.call("models.access", null);
     expect(seen).toMatchObject({ refusals: [{ provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null, count: 1 }], titles: { "thread-one": "Chat thread-one" } });
-    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null };
+    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null, projectId: null };
     await f.call("models.grant", { ...pair, hours: 4 });
     expect((await f.send(one, "glm-5.3")).status).toBe(200);
     expect(await f.send(one, "mimo-v2.6-pro")).toMatchObject(CLOSED);
@@ -182,7 +183,7 @@ describe("the owner opens a refused model", () => {
     await f.config({ maxConcurrentRequestsPerAccount: 1 });
     await f.limit([FLASH]);
     await f.send(token, "glm-5.3");
-    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null };
+    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null, projectId: null };
     await f.call("models.grant", { ...pair, hours: 1 });
     const release = f.hold();
     const running = f.send(token, "glm-5.3");
@@ -203,7 +204,7 @@ describe("the owner opens a refused model", () => {
     expect(await f.send(laptop, "glm-5.3")).toMatchObject(CLOSED);
     const { refusals } = await f.call("models.access", null);
     expect(refusals).toMatchObject([{ threadId: null, client: "external_laptop", model: "glm-5.3" }]);
-    await f.call("models.grant", { provider: "opencode-go", model: "glm-5.3", threadId: null, client: "external_laptop", hours: 1 });
+    await f.call("models.grant", { provider: "opencode-go", model: "glm-5.3", threadId: null, client: "external_laptop", projectId: null, hours: 1 });
     expect((await f.send(laptop, "glm-5.3")).status).toBe(200);
     expect(await f.send(other, "glm-5.3")).toMatchObject(CLOSED);
     // A new key of the same name is another client.
@@ -211,11 +212,23 @@ describe("the owner opens a refused model", () => {
     expect(await f.send(await f.key("laptop"), "glm-5.3")).toMatchObject(CLOSED);
   });
 
+  it("for one project when a machine sends a request without a chat", async () => {
+    const f = await setup(), one = await f.chat(null), two = await f.chat(null, "project-two");
+    await f.limit([FLASH]);
+    for (const token of [one, two]) expect(await f.send(token, "glm-5.3")).toMatchObject(CLOSED);
+    const { refusals, titles } = await f.call("models.access", null);
+    expect(titles).toEqual({ "project-one": "Example project" });
+    expect(refusals.map(row => [row.client, row.projectId]).sort()).toEqual([["host-one", "project-one"], ["host-one", "project-two"]]);
+    await f.call("models.grant", { provider: "opencode-go", model: "glm-5.3", threadId: null, client: "host-one", projectId: "project-one", hours: 1 });
+    expect((await f.send(one, "glm-5.3")).status).toBe(200);
+    expect(await f.send(two, "glm-5.3")).toMatchObject(CLOSED);
+  });
+
   it("on the page only: no plugin may, and the command shows but does not change", async () => {
     const f = await setup(), token = await f.chat("thread-one");
     await f.limit([FLASH]);
     await f.send(token, "glm-5.3");
-    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null };
+    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null, projectId: null };
     for (const [method, input] of [["models.access", null], ["models.grant", { ...pair, hours: 1 }], ["models.revoke", pair], ["models.setOpen", { provider: "opencode-go", models: [], expected: [FLASH] }]] as const)
       await expect(f.call(method, input, { kind: "plugin", pluginId: "synthetic-plugin" }), method).rejects.toThrow(PoolManagementLocked);
     for (const argv of [["models", "grant", "glm-5.3"], ["models", "--allow", "glm-5.3"], ["config", "set", "openModels", "glm-5.3"]])
@@ -235,7 +248,7 @@ describe("the owner opens a refused model", () => {
     const f = await setup(), token = await f.chat("thread-one");
     await f.limit([FLASH]);
     await f.send(token, "glm-5.3");
-    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null };
+    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null, projectId: null };
     await f.call("models.grant", { ...pair, hours: 24 });
     await f.call("models.revoke", pair);
     const { entries } = JSON.parse((await f.cli("journal", "--json")).stdout!) as { entries: Array<{ action: string }> };
