@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { z } from "zod";
 import {
   accountCapSchema, accountPolicySchema, accountProjectsSchema, accountRefSchema,
-  accountRoleSchema, modelRulesSchema, providerSchema, routingStrategySchema,
+  accountRoleSchema, MODEL_ID, modelRulesSchema, providerSchema, routingStrategySchema,
   weeklyBudgetSchema, weeklyRuleSchema,
   type Account, type AccountPoolConfig, type PoolProvider,
 } from "./contracts.js";
@@ -40,6 +40,7 @@ export const adminJournalActionSchema = z.enum([
   "native.work-gateway", "native.attest-stopped", "native.release-uncertain", "native.update-callers",
   "native.update-priority-reserve", "native.set-egress", "native.move-thread", "native.executor-enabled", "native.executor-autopilot", "native.pause", "native.resume",
   "native.connect-machine", "native.login", "native.repair",
+  "models.open", "models.grant", "models.revoke",
   "google-ultra.login", "google-ultra.logout", "google-ultra.project",
 ]);
 export type AdminJournalAction = z.infer<typeof adminJournalActionSchema>;
@@ -76,7 +77,8 @@ const FIELD_SCHEMAS = {
   enabled: z.boolean(), role: accountRoleSchema, priority: z.number().int(),
   order: z.array(accountRefSchema).max(128), projects: accountProjectsSchema.nullable(),
   cap: accountCapSchema, weeklyBudget: weeklyBudgetSchema.nullable(), policy: accountPolicySchema.nullable(),
-  modelRules: modelRulesSchema, drainOnce: z.boolean(), drainAllProjects: z.boolean(),
+  modelRules: modelRulesSchema, openModels: z.array(z.string().regex(MODEL_ID)).max(64), model: z.string().regex(MODEL_ID),
+  grantHours: z.number().int().min(1).max(24), drainOnce: z.boolean(), drainAllProjects: z.boolean(),
   autopilotAllowed: z.boolean(), routingEnabled: z.boolean(),
   vpnOnlyProviders: z.array(providerSchema).max(providerSchema.options.length),
   vpnGuardEnabled: z.boolean(), vpnStatusFile: z.string().min(1).max(256).nullable(),
@@ -206,6 +208,8 @@ function pickInputFields(action: AdminJournalAction, input: Record<string, unkno
   if (action === "account.add" && input.source && typeof input.source === "object") out.sourceKind = (input.source as { kind?: unknown }).kind;
   if (action === "thread.switch-account" || action === "native.move-thread") out.selectedAccountId = input.accountId ?? null;
   if ((action === "remote.codex-set" || action === "remote.subscription-set") && typeof input.url === "string") out.remoteUrl = input.url;
+  if (action === "models.open") out.openModels = input.models;
+  if (action === "models.grant") out.grantHours = input.hours;
   if (action === "native.update-account" && input.executor && typeof input.executor === "object") {
     const ex = input.executor as { id?: unknown; enabled?: unknown; autopilotAllowed?: unknown };
     out.executorId = ex.id;
@@ -328,7 +332,7 @@ export class AdminJournal {
       const action: AdminJournalAction = method === "config.set"
         ? (weekly ? "config.weekly-rule" : configKeys.length > 0 && configKeys.every(k => k === "vpnOnlyProviders" || k === "vpnGuardEnabled") ? "config.vpn-only" : "config.set")
         : Array.isArray(declared) ? declared[0]! : declared;
-      const targetId = cleanId(input.accountId ?? (input.id && input.version ? `${input.id}:${input.version}` : null) ?? input.id ?? input.threadId ?? input.machine ?? input.acceptanceId ?? input.executorId);
+      const targetId = cleanId(input.accountId ?? (input.id && input.version ? `${input.id}:${input.version}` : null) ?? input.id ?? input.threadId ?? input.client ?? input.machine ?? input.acceptanceId ?? input.executorId);
       const { prevAccount, before, nativeTarget } = await this.readContext(action, targetId, method === "config.set", configKeys, weekly?.provider ?? null);
       const provider: PoolProvider | null = weekly?.provider ?? parseProvider(input.provider) ?? prevAccount?.provider ??
         (action.startsWith("native.") ? "agy" : method.startsWith("codex") || method.startsWith("remote") ? "codex" : method.startsWith("grok") ? "grok" : method.startsWith("login") ? "claude" : null);
@@ -351,7 +355,9 @@ export class AdminJournal {
         : action === "account.weekly-budget" && acc ? { weeklyBudget: acc.weeklyBudget ?? null }
         : { ...pickInputFields(action, input), ...(acc && action === "account.add" ? { kind: acc.kind, label: acc.label } : {}), ...(res?.mode ? { releaseMode: res.mode } : {}) };
       // A move succeeds only from the expected account, so that one is where the chat came from.
-      const from = action === "native.move-thread" ? pickInputFields(action, { accountId: input.expectedAccountId }) : before;
+      const from = action === "native.move-thread" ? pickInputFields(action, { accountId: input.expectedAccountId })
+        // The list is changed only from the expected one.
+        : action === "models.open" ? pickInputFields(action, { models: input.expected }) : before;
       this.record({ action, provider: finalProvider, targetId: finalTarget, outcome: "ok", before: from, after });
     });
   }

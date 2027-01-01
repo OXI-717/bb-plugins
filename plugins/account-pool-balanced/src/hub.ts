@@ -40,6 +40,7 @@ import { AccountAuthorizationRequiredError, mountedPathSuffix, oauthSecretDueFor
 import { createVpnPolicy, VpnRequiredError } from "./vpn-policy.js";
 import { isRecoverableAccessError } from "./recoverable-access.js";
 import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./project-policy.js";
+import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, modelClosedText, type ModelAccess, type ModelCaller } from "./model-access.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
@@ -188,6 +189,8 @@ interface HubOptions {
   /** The last catalogs, for issued clients. Without it each of their reads goes to the provider. */
   catalogMemory?: CatalogMemory;
   onClientLimit?: (event: ClientLimitEvent) => void;
+  /** The models that the owner has opened. Without it all of them are open. */
+  modelAccess?: Pick<ModelAccess, "limited" | "closed">;
   getSettings: () => AccountPoolConfig;
   /** Where requests with the access of an account may go. */
   upstreamHosts: UpstreamHosts;
@@ -294,8 +297,8 @@ class QuotaReachedDenied extends ClientPolicyDenied {}
 
 class UpstreamAddressDenied extends ClientPolicyDenied {}
 
-/** A plugin has lost what it had when its request began. */
-class PluginRefused extends ClientPolicyDenied {
+/** What the request had when it began is gone: the access of its plugin, or its model is closed now. */
+class AccessWithdrawn extends ClientPolicyDenied {
   constructor(readonly response: Response) { super(); }
 }
 
@@ -803,8 +806,8 @@ export class AccountPoolHub {
       ({ projectId } = plugin);
       recheckPlugin = async () => {
         const now = await this.admitPlugin(adapter, request, principal);
-        if (now instanceof Response) throw new PluginRefused(now);
-        if (now.projectId !== projectId) throw new PluginRefused(this.errorResponse(adapter, request, 503,
+        if (now instanceof Response) throw new AccessWithdrawn(now);
+        if (now.projectId !== projectId) throw new AccessWithdrawn(this.errorResponse(adapter, request, 503,
           "Проект плагина изменился во время обработки запроса, повторите запрос / The project of the plugin changed while the request was being routed; retry the request.",
           {"x-bb-pool-error":"POOL_PLUGIN_PROJECT_CHANGED","retry-after":"1"}));
       };
@@ -1577,7 +1580,7 @@ export class AccountPoolHub {
     const unpacking = this.largeRequests.unpacking(hostId, reading);
     let parsed;
     try {
-      const outline = modelRulesApply(adapter.provider)
+      const outline = modelRulesApply(adapter.provider) || this.options.modelAccess?.limited(adapter.provider)
         ? await outlinePacked(body, request.headers.get("content-encoding"), { ...unpacking, signal: reading }) : undefined;
       parsed = adapter.parseRequest(body, request.headers, request, outline);
     } catch (error) {
@@ -1614,6 +1617,12 @@ export class AccountPoolHub {
       return response;
     };
     this.observe(trace,{event:'request'});
+    // Before an account is chosen: the refusal says nothing about the accounts, and nothing leaves the server.
+    const closedModel = () => this.closedModelResponse(adapter, request, parsed.model, { threadId, client: hostId, projectId });
+    const closed = closedModel();
+    if (closed) return result(closed);
+    /** And again when it is sent: the owner may have closed the model while the request waited. */
+    const assertModelOpen = () => { const now = closedModel(); if (now) throw new AccessWithdrawn(now); };
     // BB falls back to its local catalog on 404. Only the machine's initial
     // catalog request qualifies, and only when project policy excludes every
     // enabled account. No account selection or upstream credential is needed.
@@ -1979,7 +1988,7 @@ export class AccountPoolHub {
               secret,
               adapter,
               trace, attempt, route,
-              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,threadId,ownBody:sent!==body,wire:parsed.wire,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,allowUnknownResetProbe:allowHeldProbe,retry,
+              {catalog,background,catalogTrace,entryCheck,client,checkEnrollment,purpose,projectId,threadId,ownBody:sent!==body,wire:parsed.wire,family,freeTier,accountScope,credential,quotaException,egressRetry,assertModelRule,assertModelOpen,allowUnknownResetProbe:allowHeldProbe,retry,
                 health: adapter.provider==='codex' && projectId && model && MODEL_ID.test(model) && (threadReplay || accountScope)
                   ? {projectId,model,breakerReserve:detour && attempt===1,enforce:threadReplay && portable && (detour || reserveAllowed(selected.account.id)) && attempt===1}
                   : undefined,
@@ -2025,7 +2034,7 @@ export class AccountPoolHub {
               break;
             }
             if (error instanceof ClientPolicyDenied) {
-              if (error.quotaAccount || error instanceof UpstreamAddressDenied || error instanceof PluginRefused) throw error;
+              if (error.quotaAccount || error instanceof UpstreamAddressDenied || error instanceof AccessWithdrawn) throw error;
               failure = {status:403,message:"No enabled account is allowed for this client purpose.",headers:{"x-bb-pool-error":"POOL_ACCOUNT_POLICY"}};
               break;
             }
@@ -2350,7 +2359,7 @@ export class AccountPoolHub {
           (purpose !== "autopilot" || error.quotaAccount.autopilotAllowed)) {
         return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException()));
       }
-      if (error instanceof PluginRefused) return result(error.response);
+      if (error instanceof AccessWithdrawn) return result(error.response);
       if (error instanceof UpstreamAddressDenied) return result(this.errorResponse(adapter, request, 403,
         `Адрес ${adapter.upstreamName} в настройках пула не принят, запрос не отправлен / The address of ${adapter.upstreamName} in the pool settings is not accepted, the request was not sent.`,
         {"x-bb-pool-error":"POOL_UPSTREAM_ADDRESS"}));
@@ -3198,7 +3207,7 @@ export class AccountPoolHub {
     secret: AccountSecret,
     adapter: ProviderAdapter,
     trace: Trace, attempt: number, route:AccountRoute,
-    admission: {wire:RequestWire|undefined;catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;threadId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
+    admission: {wire:RequestWire|undefined;catalog:boolean;background:boolean;catalogTrace?:CatalogTrace;entryCheck?:Promise<void>;client?:ClientAdmission;checkEnrollment?:()=>Promise<void>;quotaException: () => boolean;purpose?:"autopilot";projectId:string|null;threadId:string|null;ownBody:boolean;family:ModelFamily;freeTier?:boolean;accountScope?:ClientAccountScope;credential?:string|null;egressRetry:{used:boolean};assertModelRule?:(accounts:readonly Account[])=>void;assertModelOpen:()=>void;allowUnknownResetProbe?:(accountId:string,quota:AccountQuota)=>boolean;retry:{reason?:Observation['retry_skip_reason']};health?:{projectId:string;model:string;enforce:boolean;breakerReserve:boolean};requireAssignedRoute:boolean;deadline:number;onQueued?:()=>void;onDispatch?:()=>void},
     signal: AbortSignal, lifetimes: readonly AbortSignal[],
     replayPrelude?: { deadline: number },
   ): Promise<UpstreamResult> {
@@ -3378,6 +3387,7 @@ export class AccountPoolHub {
               if (!current.some(entry => entry.account.id === account.id))
                 throw new ClientPolicyDenied(admission.accountScope ? accounts.find(a => a.id === account.id && scopedProvider(a.provider)) : undefined);
               admission.assertModelRule?.(accounts);
+              if (!upstreamStarted) admission.assertModelOpen();
               // Metadata serialization can outlast admission: never start new work after its deadline.
               if (this.options.now() >= deadline) throw new AdmissionUnavailable("POOL_QUEUE_TIMEOUT");
               // Snapshot acquisition is asynchronous: another response may have set a hold.
@@ -3630,6 +3640,15 @@ export class AccountPoolHub {
 
   private errorResponse(adapter: ProviderAdapter, request: Request, status: number, message: string, headers?: HeadersInit): Response {
     return adapter.errorResponse(status, message, headers, request);
+  }
+
+  /** The owner has limited the models of this provider, and the one of this request is not among them. */
+  private closedModelResponse(adapter: ProviderAdapter, request: Request, model: string | null | undefined, caller: ModelCaller): Response | null {
+    // Catalogs and the settings of a client name no model and spend nothing.
+    if (["GET", "HEAD"].includes(request.method) && !isModelRequest(request, adapter.provider)) return null;
+    const open = this.options.modelAccess?.closed(adapter.provider, model, caller);
+    return open ? this.errorResponse(adapter, request, MODEL_CLOSED_STATUS, modelClosedText(adapter.upstreamName, adapter.provider, model, open),
+      { "x-bb-pool-error": MODEL_CLOSED_CODE }) : null;
   }
 
   /** The account a manual choice or an enforced session pin names is one the rules keep off this model. That is
@@ -3917,6 +3936,7 @@ export function createHub(options: {
   clientUsage?: HubOptions["clientUsage"];
   catalogMemory?: HubOptions["catalogMemory"];
   onClientLimit?: HubOptions["onClientLimit"];
+  modelAccess?: HubOptions["modelAccess"];
   getSettings: () => AccountPoolConfig;
   /** By default the providers' own servers and what the settings name at the start. */
   upstreamHosts?: UpstreamHosts;
@@ -4051,6 +4071,7 @@ export function createHub(options: {
     clientUsage: options.clientUsage,
     catalogMemory: options.catalogMemory,
     onClientLimit: options.onClientLimit,
+    modelAccess: options.modelAccess,
     isMachineToken: options.isMachineToken,
     isHostEnrolled: options.isHostEnrolled,
     admitPlugin: options.admitPlugin,

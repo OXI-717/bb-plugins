@@ -102,7 +102,7 @@ describe("the Pooler page", () => {
     const data = fixture("providers");
     const call = (method: string) => () => { const error = fail[method]?.(); if (error) throw error; return (data as Record<string, any>)[method]; };
     const slot = renderSlot(app.settingsSections[0]!, {}, { rpc: Object.fromEntries(
-      ["status.get", "native.accounts", "config.get", "codexResets.status", "egress.status", "projects.list", "native.egress", "native.accountChats", "native.waitingChats"].map(method => [method, call(method)])) });
+      ["status.get", "native.accounts", "config.get", "models.access", "codexResets.status", "egress.status", "projects.list", "native.egress", "native.accountChats", "native.waitingChats"].map(method => [method, call(method)])) });
     const google = () => within(document.getElementById("pool-provider-agy")!);
     // Ages of readings go on by themselves; everything else has to stay as it was.
     const text = () => slot.container.textContent!.replace(/через [^·]*?мин|\d+ мин назад/g, "");

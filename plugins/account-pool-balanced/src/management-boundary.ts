@@ -29,6 +29,7 @@ export const clientOnlyRpcMethods: ReadonlySet<string> = new Set([
   'egress.scopeAccept', 'egress.scopeRevoke', 'egress.registerProxy',
   'native.addAccount', 'native.egress', 'native.setEgress', 'native.moveThread',
   'journal.list',
+  'models.access', 'models.setOpen', 'models.grant', 'models.revoke',
   'googleUltra.status', 'googleUltra.loginStart', 'googleUltra.loginProgress', 'googleUltra.loginSubmit', 'googleUltra.loginCancel',
   'googleUltra.setProject', 'googleUltra.logout',
   'agyAccounts.status', 'agyAccounts.connect', 'agyAccounts.check', 'agyAccounts.repair',
