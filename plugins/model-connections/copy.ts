@@ -43,6 +43,8 @@ const ru = {
   groups: {
     local: "Локальные подключения",
     pool: "Pooler",
+    here: "Прямо в этом чате",
+    child: "Дочерним чатом",
   },
   loading: "Загрузка…",
   noMatchingConnections: "Нет подходящих подключений",
@@ -54,6 +56,8 @@ const ru = {
   hideInChooser: "Скрыть только в этом выборщике",
   applyHint: "Изменение не прервёт текущий ответ.",
   otherEngineHint: "Другой движок продолжит работу в новом треде.",
+  childChatHint:
+    "Этот движок работает в дочернем чате на машине. Создайте его здесь или попросите harness.",
   serverHint:
     "Движок работает на сервере BB и не занимает машину. Рабочая среда в форме создания для него только подсказка.",
   speedModeHint:
@@ -141,6 +145,8 @@ const en: Copy = {
   groups: {
     local: "Local connections",
     pool: "Pooler",
+    here: "In this chat",
+    child: "As a child chat",
   },
   loading: "Loading…",
   noMatchingConnections: "No matching connections",
@@ -152,6 +158,8 @@ const en: Copy = {
   hideInChooser: "Hide in this chooser only",
   applyHint: "This change will not interrupt the current response.",
   otherEngineHint: "A different engine will continue the work in a new thread.",
+  childChatHint:
+    "This engine works in a child chat on a machine. Create it here or ask the harness.",
   serverHint:
     "This engine runs on the BB server and does not occupy a machine. For it, the environment in the creation form is only a hint.",
   speedModeHint:

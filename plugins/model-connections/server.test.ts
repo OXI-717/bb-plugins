@@ -5,6 +5,7 @@ import {
   makeHostResponse,
 } from "@get-bb/plugin-sdk/testing";
 import { randomUUID } from "node:crypto";
+import { pooledRoutes } from "./catalog";
 import plugin from "./server";
 import { z } from "zod";
 import { catalogOutput } from "./contract";
@@ -141,6 +142,29 @@ describe("model connections RPC", () => {
     await expect(f.harness.behavior.callRpc("create", input)).rejects.toThrow("Подключение изменилось");
     expect(f.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
   });
+  it.each([["current pool", true], ["pool without NeuralDeep", false]])(
+    "keeps every pooled route through the check of the pool answer: %s", async (_name, sendsNeuralDeep) => {
+      const f = await setup();
+      const ids = Object.keys(pooledRoutes);
+      const keys = [...new Set(Object.values(pooledRoutes))].filter((key) => sendsNeuralDeep || key !== "neuraldeep");
+      f.harness.sdk.stub("providers.list", async () =>
+        ids.map((id) => ({ id, displayName: id, available: true, logoUrl: null, icon: { glyph: "Bot" } })));
+      f.harness.sdk.stub("system.providerStates", async () => ({
+        providers: ids.map((providerId) => ({ providerId, status: "ready" })),
+      }));
+      f.harness.sdk.stub("plugins.callRpc", async (raw: unknown) => {
+        const { method, outputSchema } = z
+          .object({ method: z.string(), outputSchema: z.custom<z.ZodType>() }).parse(raw);
+        return outputSchema.parse(method === "thread.account" ? { state: "unobserved" } : {
+          routing: Object.fromEntries(keys.map((key) => [key, true])),
+          accounts: keys.map((provider) => ({ provider, enabled: true })),
+        });
+      });
+      const { connections } = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { threadId: "thread-one" }));
+      const closed = connections.filter((row) => row.group !== "pool" || !row.selectable).map((row) => [row.id, row.detailCode]);
+      expect(connections).toHaveLength(ids.length);
+      expect(closed).toEqual(sendsNeuralDeep ? [] : [["acp-opencode-neuraldeep", "routeDisabled"]]);
+    });
   it("marks the external route unavailable for another machine or a missing credential", async () => {
     for (const [hostId, configured] of [["other", true], ["host-one", false]] as const) {
       const f = await setup({ pin: { hostId, projectId: "project-one" }, configured });

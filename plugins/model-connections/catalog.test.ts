@@ -43,6 +43,25 @@ describe("connection grouping", () => {
       ["acp-oxi-cursor", "pool"],
     ]);
   });
+  it("lists NeuralDeep with the pool and never as a local connection", () => {
+    const row = (routing: Record<string, boolean>, enabled: boolean) =>
+      classifyConnections(
+        [provider("acp-opencode-neuraldeep", "NeuralDeep")],
+        new Map([["acp-opencode-neuraldeep", "ready"]]),
+        { routing, accounts: [{ provider: "neuraldeep", enabled }] },
+        [],
+        null,
+      )[0]!;
+    expect(row({ neuraldeep: true }, true)).toMatchObject({
+      group: "pool", selectable: true, detailCode: "viaPool",
+    });
+    expect(row({ neuraldeep: true }, false)).toMatchObject({
+      group: "pool", selectable: false, detailCode: "noEnabledAccounts",
+    });
+    expect(row({ neuraldeep: false }, true)).toMatchObject({
+      group: "pool", selectable: false, detailCode: "routeDisabled",
+    });
+  });
   it("does not offer confirmed missing Pi or unknown local auth as usable", () => {
     const rows = classifyConnections(
       [provider("pi"), provider("acp-grok")],
