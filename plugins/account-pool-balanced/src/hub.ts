@@ -1692,7 +1692,7 @@ export class AccountPoolHub {
           !this.options.getSettings().pinnedFailover && this.eligibleEntries(adapter.provider, projectId,
             accounts.filter(a => a.id !== pinnedRouteAccountId && candidateIds.has(a.id)),
             family, this.options.now(), purpose, freeTier, exempt, client?.reserve).eligible.length > 0;
-        return this.noEligibleResponse(candidates, family, adapter, projectId, request, threadId, purpose, exempt,
+        return this.noEligibleResponse(candidates, family, adapter, projectId, request, threadId, purpose, exempt, isPluginPrincipal(hostId),
           blockedByPin ? (threadId !== null && accountScope === undefined ? "thread" : "external") : undefined);
       };
       if (pinnedRouteAccountId !== null && !this.options.getSettings().pinnedFailover && !candidateIds.has(pinnedRouteAccountId))
@@ -2357,7 +2357,7 @@ export class AccountPoolHub {
           inClientScope(error.quotaAccount.id, accountScope) && error.quotaAccount.enabled &&
           !error.quotaAccount.draft && projectTier(error.quotaAccount, projectId) !== null &&
           (purpose !== "autopilot" || error.quotaAccount.autopilotAllowed)) {
-        return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException()));
+        return result(this.noEligibleResponse([error.quotaAccount], family, adapter, projectId, request, threadId, purpose, quotaException(), isPluginPrincipal(hostId)));
       }
       if (error instanceof AccessWithdrawn) return result(error.response);
       if (error instanceof UpstreamAddressDenied) return result(this.errorResponse(adapter, request, 403,
@@ -3745,6 +3745,7 @@ export class AccountPoolHub {
     threadId: string | null,
     purpose: "autopilot" | undefined,
     exempt: boolean,
+    plugin: boolean,
     blockedByPin?: "thread" | "external",
   ): Response {
     const refusal = (status: number, code: string, message: string, pinnedReason: string) => {
@@ -3869,7 +3870,8 @@ export class AccountPoolHub {
     } else if (providerSpent) {
       details += " Дата сброса неизвестна / Reset date unknown.";
     }
-    const status = openCodeQuota ? 400 : 403;
+    // So does bb harness, which reaches the pool as a plugin.
+    const status = openCodeQuota || (plugin && quotaBlocked) ? 400 : 403;
     return refusal(status, reason, message + details, pinnedReason + details);
   }
 

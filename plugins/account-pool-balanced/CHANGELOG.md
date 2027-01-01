@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.210
+
+**A chat of `bb harness` now learns at once that the quota in Pooler is spent.** Pooler answered with HTTP 403 and the error type `api_error`. The harness repeated the request three times and then told the person to sign in again, although the sign-in was good.
+
+- A request of a plugin that is refused for quota now gets an HTTP 400 with the error type `invalid_request_error`, which is not repeated. This is for `POOL_QUOTA_THRESHOLD` and `POOL_QUOTA_EXHAUSTED`, for Claude and Codex.
+- The text is the same as before. It names the share used, the threshold and the time of the reset.
+- Nothing changes for other clients, and plugins get the other refusals, such as one for a project, as before.
+
 ## 0.4.209
 
 **The owner can now decide which models of a provider are used freely.** The Pooler page has a new setting, **Models without approval**, for Claude, Codex, Kimi, Z.AI, OpenCode Go, NeuralDeep and Grok. It is a list of exact model ids. Every other model of that provider is refused before an account is chosen and before anything leaves the server. An empty list, the default, limits nothing.
