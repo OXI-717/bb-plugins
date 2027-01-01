@@ -1,17 +1,17 @@
 {
   "name": "bb-plugin-oxi-provider-icons",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Draw local theme-aware marks for OXI agent providers in BB's model picker and provider usage rows.",
+  "description": "Recognizable icons for agent providers in BB's model picker, with a pool badge and your own extra icons.",
   "engines": {
     "bb": ">=0.50.1",
     "bbPluginSdk": ">=0.6.157 <0.7.0"
   },
   "bb": {
     "name": "OXI Provider Icons",
-    "description": "Draw local theme-aware marks for OXI agent providers in BB's model picker and provider usage rows.",
+    "description": "Recognizable icons for agent providers in BB's model picker, with a pool badge and your own extra icons.",
     "branding": {
       "icon": "Palette"
     },

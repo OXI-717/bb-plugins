@@ -275,7 +275,7 @@
         "url": "./icons/oxi-provider-icons.svg"
       },
       "displayName": "OXI Provider Icons",
-      "description": "Draw local theme-aware marks for OXI agent providers in BB's model picker and provider usage rows.",
+      "description": "Recognizable icons for agent providers in BB's model picker, with a pool badge and your own extra icons.",
       "author": {
         "name": "OXI",
         "github": "OXI-717"
@@ -288,12 +288,12 @@
         "git": {
           "url": "https://github.com/OXI-717/bb-plugins.git",
           "subdir": "plugins/oxi-provider-icons",
-          "range": "^0.1.4",
+          "range": "^0.2.0",
           "tagPrefix": "oxi-provider-icons/"
         }
       },
       "category": "themes-and-appearance",
-      "overview": "Gives the agent providers of an OXI setup their own icons in the model picker and the usage view, so you can tell similar entries apart. BB's own icons stay as they are. The icons follow the light or dark theme. There is nothing to set up.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
+      "overview": "Gives the agent providers of an OXI setup their own icons in the model picker and the usage view. Providers behind the account pool carry a small P badge, so the pool and a direct sign-in look different. In the settings you can add letters or a ready icon for any other provider. Icons follow the theme.\n\nFull stack recipes, documentation & issues — star on GitHub if useful: [OXI-717/bb-plugins](https://github.com/OXI-717/bb-plugins)\n"
     },
     {
       "id": "oxi-browser",
