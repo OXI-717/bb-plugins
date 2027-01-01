@@ -1,0 +1,223 @@
+.mc-picker-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.mc-picker-button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+/* BB draws the frame and the surface around it. */
+.mc-picker {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: min(28rem, 60dvh);
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+.mc-picker * {
+  box-sizing: border-box;
+}
+.mc-picker ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mc-picker h3 {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.mc-picker p {
+  margin: 0;
+}
+.mc-picker-head {
+  display: flex;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  padding: 0.6rem;
+}
+.mc-picker-head .mc-search {
+  flex: 1;
+  min-width: 0;
+}
+.mc-picker-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+.mc-picker-list,
+.mc-picker-models {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.4rem;
+}
+.mc-picker:not(.mc-two-panes)[data-view="models"] .mc-picker-list {
+  display: none;
+}
+.mc-two-panes:not([data-view="results"]) .mc-picker-list {
+  flex: 0 0 45%;
+  border-right: 1px solid var(--border);
+}
+.mc-two-panes .mc-picker-back {
+  display: none;
+}
+.mc-picker-group + .mc-picker-group,
+.mc-picker .mc-unavailable {
+  margin-top: 0.6rem;
+}
+.mc-picker-group h3 {
+  padding: 0.35rem 0.5rem;
+  color: var(--muted-foreground);
+}
+.mc-picker-group h3 span {
+  font-weight: 400;
+}
+.mc-pick {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 0.5rem;
+}
+.mc-pick:has([aria-current]) {
+  background: var(--muted);
+}
+/* A touch screen would leave the color on the row touched last. */
+@media (hover: hover) {
+  .mc-pick:hover {
+    background: var(--muted);
+  }
+}
+.mc-pick-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.5rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mc-pick-main:disabled {
+  cursor: default;
+}
+.mc-pick-main:disabled,
+.mc-blocked .mc-brand,
+.mc-blocked strong {
+  opacity: 0.55;
+}
+/* The state of a row comes later, so it may not change the height of the row. */
+.mc-pick-main[data-provider] strong,
+.mc-pick-main[data-provider] small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-open {
+  color: var(--muted-foreground);
+}
+.mc-star {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.mc-star[aria-pressed="true"] {
+  color: var(--foreground);
+}
+.mc-picker .mc-button {
+  flex-shrink: 0;
+}
+.mc-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.25rem 0.5rem 0.5rem;
+}
+.mc-pane-head small {
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.mc-new-chat {
+  margin: 0 0.25rem 0.5rem !important;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.45rem;
+  background: var(--muted);
+  font-size: 0.8rem;
+}
+.mc-picker .mc-empty {
+  padding: 0.5rem;
+}
+.mc-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-shrink: 0;
+  min-height: 3rem;
+  padding: 0.4rem 0.75rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+.mc-picker-foot.mc-error {
+  color: var(--destructive);
+}
+.mc-picker button:focus-visible,
+.mc-picker input:focus-visible,
+.mc-picker summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  /* Below 16 px iOS zooms the page into a focused field. */
+  .mc-picker .mc-search {
+    font-size: 1rem;
+  }
+  .mc-picker .mc-button {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+}
+@media (max-width: 767px) {
+  .mc-picker {
+    height: 70dvh;
+  }
+  .mc-picker-button span {
+    display: none;
+  }
+}
+.mc-picker[data-view="results"] .mc-picker-group + .mc-picker-group {
+  margin-top: 0;
+}

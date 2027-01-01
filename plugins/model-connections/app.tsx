@@ -5,7 +5,6 @@ import {
   useBbNavigate,
   experimental_ProviderModelPicker as ModelPicker,
   experimental_NewThreadComposer as NewThreadComposer,
-  experimental_ProviderIcon as ProviderIcon,
   experimental_Icon as Icon,
   type ExperimentalProviderModelPickerValue as Selection,
   type PluginThreadHeaderActionProps,
@@ -13,15 +12,18 @@ import {
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { z } from "zod";
+import { Brand } from "./brand";
 import type { contract, catalogOutput, rowSchema } from "./contract";
 import { copy, type Copy } from "./copy";
 import { requestIdFor, completeRequestId } from "./creation-id";
 import { LanguageSwitch } from "./language-switch";
 import { useCompactHeader } from "./narrow-header";
+import { ModelPopup, PickerButton, PICKER_POPUP } from "./picker";
 import { connectionDetail, serverText } from "./server-text";
 import { readUiLanguage } from "./ui-language";
 import { useCopy, useUiLanguage } from "./use-copy";
 import "./app.css";
+import "./picker.css";
 
 type Catalog = z.infer<typeof catalogOutput>;
 type Row = z.infer<typeof rowSchema>;
@@ -178,21 +180,7 @@ export function ConnectionsPanel({
         onClick={() => select(row)}
         aria-pressed={selectedId === row.id}
       >
-        <span className="mc-brand" aria-hidden="true">
-          {row.mark ? (
-            <span className="mc-mark">{row.mark}</span>
-          ) : (
-            <ProviderIcon
-              providerKind="agent"
-              provider={{
-                id: row.id,
-                logoUrl: row.logoUrl,
-                icon: { glyph: row.icon },
-              }}
-              className="mc-icon"
-            />
-          )}
-        </span>
+        <Brand id={row.id} mark={row.mark} logoUrl={row.logoUrl} icon={row.icon} />
         <span className="mc-row-copy">
           <strong>{row.name}</strong>
           <small>
@@ -497,6 +485,19 @@ function HeaderButton({ isCompactViewport }: PluginThreadHeaderActionProps) {
   );
 }
 export default definePluginApp((app) => {
+  app.composer.customize({
+    id: "models",
+    // An editor of a queued message has no choice of model of its own.
+    scopes: ["thread", "new-thread"],
+    actions: [{ id: "models", component: PickerButton }],
+    experimental_popups: [
+      {
+        id: PICKER_POPUP,
+        label: copy[readUiLanguage()].picker.open,
+        component: ModelPopup,
+      },
+    ],
+  });
   app.slots.experimental_threadHeaderAction({
     id: "models",
     title: "OXI Model Connections",
