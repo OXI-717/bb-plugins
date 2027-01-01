@@ -132,7 +132,7 @@ empty list, the default, limits nothing.
 - The check comes before the choice of an account, so a refusal does not pause an account,
   count as its error or move the chat. Model catalogs stay readable.
 - The answer is an HTTP 400 with `x-bb-pool-error: POOL_MODEL_NOT_OPEN` and the same value in
-  `error.code`. Clients do not repeat it. Rely on the code; the text may change.
+  `error.code`; its `error.type` is `invalid_request_error`. Clients do not repeat it. Rely on the code; the text may change.
 - The page lists recent refusals with the chat, the model and the time. **Allow this chat**
   opens that model for that chat for 1, 4 or 24 hours. For a client that names no chat, such
   as one with an issued key, the permission belongs to the key and its project, and ends when the key is revoked.

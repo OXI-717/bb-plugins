@@ -109,7 +109,7 @@ describe("OpenCode Go with one open model", () => {
       expect(refused, model).toMatchObject(CLOSED);
       expect(refused.body).toContain(model);
       expect(refused.body).toContain("[POOL_MODEL_NOT_OPEN]");
-      expect(JSON.parse(refused.body)).toMatchObject({ error: { code: "POOL_MODEL_NOT_OPEN" } });
+      expect(JSON.parse(refused.body)).toMatchObject({ error: { type: "invalid_request_error", code: "POOL_MODEL_NOT_OPEN" } });
     }
     expect(await f.send(token, undefined)).toMatchObject(CLOSED);
     expect(f.sent).toEqual([FLASH]);
@@ -119,7 +119,7 @@ describe("OpenCode Go with one open model", () => {
     const f = await setup(), token = await f.chat("thread-one");
     await f.limit([FLASH]);
     for (const wire of ["chat/completions", "responses", "messages"]) expect(await f.send(token, "glm-5.3", `/opencode-go/v1/${wire}`), wire).toMatchObject(CLOSED);
-    expect(JSON.parse((await f.send(token, "glm-5.3", "/opencode-go/v1/messages")).body)).toMatchObject({ type: "error", error: { code: "POOL_MODEL_NOT_OPEN" } });
+    expect(JSON.parse((await f.send(token, "glm-5.3", "/opencode-go/v1/messages")).body)).toMatchObject({ type: "error", error: { type: "invalid_request_error", code: "POOL_MODEL_NOT_OPEN" } });
     expect(f.sent).toEqual([]);
     expect((await f.send(token, undefined, "/opencode-go/v1/models", "GET")).status).toBe(200);
   });

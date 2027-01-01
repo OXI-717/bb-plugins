@@ -27,6 +27,7 @@ export function poolErrorResponse(provider:PoolProvider,status:number,message:st
  }
  // OpenCode Go serves some models by the Messages API, whose clients read an error only in its own form.
  const anthropic=provider==='claude'||provider==='kimi'||(provider==='opencode-go'&&request!==undefined&&new URL(request.url).pathname.endsWith('/messages'));
- const type=status===401?'authentication_error':status===429?'rate_limit_error':'api_error';
+ // `api_error` means a fault on the server, and bb harness repeats such a request whatever the status. A 400 is final.
+ const type=status===400?'invalid_request_error':status===401?'authentication_error':status===429?'rate_limit_error':'api_error';
  return Response.json(anthropic?{type:'error',error:{type,code:reason,message:text}}:{error:{type,code:reason,message:text}},{status,headers});
 }

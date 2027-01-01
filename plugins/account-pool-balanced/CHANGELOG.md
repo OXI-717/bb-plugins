@@ -12,6 +12,8 @@
 
 **An error of Pooler on the Messages path of OpenCode Go now has the form that its clients read.**
 
+**A request that Pooler rejects with HTTP 400 now has the error type `invalid_request_error`.** It was `api_error`, a fault of the server, and `bb harness` repeated such a request three times whatever the status.
+
 **The page names the Google AI Ultra provider as the model menu does:** Google AI Ultra · Direct.
 
 ## 0.4.208
