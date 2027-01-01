@@ -138,6 +138,10 @@ empty list, the default, limits nothing.
   as one with an issued key, the permission belongs to the key and its project, and ends when the key is revoked.
   It also ends by itself or with **Close now**. A response that has begun goes on to its end.
   The next request is refused, and so is one that still waits for a place.
+- Before you set a list, make the default model of the client an open one. OpenCode may send the first request of a
+  new chat to the default model of its configuration, whatever model the chat has, and asks a small model for the title.
+- How it looks: a refusal [on a wide page](screenshots/models-refused-1280.png) and [on a phone](screenshots/models-refused-390.png),
+  an open model [on a wide page](screenshots/models-opened-1280.png) and [on a phone](screenshots/models-opened-390.png).
 - `bb pool models --json` prints `providers`, `grants` (`provider`, `model`, `threadId` or
   `client` with `projectId`, `grantedAt`, `expiresAt`) and `refusals`. Times are in milliseconds since 1970.
   The command only reads. Changes of the lists and permissions are in `bb pool journal`.
