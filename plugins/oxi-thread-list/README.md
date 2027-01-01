@@ -125,6 +125,27 @@ reloading or per-row requests. Writes are serialized on the server, and a
 window never lets its own slower response override a newer change from
 elsewhere.
 
+### Role reminder on bb-harness
+
+`bb-harness` summarizes a long chat by itself, at rest and in the middle of work.
+The summary keeps the task but drops the text of a role skill that was read
+earlier. BB sends plugin instructions again with every message, so for a thread
+that has a role and runs on `bb-harness` this plugin adds a reminder: the role,
+its address if it has one, and a request to reread the rules and the track after
+a summary.
+
+Set `roleRecoveryNote` (**Where a role thread finds its rules and track**) to say
+where they are: the commands or files to reread and the machine to use, in up to
+320 characters.
+
+```sh
+bb plugin config oxi-thread-list set roleRecoveryNote 'On the BB server: rules `my-role card`, track `my-track show`.'
+```
+
+The setting is one text for all role threads. Do not put track content in it: a
+changed instruction is sent to the model again. The whole reminder is at most 600
+characters. Threads without a role and other providers get nothing new.
+
 ## Role addresses
 
 A role address names a role thread, so scripts and people do not need its id:
