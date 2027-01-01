@@ -1,6 +1,6 @@
 # OXI Model Connections
 
-A standalone model and connection chooser for [BB](https://github.com/get-bb/bb) that presents local provider authentications and supported [OXI Account Pool](../account-pool-balanced/README.md) routes in one searchable view. It adds an **OXI Model Connections** button to the thread header, a panel beside threads and the new-thread form, and a navigation page without patching or hiding BB's native model menu.
+A standalone model and connection chooser for [BB](https://github.com/get-bb/bb) that presents local provider authentications and supported [OXI Account Pool](../account-pool-balanced/README.md) routes in one searchable view. It adds a **Models** button to the message field, an **OXI Model Connections** button to the thread header, a panel beside threads and the new-thread form, and a navigation page without patching or hiding BB's native model menu.
 
 ## Install
 
@@ -16,6 +16,18 @@ bb plugin install git:https://github.com/OXI-717/bb-plugins.git@^0.1.1 --subdire
 ```
 
 Requires BB 0.46.1+ (Plugin SDK `>=0.6.49`) and Node/npm.
+
+## The list at the message field
+
+**Models** opens a list of all providers with their names: a sheet on a phone, a window above the field on a computer.
+
+- **Choosing:** open a provider and tap a model. It is set at the message field and the text stays. In a started chat another provider means that BB continues in a new chat; the list says so before the tap.
+- **Groups:** **Favorites**, **Via the pool** and **Direct**. The pool has to confirm a provider before it stands in its group.
+- **Search** covers providers and models. Models are asked for when you open a provider or search, two providers at a time.
+- **Star** a model to keep it in Favorites on every machine. **Hide** a provider to remove it from this chooser on this machine; it keeps working, and the search finds it again.
+- **State:** the list opens with what BB knows. The check of the machine and the pool comes later and never moves the rows; **Update the order** appears when it would place them differently. A connection that was not checked can be chosen, as in BB's own menu. One that is known not to work shows the reason and cannot be chosen.
+
+BB folds the buttons of more than three plugins at the message field behind **More plugin actions**. In the collapsed field neither this button nor BB's model menu is shown.
 
 ## How connections are grouped
 
@@ -56,7 +68,7 @@ bb model-connections list --host <MACHINE_ID> --json
 bb model-connections list --thread <THREAD_ID> --json
 ```
 
-Inspect the `catalog`, `visibility`, `apply`, and `create` RPC methods with:
+Inspect the `catalog`, `picker`, `favorite`, `visibility`, `apply`, and `create` RPC methods with:
 
 ```sh
 bb plugin rpc inspect model-connections

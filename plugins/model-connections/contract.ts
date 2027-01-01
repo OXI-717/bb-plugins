@@ -36,7 +36,12 @@ export const rowSchema = z.object({
   placement: z.literal("server").optional(),
 });
 export const catalogInput = z
-  .object({ threadId: id.optional(), hostId: id.optional() })
+  .object({
+    threadId: id.optional(),
+    hostId: id.optional(),
+    // The project of a new chat; a started one has its own.
+    projectId: id.optional(),
+  })
   .strict();
 export const catalogOutput = z.object({
   hostId: id,
@@ -48,6 +53,23 @@ export const catalogOutput = z.object({
   // Set when the pool is not available only because it did not answer in time.
   poolTimedOut: z.literal(true).optional(),
   connections: z.array(rowSchema),
+});
+export const favoriteSchema = z
+  .object({
+    providerId: id,
+    model: z.string().min(1).max(200),
+    name: z.string().min(1).max(200),
+  })
+  .strict();
+export const pickerOutput = z.object({
+  hostId: id,
+  environmentId: id.nullable(),
+  projectId: id.nullable(),
+  currentProviderId: id.nullable(),
+  hidden: z.array(id),
+  favorites: z.array(favoriteSchema),
+  // What the pool confirmed last on this machine; null until it has answered once.
+  groups: z.record(id, z.enum(["local", "pool"])).nullable(),
 });
 const composerEnvelope = z
   .object({
@@ -81,6 +103,21 @@ const composerRequest = z.custom<NewThreadRequest>(
 );
 export const contract = defineRpcContract({
   catalog: { input: catalogInput, output: catalogOutput },
+  // Reads only what the plugin keeps, so that the list beside the composer opens at once.
+  picker: {
+    input: z
+      .object({
+        threadId: id.optional(),
+        environmentId: id.optional(),
+        hostId: id.optional(),
+      })
+      .strict(),
+    output: pickerOutput,
+  },
+  favorite: {
+    input: z.object({ favorite: favoriteSchema, starred: z.boolean() }).strict(),
+    output: z.object({ ok: z.literal(true) }),
+  },
   visibility: {
     input: z
       .object({ hostId: id, providerId: id, hidden: z.boolean() })

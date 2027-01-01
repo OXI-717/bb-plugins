@@ -2,7 +2,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { classifyConnections, pooledRoutes, type Connection } from "./catalog";
-import { contract, catalogInput } from "./contract";
+import { contract, catalogInput, favoriteSchema } from "./contract";
 import { copy } from "./copy";
 import { spawnRejection } from "./spawn-rejection";
 
@@ -64,6 +64,9 @@ function requireUsable(row: Connection | undefined, group: Connection["group"]) 
     throw Error(copy.ru.server.connectionChanged);
 }
 const hiddenSchema = z.array(z.string().min(1).max(160)).max(512);
+const favoritesSchema = z.array(favoriteSchema).max(200);
+// The list beside the composer waits for this answer, so it does not wait long.
+const PICKER_TIMEOUT_MS = 5_000;
 export default function plugin(bb: BbPluginApi) {
   const creations = z
     .array(
@@ -83,10 +86,12 @@ export default function plugin(bb: BbPluginApi) {
     );
     return result;
   }
-  async function catalog(input: z.infer<typeof catalogInput>, targetProject?: string) {
+  // By machine: what the pool confirmed last. The list beside the composer starts from it.
+  const confirmedGroups = new Map<string, Record<string, Connection["group"]>>();
+  async function catalog(input: z.infer<typeof catalogInput>) {
     const signal = AbortSignal.timeout(CATALOG_TIMEOUT_MS);
     try {
-      return await readCatalog(input, targetProject, signal);
+      return await readCatalog(input, signal);
     } catch (error) {
       if (signal.aborted)
         throw Error(copy.ru.server.bbTimeout, { cause: error });
@@ -95,7 +100,6 @@ export default function plugin(bb: BbPluginApi) {
   }
   async function readCatalog(
     input: z.infer<typeof catalogInput>,
-    targetProject: string | undefined,
     signal: AbortSignal,
   ) {
     const thread = input.threadId
@@ -222,7 +226,7 @@ export default function plugin(bb: BbPluginApi) {
     const subscription = poolResult?.remoteSubscription?.state ?? "none";
     const codex = connections.find(row => row.id === "codex");
     if (codex && (remote || !["none", "conflict"].includes(subscription))) {
-      const projectId = thread?.projectId ?? targetProject;
+      const projectId = thread?.projectId ?? input.projectId;
       codex.group = "pool";
       codex.selectable = codex.available &&
         (remote ? remote.configured && remote.pin?.hostId === hostId && (!projectId || remote.pin.projectId === projectId)
@@ -240,6 +244,12 @@ export default function plugin(bb: BbPluginApi) {
           row.detailCode = "threadRouteUnconfirmed";
           row.detail = copy.ru.details[row.detailCode];
         }
+    // A thread that bypasses the pool says nothing about the other threads of the machine.
+    if (poolResult && bypassedProvider === null)
+      confirmedGroups.set(
+        hostId,
+        Object.fromEntries(connections.map((row) => [row.id, row.group])),
+      );
     return {
       hostId,
       hosts: hosts.map((h) => ({ id: h.id, name: h.name })),
@@ -267,9 +277,55 @@ export default function plugin(bb: BbPluginApi) {
   bb.rpc.register(contract, {
     catalog: input => catalog(input),
     apply,
+    picker: async ({ threadId, environmentId: chosen, hostId: requested }) => {
+      const signal = AbortSignal.timeout(PICKER_TIMEOUT_MS);
+      const thread = threadId
+        ? await bb.sdk.threads.get({ threadId, signal })
+        : null;
+      const environmentId = thread ? thread.environmentId : (chosen ?? null);
+      const hostId = environmentId
+        ? (await bb.sdk.environments.get({ environmentId, signal })).hostId
+        : (requested ?? (await bb.sdk.system.config({ signal })).primaryHostId);
+      if (!hostId) throw Error(copy.ru.server.chooseAvailableMachine);
+      const [hidden, favorites] = await Promise.all([
+        bb.storage.kv.get(`hidden:${hostId}`),
+        bb.storage.kv.get("favorites"),
+      ]);
+      return {
+        hostId,
+        environmentId,
+        projectId: thread?.projectId ?? null,
+        currentProviderId: thread?.providerId ?? null,
+        hidden: hiddenSchema.safeParse(hidden).data ?? [],
+        favorites: favoritesSchema.safeParse(favorites).data ?? [],
+        groups: confirmedGroups.get(hostId) ?? null,
+      };
+    },
+    favorite: async ({ favorite, starred }) => {
+      await journal(async () => {
+        const stored = await bb.storage.kv.get("favorites");
+        const list = (
+          stored === null || stored === undefined
+            ? []
+            : favoritesSchema.parse(stored)
+        ).filter(
+          (item) =>
+            item.providerId !== favorite.providerId ||
+            item.model !== favorite.model,
+        );
+        if (starred) list.push(favorite);
+        await bb.storage.kv.set("favorites", favoritesSchema.parse(list));
+      });
+      return { ok: true as const };
+    },
     visibility: async ({ hostId, providerId, hidden }) => {
-      const snapshot = await catalog({ hostId });
-      if (!snapshot.connections.some((row) => row.id === providerId))
+      const [hosts, providers] = await Promise.all([
+        bb.sdk.hosts.list(),
+        bb.sdk.providers.list({ hostId }),
+      ]);
+      if (!hosts.some((host) => host.id === hostId))
+        throw Error(copy.ru.server.chooseAvailableMachine);
+      if (!providers.some((provider) => provider.id === providerId))
         throw Error(copy.ru.server.connectionNotFound);
       await journal(async () => {
         const stored = await bb.storage.kv.get(`hidden:${hostId}`);
@@ -337,7 +393,10 @@ export default function plugin(bb: BbPluginApi) {
       // BB gives a provider in its own server no environment: the choice is only a hint for the agent.
       if (!hostId && !(await bb.sdk.providers.list()).some((p) => p.id === expectedProviderId && isOnServer(p)))
         throw Error(copy.ru.server.chooseMachineEnvironment);
-      const snapshot = await catalog(hostId ? { hostId } : {}, request.projectId);
+      const snapshot = await catalog({
+        ...(hostId ? { hostId } : {}),
+        projectId: request.projectId,
+      });
       const row = snapshot.connections.find((r) => r.id === expectedProviderId);
       requireUsable(row, expectedGroup);
       if (sourceThreadId) {
