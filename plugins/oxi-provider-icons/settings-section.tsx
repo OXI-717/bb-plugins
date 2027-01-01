@@ -48,7 +48,8 @@ export function ExtraIconsSection() {
   const language = useUiLanguage();
   const t = copy[language];
   const { values, isLoading } = useSettings();
-  const text = typeof values.extraIcons === "string" ? values.extraIcons : "";
+  const saved = values?.extraIcons;
+  const text = typeof saved === "string" ? saved : "";
   const { icons, problems } = useMemo(() => {
     const parsed = parseExtraIcons(text);
     return {
