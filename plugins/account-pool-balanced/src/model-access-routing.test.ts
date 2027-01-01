@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeHostResponse, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,10 +23,13 @@ async function setup(provider: PoolProvider = "opencode-go") {
   const dir = await mkdtemp(path.join(tmpdir(), "pool-model-access-"));
   let clock = Date.now();
   const sent: string[] = [];
+  /** While it is set, the provider does not answer. */
+  let held: Promise<void> | undefined;
   const upstream: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const body = request.method === "POST" ? await request.text() : "";
     if (body.includes('"model"')) sent.push((JSON.parse(body) as { model: string }).model);
+    await held;
     return Response.json({ id: "synthetic-response", data: [], models: [] });
   };
   const host = createFakePluginHost({
@@ -85,7 +88,9 @@ async function setup(provider: PoolProvider = "opencode-go") {
   };
   /** What the pool holds against its accounts. */
   const accounts = async () => (JSON.parse(JSON.stringify(await harness.behavior.callRpc("account.list", null))) as Account[]);
-  return { call, cli, key, chat, send, sent, limit, reload, accounts, advance: (ms: number) => { clock += ms; } };
+  const hold = () => { let release = () => {}; held = new Promise<void>(resolve => { release = resolve; }); return () => { held = undefined; release(); }; };
+  const status = async () => await harness.behavior.callRpc("status.get", null) as { accounts: Array<{ inFlight: number; queuedRequests: number }> };
+  return { config: (input: unknown) => harness.behavior.callRpc("config.set", input), hold, status, call, cli, key, chat, send, sent, limit, reload, accounts, advance: (ms: number) => { clock += ms; } };
 }
 const CLOSED = { status: 400, code: "POOL_MODEL_NOT_OPEN", retryAfter: null };
 
@@ -169,6 +174,26 @@ describe("the owner opens a refused model", () => {
     expect((await f.send(one, "glm-5.3")).status).toBe(200);
     await f.call("models.revoke", pair);
     expect(await f.send(one, "glm-5.3")).toMatchObject(CLOSED);
+  });
+
+  it("and may close it again: what runs goes on, what still waits for a place is not sent", async () => {
+    const f = await setup(), token = await f.chat("thread-one");
+    await f.config({ maxConcurrentRequestsPerAccount: 1 });
+    await f.limit([FLASH]);
+    await f.send(token, "glm-5.3");
+    const pair = { provider: "opencode-go", model: "glm-5.3", threadId: "thread-one", client: null };
+    await f.call("models.grant", { ...pair, hours: 1 });
+    const release = f.hold();
+    const running = f.send(token, "glm-5.3");
+    await vi.waitFor(() => expect(f.sent).toEqual(["glm-5.3"]));
+    const waiting = f.send(token, "glm-5.3");
+    try {
+      await vi.waitFor(async () => expect((await f.status()).accounts[0]).toMatchObject({ queuedRequests: 1 }));
+      await f.call("models.revoke", pair);
+    } finally { release(); }
+    expect((await running).status).toBe(200);
+    expect(await waiting).toMatchObject(CLOSED);
+    expect(f.sent).toEqual(["glm-5.3"]);
   });
 
   it("for one key when its client names no chat", async () => {

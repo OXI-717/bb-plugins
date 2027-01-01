@@ -221,7 +221,7 @@ describe("Contract completeness via registerManagementRpc", () => {
     expect(Object.keys(RPC_JOURNAL_METHODS).sort()).toEqual(Object.keys(accountPoolRpcContract).sort());
     const expectedRead = new Set([
       "account.list", "account.refreshUsage", "browser.open", "codexResets.status", "config.get",
-      "egress.status", "journal.list", "maintenance.status", "native.accounts", "native.checkStopped",
+      "egress.status", "journal.list", "maintenance.status", "models.access", "native.accounts", "native.checkStopped",
       "native.egress", "native.executorCallers", "native.leaseDetail", "native.priorityReserve",
       "native.priorityThreads", "native.accountChats", "native.waitingChats", "native.probe", "projects.list", "remoteSubscription.refresh",
       "status.get", "status.routedThreads", "thread.account", "thread.accountChoices", "vpnPolicy.get",
@@ -302,6 +302,9 @@ describe("Contract completeness via registerManagementRpc", () => {
       "egress.retire": { id: "e1", version: 1, retired: true },
       "egress.scopeAccept": { accountId: accId, profile: { id: "e1", version: 1 } },
       "egress.scopeRevoke": { accountId: accId, acceptanceId: randomUUID() },
+      "models.setOpen": { provider: "opencode-go", models: ["example-flash"], expected: [] },
+      "models.grant": { provider: "opencode-go", model: "example-large", threadId: "thr_1", client: null, hours: 4 },
+      "models.revoke": { provider: "opencode-go", model: "example-large", threadId: null, client: "external_laptop" },
       "token.rotate": { machine: "host-one" },
       "bypass.set": { threadId: "thr_1", bypassed: true },
       "thread.switchAccount": { threadId: "thr_1", accountId: accId },

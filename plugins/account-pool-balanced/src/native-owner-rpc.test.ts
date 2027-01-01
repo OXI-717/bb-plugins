@@ -13,7 +13,7 @@ afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await clea
 const OWNER_METHODS=['native.leaseDetail','native.releaseUncertain','native.executorCallers','native.updateCallers',
   'native.priorityReserve','native.priorityThreads','native.updatePriorityReserve','native.accountChats','native.waitingChats','native.addAccount','native.egress','native.setEgress','native.moveThread','remoteCodex.set',
   'egress.scopeAccept','egress.scopeRevoke','egress.registerProxy',
-  'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear','journal.list',
+  'remoteSubscription.set','remoteSubscription.refresh','remoteSubscription.clear','journal.list','models.access','models.setOpen','models.grant','models.revoke',
   'googleUltra.status','googleUltra.loginStart','googleUltra.loginProgress','googleUltra.loginSubmit','googleUltra.loginCancel','googleUltra.setProject','googleUltra.logout',
   'agyAccounts.status','agyAccounts.connect','agyAccounts.check','agyAccounts.repair',
   'agyAccounts.loginStart','agyAccounts.loginProgress','agyAccounts.loginSubmit','agyAccounts.loginCancel'];
