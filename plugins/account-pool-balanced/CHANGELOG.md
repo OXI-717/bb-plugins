@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.211
+
+**A refusal for quota now speaks of one account and gives one time.** With several accounts the text mixed them: the share used and the next step came from one account, and the time of the reset from another.
+
+- The share, the threshold and the time now belong to the account that opens first. The time counts the resets of its windows, the steps of a weekly rule, a pause and the allowed schedule. It is the time at which Pooler wakes a waiting chat.
+- The text has one date, `Opens: …`, instead of `reset`, `Next step` and `Retry no earlier than`. When no time is known, it says so.
+- Codes, statuses and headers are the same as before.
+
 ## 0.4.210
 
 **A chat of `bb harness` now learns at once that the quota in Pooler is spent.** Pooler answered with HTTP 403 and the error type `api_error`. The harness repeated the request three times and then told the person to sign in again, although the sign-in was good.
