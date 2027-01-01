@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.212
+
+**Pooler now keeps the cause of every refusal, and `bb pool refusals` shows it.** Until now only the HTTP status was kept, and only for a day. Nobody could say later which limit had stopped a chat, for how long, and what else had been open.
+
+- A stop shows the provider, the code, the window, the share used, the threshold, the step of a weekly rule and the opening time. They are the same numbers as in the text of the refusal. For a 429 of the provider it shows the number that the provider put into its body, if there is one.
+- It shows who was refused (chats, Autopilot, issued keys, plugins), how long each waited for an answer, and which other providers were open to the project when the stop began.
+- `--days <1..30>`, `--provider <provider>` and `--json` narrow or export the list. The command only reads.
+- The record lasts 30 days and has at most 4,096 rows, in one private file. It holds no text of requests or answers, headers, keys, chat titles, account names or addresses.
+- Answers to clients, the choice of accounts, wake-ups and repeats are the same as before. The record begins with this version and does not cover Antigravity chats, which do not pass through this route.
+
 ## 0.4.211
 
 **A refusal for quota now speaks of one account and gives one time.** With several accounts the text mixed them: the share used and the next step came from one account, and the time of the reset from another.

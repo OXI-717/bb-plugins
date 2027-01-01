@@ -8,6 +8,7 @@ import { codexQuotaObservationSchema } from './codex-quota-observation.js';
 import { clientHash } from './client-scope.js';
 import { CodexUsageHistory } from './codex-usage-history.js';
 import { codexUsageSchema, requestKindSchema, type CodexLabels, type RequestKind } from './codex-usage.js';
+import { RefusalHistory } from './refusal-history.js';
 import { TrafficHistory } from './traffic-history.js';
 export const MAX_ROWS=2048, TTL_MS=86400000, MAX_BYTES=2*1024*1024;
 // Background persistence cadence. Each snapshot rewrites a whole file on the server's
@@ -66,9 +67,11 @@ export class RequestJournal {
  private timer:ReturnType<typeof setTimeout>|null=null;private writing:Promise<void>|null=null;
  private historySnapshotAt=Number.NEGATIVE_INFINITY;
  private readonly history:TrafficHistory;private readonly usage:CodexUsageHistory;
- constructor(private readonly file:string,private readonly now=Date.now){this.history=new TrafficHistory(path.join(path.dirname(file),'history.json'),now);this.usage=new CodexUsageHistory(path.join(path.dirname(file),'codex-usage.json'),now);}
+ /** Why requests were refused. It has its own rows: a refusal adds nothing to the events here. */
+ readonly refusals:RefusalHistory;
+ constructor(private readonly file:string,private readonly now=Date.now){this.history=new TrafficHistory(path.join(path.dirname(file),'history.json'),now);this.usage=new CodexUsageHistory(path.join(path.dirname(file),'codex-usage.json'),now);this.refusals=new RefusalHistory(path.join(path.dirname(file),'refusals.json'),now);}
  async initialize():Promise<void>{
-  await this.history.initialize();await this.usage.initialize();
+  await this.history.initialize();await this.usage.initialize();await this.refusals.initialize();
   try {
    await fs.mkdir(path.dirname(this.file),{recursive:true,mode:0o700});
    await fs.chmod(path.dirname(this.file),0o700);
@@ -144,10 +147,10 @@ export class RequestJournal {
  private async snapshotDue():Promise<void>{
   const now=Date.now(),history=now-this.historySnapshotAt>=HISTORY_SNAPSHOT_INTERVAL_MS;
   if(history)this.historySnapshotAt=now;
-  await Promise.all([this.flushRecent(),...(history?[this.history.flush(),this.usage.flush()]:[])]);
+  await Promise.all([this.flushRecent(),...(history?[this.history.flush(),this.usage.flush(),this.refusals.flush()]:[])]);
  }
  async flush():Promise<void>{
-  await Promise.all([this.flushRecent(),this.history.flush(),this.usage.flush()]);
+  await Promise.all([this.flushRecent(),this.history.flush(),this.usage.flush(),this.refusals.flush()]);
  }
  private async flushRecent():Promise<void>{
   if(this.writing!==null)return this.writing;this.prune();if(!this.dirty)return;this.dirty=false;
@@ -157,7 +160,7 @@ export class RequestJournal {
   }catch{this.failures++;await fs.rm(this.file+'.tmp',{force:true}).catch(()=>{this.failures++;});}})();
   try{await this.writing;}finally{this.writing=null;}
  }
- async close():Promise<void>{this.closed=true;if(this.timer!==null)clearTimeout(this.timer);await this.writing;await this.flush();await this.history.close();await this.usage.close();}
+ async close():Promise<void>{this.closed=true;if(this.timer!==null)clearTimeout(this.timer);await this.writing;await this.flush();await this.history.close();await this.usage.close();await this.refusals.close();}
 }
 
 // Never copy arbitrary MIME tokens, boundaries or parameters to diagnostics.

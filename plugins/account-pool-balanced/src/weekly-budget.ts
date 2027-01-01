@@ -57,6 +57,14 @@ export function currentWeeklyBudget(account: Budget, quota: Quota, now: number) 
   return { mode: budget.rule.mode, ceiling: ceiling / 100, nextChangeAt };
 }
 
+/** How many steps of the weekly rule have begun. Null: no rule with steps is in force. */
+export function weeklyStep(account: Budget, quota: Quota, now: number): number | null {
+  const rule = account.weeklyBudget?.rule;
+  if (rule?.mode !== "scheduled" || currentWeeklyBudget(account, quota, now)?.mode !== "scheduled") return null;
+  const resetAt = observedWeek(quota, now)?.resetAt ?? null;
+  return resetAt === null ? 0 : rule.steps.filter(step => resetAt - step.hoursBeforeReset * HOUR_MS <= now).length;
+}
+
 export function changeWeeklyBudget(account: Account, quota: Quota, input: WeeklyBudgetChange, now: number): Account["weeklyBudget"] {
   const current = account.weeklyBudget;
   if (JSON.stringify(current ?? null) !== JSON.stringify(input.expected)) {

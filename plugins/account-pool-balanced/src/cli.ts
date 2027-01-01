@@ -29,6 +29,8 @@ import {
   codexLoginPollInputSchema,
   loginCompleteInputSchema,
   modelFamilySchema,
+  providerSchema,
+  type PoolProvider,
   tokenRotateInputSchema,
   routingSetInputSchema,
   type AccountPoolConfig,
@@ -43,6 +45,7 @@ import {
   nativeCheckStoppedInputSchema, NATIVE_KEPT_REASON_TEXT, type NativeCheckStoppedResult,
 } from "./contracts.js";
 import type { PoolOperations } from "./operations.js";
+import type { RefusalReport } from "./refusal-history.js";
 import type {createBrowserRouter} from "./browser-host.js";
 import { listBrowserProfiles, openAccountBrowser } from "./browser-profiles.js";
 import type { ClaudeOAuthLogin } from "./oauth-login.js";
@@ -119,6 +122,7 @@ const HELP = [
   "  bb pool history [--offset <0..65536>] [--limit <1..200>] [--json]",
   "  bb pool journal [--provider <provider>] [--account <id>] [--limit <1..200>] [--offset <0..10000>] [--json]",
   "  bb pool models [--json]",
+  "  bb pool refusals [--days <1..30>] [--provider <provider>] [--json]",
   "  bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
   "  bb pool config",
   "  bb pool config set <anthropicUpstreamBaseUrl|codexUpstreamBaseUrl|kimiUpstreamBaseUrl|zaiUpstreamBaseUrl|opencodeGoUpstreamBaseUrl|opencodeFreeUpstreamBaseUrl|neuraldeepUpstreamBaseUrl|cursorUpstreamBaseUrl|devinUpstreamBaseUrl|grokUpstreamBaseUrl|maxConcurrentRequestsPerAccount|codexHostCatalogs|codexScopedReplayWindowMs|codexScopedReplayProjectId|claudeRequestStartIntervalMs|nativeQuotaRefreshSeconds|pinnedFailover|busyOverflow|switchThreshold|fiveHourSwitchThreshold|weeklySwitchThreshold|routingStrategy|reserveDrainHours|restDays|vpnOnlyProviders|vpnStatusFile|browserHostId|vpnGuardEnabled> <value>",
@@ -480,6 +484,36 @@ function formatModels({ providers, grants, refusals }: ModelAccessReport): strin
   ].join("\n") + "\n";
 }
 
+const SHOWN_CALLERS = 10;
+function formatRefusals({ from, to, recordedSince, evictedRows, failuresSinceStart, omittedRows, providers, stops }: RefusalReport): string {
+  const time = (at: number) => new Date(at).toISOString().slice(0, 16).replace("T", " "), percent = (share: number) => `${Number((share * 100).toFixed(2))}%`;
+  const wait = (ms: number) => { const minutes = Math.round(ms / 60_000); return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`; };
+  const several = (count: number, name: string) => `${count} ${name}${count === 1 ? "" : "s"}`;
+  const lines = [`Refused requests, ${time(from)} - ${time(to)} UTC`];
+  for (const { provider, stops, refusals, chats, refusalsBy } of providers) {
+    const by = (["chat", "autopilot", "key", "plugin"] as const).flatMap(who => refusalsBy[who] ? `${who} ${refusalsBy[who]}` : []).join(", ");
+    lines.push(`${provider}: ${several(stops, "stop")}, ${several(refusals, "refusal")} (${by}), ${several(chats, "chat")}`);
+  }
+  if (providers.length === 0) lines.push("None.");
+  stops.forEach(({ provider, code, supplierCode, window, used, limit, step, opensAt, from, to, refusals, callers }, index) => {
+    const limits = [window, used === null || limit === null ? null : `used ${percent(used)}, threshold ${percent(limit)}${step === null ? "" : ` (step ${step})`}`].filter(Boolean).join(": ");
+    lines.push("", `${index + 1}. ${provider}, ${time(from)} - ${time(to)}`,
+      `   ${[`${code}${supplierCode === null ? "" : ` ${supplierCode}`}`, limits, opensAt === null ? "opening time unknown" : `opens ${time(opensAt)}`].filter(Boolean).join(" · ")}`);
+    const models = new Map<string, Set<string>>();
+    for (const { model, threadId, clientHash } of callers) models.set(model ?? "other model", (models.get(model ?? "other model") ?? new Set()).add(threadId ?? clientHash ?? ""));
+    const waits = callers.flatMap(caller => caller.resumedAt === null ? [] : caller.resumedAt - caller.from), waiting = callers.length - waits.length;
+    lines.push(`   ${several(refusals, "refusal")} · ${[...models].map(([model, who]) => `${model}: ${who.size}`).join(", ")} · ${[
+      waits.length ? `longest wait ${wait(Math.max(...waits))}` : null, waiting ? `not answered again: ${waiting}` : null].filter(Boolean).join(", ")}`);
+    const open = new Map<string, number>();
+    for (const caller of callers) { const names = caller.open === null ? "not checked" : caller.open.join(", ") || "none"; open.set(names, (open.get(names) ?? 0) + 1); }
+    lines.push(`   Other providers open then: ${[...open].map(([names, count]) => open.size === 1 ? names : `${names} (for ${count})`).join("; ")}`,
+      `   ${callers.slice(0, SHOWN_CALLERS).map(({ threadId, who }) => threadId ?? who).join(", ")}${callers.length > SHOWN_CALLERS ? ` and ${callers.length - SHOWN_CALLERS} more` : ""}`);
+  });
+  lines.push("", `Recorded since ${time(recordedSince)}.` + (evictedRows ? ` Older rows dropped for space: ${evictedRows}.` : "") +
+    (failuresSinceStart ? ` Failures of the record since the start: ${failuresSinceStart}.` : "") + (omittedRows ? ` Not shown: ${several(omittedRows, "older row")}; use fewer days or one provider.` : ""));
+  return lines.join("\n") + "\n";
+}
+
 const CHAT_STATE = { running: "answering", failed: "last turn failed", idle: "idle" } as const;
 const CHAT_STAYS = { "no-target": "no other account can take it now", launcher: "an old process of the chat is still open",
   unconfirmed: "the stop of its process is not confirmed yet", cooldown: "it was moved a short time ago" } as const;
@@ -515,6 +549,7 @@ export function registerPoolCli(
   accountChats: (accountId?: string) => Promise<NativeAccountChats> = async () => ({ chats: [] }),
   pluginClients?: Pick<PluginClients, "project">,
   modelAccess?: () => ModelAccessReport,
+  refusals?: (options: { from: number; provider?: PoolProvider }) => RefusalReport,
 ): void {
   const waitingChats = async (accountId?: string) => (await accountChats(accountId)).chats.filter(chat => chat.closed);
   bb.cli.register({
@@ -609,6 +644,11 @@ export function registerPoolCli(
         usage: "bb pool models [--json]",
       },
       {
+        name: "refusals",
+        summary: "Show why requests were refused, how long chats waited and which other providers were open (read-only)",
+        usage: "bb pool refusals [--days <1..30>] [--provider <provider>] [--json]",
+      },
+      {
         name: "routing",
         summary: "Enable or disable pooled routing for one provider",
         usage: "bb pool routing <claude|codex|kimi|zai|opencode-go|neuraldeep|agy|cursor|devin|grok> [--off]",
@@ -670,6 +710,14 @@ export function registerPoolCli(
           if (!modelAccess) throw Error("Model access unavailable.");
           const flags = parseFlags(argv.slice(1), ["json"], []);
           return { exitCode: 0, stdout: flags.booleans.has("json") ? json(modelAccess()) : formatModels(modelAccess()) };
+        }
+        if (argv[0] === "refusals") {
+          if (!refusals) throw Error("Refusal history unavailable.");
+          const flags = parseFlags(argv.slice(1), ["json"], ["days", "provider"]), days = flags.values.get("days") ?? "14";
+          if (!/^(?:[1-9]|[12]\d|30)$/.test(days)) throw Error("--days requires an integer 1..30.");
+          const provider = flags.values.get("provider");
+          const report = refusals({ from: Date.now() - Number(days) * 86_400_000, ...(provider === undefined ? {} : { provider: providerSchema.parse(provider) }) });
+          return { exitCode: 0, stdout: flags.booleans.has("json") ? json(report) : formatRefusals(report) };
         }
         if(argv[0]==='maintenance'){
           if(!maintenance)throw Error('Model maintenance unavailable');
