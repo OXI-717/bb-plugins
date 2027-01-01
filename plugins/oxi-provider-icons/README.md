@@ -1,55 +1,80 @@
 # OXI Provider Icons
 
-Presentation-only BB plugin: one registry of local, theme-aware SVG marks for
-eight public-safe OXI agent provider ids. Every surface BB draws through its
-shared provider icon resolver — the model picker rows and the builtin
-provider usage header — picks the marks up through the experimental
-`app.slots.experimental_providerIcon` slot.
+Gives agent providers their own icons in BB's model picker, in the provider
+usage header and everywhere else BB draws a provider icon. A provider that
+works through the account pool carries a "P" badge, so it does not look like
+a direct sign-in to the same service.
 
 ## Registered providers
 
-| Provider id | Mark |
-|---|---|
-| `acp-agy` | Antigravity mark (upstream BB asset) |
-| `acp-oxi-google-ultra` | Gemini four-point star (upstream BB asset) |
-| `acp-opencode-kimi` | Kimi mark (upstream BB asset) |
-| `acp-oxi-cursor` | Cursor mark with a two-dot pool badge |
-| `acp-oxi-devin-pool` | Devin mark with a two-dot pool badge |
-| `acp-opencode-go` | OpenCode mark with a chevron go badge |
-| `acp-opencode-zai` | Original neutral "Z" monogram, not an official logo |
-| `acp-opencode-neuraldeep` | Original neutral "ND" monogram, not an official logo |
+| Provider id | Mark | Pool badge |
+|---|---|---|
+| `acp-agy` | Antigravity | yes |
+| `acp-opencode-zai` | neutral "Z" monogram, not an official logo | yes |
+| `acp-opencode-kimi` | Kimi | yes |
+| `acp-opencode-go` | OpenCode | yes |
+| `acp-opencode-neuraldeep` | neutral "ND" monogram, not an official logo | yes |
+| `acp-oxi-cursor` | Cursor | yes |
+| `acp-oxi-devin-pool` | Devin | yes |
+| `acp-oxi-google-ultra` | Gemini four-point star | no |
+
+## Extra icons
+
+The setting **Extra icons** (Settings → Plugins → OXI Provider Icons) adds an
+icon for any other provider id. Write one line per provider:
+
+```
+# provider id      icon     pool, if it goes through the pool
+acp-example-one    EX
+acp-example-two    @gemini  pool
+```
+
+- The icon is one or two letters or digits, or a ready mark: `@antigravity`,
+  `@claude`, `@codex`, `@cursor`, `@devin`, `@gemini`, `@kimi`, `@opencode`,
+  `@neuraldeep`, `@zai`.
+- `pool` draws the badge. Without it there is none.
+- A line for a provider from the table above replaces its icon.
+- The same way marks the providers built into BB, if they use your pool:
+  `codex @codex pool` and `claude-code @claude pool`. This is off by default.
+- Empty lines and lines that start with `#` are ignored.
+
+BB checks the list before it is saved and names the wrong line in Russian and
+English. If a saved list still has a wrong line, only that line is skipped.
+The plugin page shows the saved icons and the skipped lines. **Reload the
+page** to see a change in the model menu.
+
+The same from a terminal:
+
+```sh
+bb plugin config oxi-provider-icons set extraIcons 'acp-example-one EX'
+```
+
+## How it works
 
 Every mark follows the native BB provider-icon pattern: a host-sized `span`
-painted through an inline CSS alpha-mask. The span adopts the host's
-`className`, keeps `display: inline-block`, `pointer-events: none` and both
-standard and `-webkit-` mask longhands, and takes its color from
-`currentColor`, so the encoded mask geometry itself is a static, opaque-black
-shape with explicit `width`/`height` — legible at 14 and 16 px, with no
-scripts, external references, network access, timers or storage. The marks
-never contribute an oversized intrinsic/max-content width to the host's
-`min-w-max` provider-icon wrappers, which is what keeps touch hit-testing
-intact on mobile.
+painted through an inline CSS alpha-mask that takes its color from
+`currentColor`. The drawing is a static, opaque-black SVG without scripts or
+external references. The marks never contribute an oversized intrinsic width
+to the host's `min-w-max` wrappers, which keeps taps in the model picker on
+the right provider.
 
-## Fallback and disable behavior
+BB publishes the icons of a plugin after its content scripts have mounted.
+The plugin uses this to read the setting first (one request to its own route
+on the BB server, at most five seconds) and then adds the ids from it. If the
+setting cannot be read, the icons from the table above still appear.
 
-The plugin deliberately does not claim the built-in providers (`codex`,
-`claude-code`, `acp-cursor`), Grok or unknown ids: they keep the host's own
-artwork. Disabling the plugin, and every surface rendered before the frontend
-bundle has loaded, falls back to the host glyphs everywhere. The host keeps
-the first registration per provider kind and id and warns on conflicts, so
-no other plugin needs to change.
-
-## Backend and settings
-
-There is nothing to configure: the backend entry is intentionally empty and
-the plugin declares no settings, storage, RPC, network or schedules.
+Providers that are neither in the table nor in the setting keep the artwork of
+BB. The same applies when the plugin is disabled, and on every surface drawn
+before the plugin has loaded. If two plugins claim one provider, BB keeps the
+first by plugin id.
 
 ## Licensing
 
-Six marks reuse upstream BB (`get-bb/bb`, MIT License, Copyright (c) 2026
-Michael Yong) `provider-acp` registry icon geometry: the Antigravity, Gemini,
-Kimi, Cursor, Devin and OpenCode paths. The pool and go badges, and the Z.ai and
-NeuralDeep monograms, are local original geometry. The upstream MIT notice is
+Eight marks reuse upstream BB (`get-bb/bb`, MIT License, Copyright (c) 2026
+Michael Yong) icon geometry: Antigravity, Gemini, Kimi, Cursor, Devin and
+OpenCode from `provider-acp`, Codex from `provider-codex` and Claude from
+`provider-claude-code`. The names and logos belong to their owners. The pool
+badge and the Z.ai and NeuralDeep monograms are local original geometry. The upstream MIT notice is
 preserved in [LICENSE](./LICENSE); provenance details are in the repository's
 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
 
@@ -104,7 +129,7 @@ npm ci                       # postinstall browser downloads are not required lo
 node preview/tap-regression.mjs --receipt tap-receipt.json
 ```
 
-Every one of the twelve provider tabs is tapped at its center and four
+Every one of the fourteen provider tabs is tapped at its center and four
 interior edge points; each tap must select that tab's provider id, and
 `elementFromPoint` must resolve to that tab. Requires the Playwright browser
 cache on the machine (`npx playwright install chromium` downloads it when
@@ -113,15 +138,6 @@ external Playwright installation instead of the devDependency, pass
 `PLAYWRIGHT_MODULE=/path/to/node_modules/playwright/index.mjs`. CI runs the
 same script in the ephemeral runner after installing Chromium there.
 
-## History
-
-- Unreleased — Gemini mark for `acp-oxi-google-ultra`; the registry now covers
-  eight providers.
-- 0.1.4 — short plugin page; React is now a development dependency only.
-- 0.1.1 — marks switched from naked inline SVGs to the native BB mask-span
-  pattern: the 0.1.0 SVGs carried no intrinsic width/height, which broke the
-  host wrapper's `min-w-max` sizing and displaced tap hit targets on mobile
-  model pickers. Shape geometry is unchanged.
-- 0.1.0 — initial registry of seven marks.
+See [CHANGELOG.md](./CHANGELOG.md) for the history.
 
 Requires BB 0.50.1+ and Plugin SDK 0.6.157.
