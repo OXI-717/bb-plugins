@@ -418,7 +418,7 @@ describe("requests of a plugin", () => {
     expect(first.status).toBe(200);
     await first.text();
     const body = (type: string) => {
-      const error = { type, code, message: `[${code}] ${text} Сброс / reset: ${new Date(reset * 1_000).toISOString()}.` };
+      const error = { type, code, message: `[${code}] ${text} Откроется / Opens: ${new Date(reset * 1_000).toISOString()}.` };
       return JSON.stringify(provider === "claude" ? { type: "error", error } : { error });
     };
     const toPlugin = await send(route), toChat = await send(chat);

@@ -45,7 +45,8 @@ import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type M
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
 import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
 import type { QuotaNeed } from "./quota-wake.js";
-import { policyThresholds, reserveHours, scheduleAllows, scheduleOpenings } from "./account-policy.js";
+import { policyThresholds, reserveHours, scheduleAllows, scheduleOpenings, type QuotaThresholds } from "./account-policy.js";
+import { freshCodexDenial } from "./codex-budget.js";
 import type {
   Account,
   AccountPoolConfig,
@@ -3711,27 +3712,34 @@ export class AccountPoolHub {
   /** The first moment from `from` (now) up to `until` when the ordinary selection rules leave one of the accounts
    * that the need names. Null: none is known. Nothing is read from a provider. */
   async quotaAvailableAt(need: QuotaNeed, until: number, from?: number): Promise<number | null> {
-    const now = from ?? this.options.now(), settings = this.options.getSettings();
-    const accounts = (await this.options.accounts.list()).filter(account =>
-      account.provider === need.provider && need.accountIds.includes(account.id));
+    return this.quotaOpening(need, await this.options.accounts.list(), from ?? this.options.now(), until)?.at ?? null;
+  }
+
+  /** The same moment with the account that opens then. Without `until` it looks as far as the last reset or step it knows. */
+  private quotaOpening(need: QuotaNeed, all: readonly Account[], now: number, until?: number): { at: number; account: Account } | null {
+    const settings = this.options.getSettings();
+    const accounts = all.filter(account => account.provider === need.provider && need.accountIds.includes(account.id));
     const moments = new Set([now]);
     for (const account of accounts) {
       const quota = this.options.quotas.get(account.id);
       for (const at of [quota.heldUntil, quota.fiveHourResetAt, quota.sevenDayResetAt, quota.familyWeekly[need.family]?.resetAt,
         ...quota.limitWindows.map(window => window.resetAt)]) if (at) moments.add(at);
-      for (const at of scheduleOpenings(account.policy, now)) moments.add(at);
       const member = budgetAccount(account, settings);
       for (let at = now, step = 0; step < 12; step++) {
         const change = currentWeeklyBudget(member, quota, at)?.nextChangeAt;
         if (!change || change <= at) break;
         moments.add(at = change);
       }
+      // A window may reset while the schedule is closed.
+      for (const from of [...moments]) for (const at of scheduleOpenings(account.policy, from)) moments.add(at);
     }
-    // The opening of a reserve has no stored moment, and it stays open until a reset.
-    for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
-    for (const at of [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right)) {
-      if (this.eligibleEntries(need.provider, need.projectId, accounts, need.family, at, need.purpose, false, need.exempt)
-        .eligible.some(({ quota }) => (quota.heldUntil ?? 0) <= at)) return at;
+    const last = until ?? Math.max(...moments);
+    // The opening of a reserve has no stored moment, and it stays open until a reset. After a day an hour is close enough.
+    for (let at = now + QUOTA_SCAN_MS; at <= last; at += at - now < 86_400_000 ? QUOTA_SCAN_MS : 4 * QUOTA_SCAN_MS) moments.add(at);
+    for (const at of [...moments].filter(at => at >= now && at <= last).sort((left, right) => left - right)) {
+      const open = this.eligibleEntries(need.provider, need.projectId, accounts, need.family, at, need.purpose, false, need.exempt)
+        .eligible.find(({ quota }) => (quota.heldUntil ?? 0) <= at);
+      if (open) return { at, account: open.account };
     }
     return null;
   }
@@ -3787,30 +3795,17 @@ export class AccountPoolHub {
         `${adapter.upstreamName}: accounts have stored credential or connection errors. Check their cards.`,
         "Ошибка входа или подключения / Credential or connection error.");
     }
-    this.rememberQuotaRefusal(threadId, { provider: adapter.provider, projectId, family, purpose, exempt,
-      accountIds: allowed.map(account => account.id) });
+    const need: QuotaNeed = { provider: adapter.provider, projectId, family, purpose, exempt,
+      accountIds: allowed.map(account => account.id) };
+    this.rememberQuotaRefusal(threadId, need);
     const settings = this.options.getSettings();
-    const next = accounts
-      .filter((account) => account.enabled)
-      .flatMap((account) => {
-        const quota = this.options.quotas.get(account.id);
-        if (quota.error !== null) return [];
-        const effectiveThreshold = exempt ? 1 : policyThresholds(account, settings, quota, now);
-        const quotaResetAt = blockingResetAt(quota, family, effectiveThreshold, now);
-        if (
-          quotaResetAt === null &&
-          isQuotaExhausted(quota, family, effectiveThreshold, now)
-        )
-          return [];
-        const resetAt = Math.max(quota.heldUntil ?? 0, quotaResetAt ?? 0);
-        return resetAt > now ? [resetAt] : [];
-      })
-      .sort((left, right) => left - right)[0];
+    // A provider-wide denial names no time, and the end of its evidence is not an opening.
+    const found = this.quotaOpening(need, allowed.filter(account => !freshCodexDenial(this.options.quotas.get(account.id), now)), now);
+    const opening = found !== null && found.at > now ? found : null;
     // A refusal, not a rate limit with a hint to wait: short pacing has already been sat
     // out by the selector, so anything reaching here needs a decision from the caller. A
     // 429 carrying `retry-after` was worse than useless — coding agents honour it in
     // silence, and an exhausted weekly quota looked like a hang with no error at all.
-    const resetAt = next === undefined ? null : new Date(next).toISOString();
     const usable = accounts.filter(account => this.options.quotas.get(account.id).error === null);
     const quotaBlocked = usable.every(account => {
       const quota = this.options.quotas.get(account.id);
@@ -3835,40 +3830,35 @@ export class AccountPoolHub {
       : "Ограничение настроек пула / Pool policy restriction.";
     let details = "";
     if (quotaBlocked && !providerSpent) {
-      const account = usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
+      // The share, the threshold and the time belong to one account: the one that opens first.
+      const account = opening?.account ?? usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
       if (account) {
         const q = this.options.quotas.get(account.id);
-        const limits = policyThresholds(account, settings, q, now);
-        const member = budgetAccount(account, settings);
-        const budget = currentWeeklyBudget(member, q, now);
-        const windows = [
-          {used:q.fiveHourUtilization,reset:q.fiveHourResetAt,limit:limits.fiveHour},
-          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:limits.weekly,weekly:true},
-          {used:q.familyWeekly[family]?.utilization??null,reset:q.familyWeekly[family]?.resetAt??null,limit:limits.familyWeekly??limits.weekly},
-          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:thresholdFor(limits, w.windowMinutes),weekly:w.windowMinutes===10080})),
+        const limitsAt = (at: number) => policyThresholds(account, settings, q, at);
+        const windows: { used: number | null; reset: number | null; limit: (limits: QuotaThresholds) => number; weekly?: boolean }[] = [
+          {used:q.fiveHourUtilization,reset:q.fiveHourResetAt,limit:l=>l.fiveHour},
+          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:l=>l.weekly,weekly:true},
+          {used:q.familyWeekly[family]?.utilization??null,reset:q.familyWeekly[family]?.resetAt??null,limit:l=>l.familyWeekly??l.weekly},
+          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:(l:QuotaThresholds)=>thresholdFor(l, w.windowMinutes),weekly:w.windowMinutes===10080})),
         ];
-        const window = windows.find(w=>w.used!==null&&w.used>=w.limit&&(w.reset===null||w.reset>now));
-        if (window) details += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit*100).toFixed(2))}%.`;
-        if (window?.weekly && budget) {
-          if (!account.weeklyBudget) details += " Общее правило / Provider weekly rule.";
-          if (budget.mode === "scheduled" && budget.nextChangeAt !== null && budget.nextChangeAt !== window.reset)
-            details += ` Следующая ступень / Next step: ${new Date(budget.nextChangeAt).toISOString()}.`;
-        }
+        const closedAt = (at: number) => windows.filter(w=>w.used!==null&&w.used>=w.limit(limitsAt(at))&&(w.reset===null||w.reset>at));
+        const closed = closedAt(now);
+        // Of several closed windows, the one that keeps the account closed the longest.
+        const window = (opening ? closedAt(opening.at - 1)[0] : closed.find(w=>w.reset===null)) ?? closed[0];
+        if (window) details += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit(limitsAt(now))*100).toFixed(2))}%.`;
+        if (window?.weekly && !account.weeklyBudget && currentWeeklyBudget(budgetAccount(account, settings), q, now))
+          details += " Общее правило / Provider weekly rule.";
       }
     }
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
     // refusals for pooled OpenCode threads use a terminal, non-retryable 400.
     const openCodeQuota = threadId !== null && quotaBlocked &&
       (adapter.provider === "kimi" || adapter.provider === "zai" || adapter.provider === "opencode-go" || adapter.provider === "neuraldeep");
-    if (resetAt !== null) {
-      const resetText = openCodeQuota
-        ? `${resetAt.slice(0, 10)} ${resetAt.slice(11, 16)} UTC`
-        : resetAt;
-      details += upstreamHeld
-        ? ` Повторная попытка не ранее / Retry no earlier than: ${resetText}.`
-        : ` Сброс / reset: ${resetText}.`;
-    } else if (providerSpent) {
-      details += " Дата сброса неизвестна / Reset date unknown.";
+    if (opening) {
+      const time = new Date(opening.at).toISOString();
+      details += ` Откроется / Opens: ${openCodeQuota ? `${time.slice(0, 10)} ${time.slice(11, 16)} UTC` : time}.`;
+    } else if (quotaBlocked || upstreamHeld) {
+      details += " Когда откроется, неизвестно / Opening time unknown.";
     }
     // So does bb harness, which reaches the pool as a plugin.
     const status = openCodeQuota || (plugin && quotaBlocked) ? 400 : 403;

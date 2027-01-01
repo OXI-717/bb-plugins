@@ -244,7 +244,7 @@ describe("Kimi monthly limit handling", () => {
     expect(refusedPayload.type).toBe("error");
     expect(refusedPayload.error.code).toBe("POOL_QUOTA_EXHAUSTED");
     expect(refusedPayload.error.message).toContain("месячный лимит");
-    expect(refusedPayload.error.message).toContain("Дата сброса неизвестна");
+    expect(refusedPayload.error.message).toContain("Когда откроется, неизвестно / Opening time unknown.");
 
     // External client gets 403 with the same clear reason without hitting upstream.
     const countBeforeExternal = keysUsed.length;
