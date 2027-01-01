@@ -15,18 +15,25 @@ type Place =
 const SEARCH_REQUESTS = 2;
 const MODELS_TIMEOUT_MS = 30_000;
 
-/** The models of a provider, asked for only when it is opened or searched, and once per list. */
-export function useModels(place: Place | null) {
+/**
+ * The models of a provider, asked for only when it is opened or searched, and once per list.
+ * BB caches the models of some providers by folder, so the first request of a chat with its own
+ * folder can take many seconds, while the list of the machine is there at once. A search takes
+ * that one; an opened provider is asked for this very place.
+ */
+export function useModels(place: Place | null, hostId: string | null) {
   const sdk = useSdk();
   const [lists, setLists] = useState<Readonly<Record<string, ModelList>>>({});
   // In the order of the answers, so that a later one is added below the results on screen.
   const [answered, setAnswered] = useState<readonly string[]>([]);
-  const asked = useRef(new Set<string>());
+  const searched = useRef(new Set<string>());
+  const opened = useRef(new Set<string>());
+  const exact = useRef(new Set<string>());
   const waiting = useRef<string[]>([]);
   const running = useRef(0);
   const closed = useRef<AbortController | null>(null);
-  const where = useRef(place);
-  where.current = place;
+  const where = useRef({ place, hostId });
+  where.current = { place, hostId };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -35,13 +42,21 @@ export function useModels(place: Place | null) {
   }, []);
 
   const ask = useCallback(
-    async (providerId: string) => {
+    async (providerId: string, forSearch: boolean) => {
       const signal = closed.current?.signal;
-      if (!where.current || !signal || signal.aborted) return;
+      const { place, hostId } = where.current;
+      if (!place || !signal || signal.aborted) return;
       running.current++;
-      setLists((all) => ({ ...all, [providerId]: { status: "loading" } }));
+      // A list that is there stays until a better one comes.
+      const replace = (list: ModelList) =>
+        setLists((all) =>
+          list.status !== "ready" && all[providerId]?.status === "ready"
+            ? all
+            : { ...all, [providerId]: list },
+        );
+      replace({ status: "loading" });
       const request = {
-        ...where.current,
+        ...(forSearch && hostId ? { hostId } : place),
         providerId,
         // The cached catalog that the BB picker reads too. BB knows this from 0.49 on, an older
         // one ignores it, and the types of the oldest supported SDK do not have it.
@@ -59,40 +74,39 @@ export function useModels(place: Place | null) {
         );
       running.current--;
       if (signal.aborted) return;
-      setLists((all) => ({ ...all, [providerId]: list }));
-      if (list.status === "ready") 
+      if (!forSearch && list.status === "ready") exact.current.add(providerId);
+      if (!forSearch || !exact.current.has(providerId)) replace(list);
+      if (list.status === "ready")
         setAnswered((ids) => (ids.includes(providerId) ? ids : [...ids, providerId]));
       while (running.current < SEARCH_REQUESTS && waiting.current.length > 0)
-        void ask(waiting.current.shift()!);
+        void ask(waiting.current.shift()!, true);
     },
     [sdk],
   );
   /** For a provider the user opened: it does not wait for the search. */
   const open = useCallback(
     (providerId: string, again = false) => {
-      const place = waiting.current.indexOf(providerId);
-      if (place >= 0) waiting.current.splice(place, 1);
-      else if (asked.current.has(providerId) && !again) return;
-      asked.current.add(providerId);
-      void ask(providerId);
+      if (opened.current.has(providerId) && !again) return;
+      opened.current.add(providerId);
+      void ask(providerId, false);
     },
     [ask],
   );
   const search = useCallback(
     (providerIds: readonly string[]) => {
       for (const id of providerIds)
-        if (!asked.current.has(id)) {
-          asked.current.add(id);
+        if (!searched.current.has(id) && !exact.current.has(id)) {
+          searched.current.add(id);
           waiting.current.push(id);
         }
       while (running.current < SEARCH_REQUESTS && waiting.current.length > 0)
-        void ask(waiting.current.shift()!);
+        void ask(waiting.current.shift()!, true);
     },
     [ask],
   );
   /** A finished search leaves nothing behind that would still be asked for. */
   const stopSearch = useCallback(() => {
-    for (const id of waiting.current.splice(0)) asked.current.delete(id);
+    for (const id of waiting.current.splice(0)) searched.current.delete(id);
   }, []);
   return { lists, answered, open, search, stopSearch };
 }

@@ -309,11 +309,6 @@
 .mc-brand {
   flex: 0 0 2rem;
 }
-.mc-mark {
-  white-space: nowrap;
-  font-size: 0.7rem;
-  font-weight: 650;
-}
 .mc-choice,
 .mc-header,
 .mc-actions,

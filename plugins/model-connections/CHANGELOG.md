@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.15
+
+- A press beside a button in the list of models, such as the line of hidden providers or the title of a group, no longer closes the list. A hidden provider can be restored from there again.
+- The search takes the models that BB keeps for the machine, so it also answers at once in a chat with its own folder. An opened provider is still asked for the chat itself.
+- The list starts from the groups that the pool confirmed last after a restart or an update of the plugin too.
+- The panel and the list show the icon that BB shows for a provider, including one from another plugin such as OXI Provider Icons. The own letters are gone.
+
 ## 0.1.14
 
 - A **Models** button at the message field opens a list of every provider with its name: a sheet from the bottom on a phone, a window above the field on a computer. BB's own model button stays where it is.

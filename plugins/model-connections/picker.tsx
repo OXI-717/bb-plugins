@@ -24,7 +24,6 @@ import {
   EMPTY_ARRANGEMENT,
   groupProviders,
   isOutdated,
-  markFor,
   matchesModel,
   matchesProvider,
   sameModel,
@@ -256,6 +255,7 @@ function ModelList() {
             ? { projectId }
             : {}
         : null,
+    hostId,
   );
   const [query, setQuery] = useState("");
   const [openedId, setOpenedId] = useState<string | null>(null);
@@ -697,6 +697,11 @@ function ModelList() {
       className={`mc-picker ${wide ? "mc-two-panes" : ""}`}
       lang={language}
       data-view={searching ? "results" : pane ? "models" : "providers"}
+      // Takes the focus of a press beside the buttons, so that Escape and the arrows still work.
+      tabIndex={-1}
+      // BB answers a press beside a button anywhere in the message field, and in its popup too,
+      // by moving the focus to the text, which closes the list.
+      onMouseDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         // BB itself closes the window above the field this way, but not the sheet on a phone.
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -766,7 +771,6 @@ function BrandOf({ provider }: { provider: PickerProvider }) {
   return (
     <Brand
       id={provider.id}
-      mark={markFor(provider)}
       logoUrl={provider.logoUrl}
       icon={provider.icon?.glyph ?? "Bot"}
     />

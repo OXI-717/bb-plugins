@@ -65,6 +65,7 @@ function requireUsable(row: Connection | undefined, group: Connection["group"]) 
 }
 const hiddenSchema = z.array(z.string().min(1).max(160)).max(512);
 const favoritesSchema = z.array(favoriteSchema).max(200);
+const groupsSchema = z.record(z.string(), z.enum(["local", "pool"]));
 // The list beside the composer waits for this answer, so it does not wait long.
 const PICKER_TIMEOUT_MS = 5_000;
 export default function plugin(bb: BbPluginApi) {
@@ -86,8 +87,6 @@ export default function plugin(bb: BbPluginApi) {
     );
     return result;
   }
-  // By machine: what the pool confirmed last. The list beside the composer starts from it.
-  const confirmedGroups = new Map<string, Record<string, Connection["group"]>>();
   async function catalog(input: z.infer<typeof catalogInput>) {
     const signal = AbortSignal.timeout(CATALOG_TIMEOUT_MS);
     try {
@@ -162,7 +161,7 @@ export default function plugin(bb: BbPluginApi) {
         ),
       () => [],
     );
-    const [providers, states, poolAnswer, hiddenRaw] = await Promise.all([
+    const [providers, states, poolAnswer, hiddenRaw, groupsRaw] = await Promise.all([
       listed,
       bb.sdk.system.providerStates({ ...routing, signal }),
       askPool(signal, (limited) =>
@@ -175,6 +174,7 @@ export default function plugin(bb: BbPluginApi) {
         }),
       ),
       bb.storage.kv.get(`hidden:${hostId}`),
+      bb.storage.kv.get(`groups:${hostId}`),
     ]);
     const poolResult = typeof poolAnswer === "string" ? null : poolAnswer;
     const poolTimedOut = poolAnswer === "timeout";
@@ -245,11 +245,17 @@ export default function plugin(bb: BbPluginApi) {
           row.detail = copy.ru.details[row.detailCode];
         }
     // A thread that bypasses the pool says nothing about the other threads of the machine.
-    if (poolResult && bypassedProvider === null)
-      confirmedGroups.set(
-        hostId,
-        Object.fromEntries(connections.map((row) => [row.id, row.group])),
-      );
+    // The list beside the composer starts from the groups that the pool confirmed last.
+    if (poolResult && bypassedProvider === null) {
+      const groups = Object.fromEntries(connections.map((row) => [row.id, row.group]));
+      const kept = groupsSchema.safeParse(groupsRaw).data;
+      if (JSON.stringify(groups) !== JSON.stringify(kept))
+        await bb.storage.kv
+          .set(`groups:${hostId}`, groups)
+          .catch((error: unknown) =>
+            bb.log.warn(`The groups were not saved: ${String(error)}`),
+          );
+    }
     return {
       hostId,
       hosts: hosts.map((h) => ({ id: h.id, name: h.name })),
@@ -287,9 +293,10 @@ export default function plugin(bb: BbPluginApi) {
         ? (await bb.sdk.environments.get({ environmentId, signal })).hostId
         : (requested ?? (await bb.sdk.system.config({ signal })).primaryHostId);
       if (!hostId) throw Error(copy.ru.server.chooseAvailableMachine);
-      const [hidden, favorites] = await Promise.all([
+      const [hidden, favorites, groups] = await Promise.all([
         bb.storage.kv.get(`hidden:${hostId}`),
         bb.storage.kv.get("favorites"),
+        bb.storage.kv.get(`groups:${hostId}`),
       ]);
       return {
         hostId,
@@ -298,7 +305,7 @@ export default function plugin(bb: BbPluginApi) {
         currentProviderId: thread?.providerId ?? null,
         hidden: hiddenSchema.safeParse(hidden).data ?? [],
         favorites: favoritesSchema.safeParse(favorites).data ?? [],
-        groups: confirmedGroups.get(hostId) ?? null,
+        groups: groupsSchema.safeParse(groups).data ?? null,
       };
     },
     favorite: async ({ favorite, starred }) => {

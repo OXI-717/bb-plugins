@@ -180,7 +180,7 @@ export function ConnectionsPanel({
         onClick={() => select(row)}
         aria-pressed={selectedId === row.id}
       >
-        <Brand id={row.id} mark={row.mark} logoUrl={row.logoUrl} icon={row.icon} />
+        <Brand id={row.id} logoUrl={row.logoUrl} icon={row.icon} />
         <span className="mc-row-copy">
           <strong>{row.name}</strong>
           <small>

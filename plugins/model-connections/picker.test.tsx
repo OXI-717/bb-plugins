@@ -158,6 +158,15 @@ describe("the button at the message field", () => {
     expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
     expect(screen.getByText("Hidden · 1")).toBeTruthy();
   });
+  it("keeps a press beside the buttons from the message field, which would close the list", async () => {
+    const field = vi.fn();
+    render(<form onMouseDown={field}><ModelPopup /></form>);
+    await waitFor(() => expect(providerRow("codex")).not.toBeNull());
+    for (const target of [screen.getByText("All providers"), screen.getByRole("status"), providerRow("codex")])
+      // The browser still handles it: it selects text and moves the focus.
+      expect(fireEvent.mouseDown(target)).toBe(true);
+    expect(field).not.toHaveBeenCalled();
+  });
   it("closes on Escape and walks through the rows with the arrows", async () => {
     await open();
     const shown = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as never);
@@ -335,6 +344,31 @@ describe("the search", () => {
     type("zzz");
     expect(screen.getByText("Nothing found")).toBeTruthy();
     expect(host.models).toHaveBeenCalledTimes(3);
+  });
+  it("searches the lists of the machine and asks for this very chat when a provider is opened", async () => {
+    inThread();
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    const places = () => host.models.mock.calls.map(([args]) => [args.providerId, args.hostId, args.environmentId]);
+    const late: (() => void)[] = [];
+    host.models.mockImplementation(({ providerId, environmentId }: { providerId: string; environmentId?: string }) =>
+      environmentId
+        ? new Promise((resolve) => late.push(() => resolve({ modelLoadError: null, models: [{ model: "own", displayName: "Codex own" }] })))
+        : Promise.resolve(modelsOf(providerId)));
+    type("two");
+    await waitFor(() => expect(places()).toHaveLength(3));
+    expect(places().every(([, hostId, environmentId]) => hostId === "host-one" && environmentId === undefined)).toBe(true);
+    type("");
+    fireEvent.click(providerRow("codex"));
+    await waitFor(() => expect(places().at(-1)).toEqual(["codex", undefined, "environment-one"]));
+    // The list of the machine stays on screen until the answer for the chat comes.
+    expect(screen.getByRole("button", { name: /^Codex Two/ })).toBeTruthy();
+    await act(async () => late[0]!());
+    expect(screen.queryByRole("button", { name: /^Codex Two/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Codex own/ })).toBeTruthy();
+    type("own");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(places()).toHaveLength(4);
   });
   it("asks for nothing more once the search is cleared", async () => {
     await open();
