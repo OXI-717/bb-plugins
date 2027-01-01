@@ -381,7 +381,7 @@ describe("bb pool refusals", () => {
     refusals.refused(caller({ provider: "kimi", who: "autopilot", threadId: null, clientHash: "a".repeat(24), model: null }), "PROVIDER_429", { supplierCode: "1302" });
     vi.spyOn(Date, "now").mockReturnValue(clock.now);
     const run = command(options => refusals.report(options));
-    expect((await run()).stdout).toBe(`Refused requests, 2025-12-22 11:30 - 2026-01-05 11:30 UTC
+    expect((await run()).stdout).toBe(`Stops open between 2025-12-22 11:30 and 2026-01-05 11:30 UTC; each is counted whole, from its beginning
 kimi: 1 stop, 1 refusal (autopilot 1), 0 chats
 zai: 1 stop, 2 refusals (chat 2), 2 chats
 
@@ -401,6 +401,31 @@ Recorded since 2026-01-05 10:00.
 `);
     expect((await run("--provider", "kimi")).stdout).not.toContain("zai");
     expect(JSON.parse((await run("--json", "--days", "1")).stdout!)).toMatchObject({ from: clock.now - DAY, stops: [{ provider: "zai" }, { provider: "kimi" }] });
+  });
+
+  it("counts a stop that began before the period whole, and says so", async () => {
+    const { refusals, clock } = await history(), facts = { opensAt: NOW + 3 * DAY };
+    refusals.refused(caller(), "POOL_QUOTA_THRESHOLD", facts);
+    clock.now += 25 * HOUR;
+    refusals.refused(caller(), "POOL_QUOTA_THRESHOLD", facts);
+    vi.spyOn(Date, "now").mockReturnValue(clock.now);
+    const { stdout } = await command(options => refusals.report(options))("--days", "1");
+    expect(stdout).toContain("Stops open between 2026-01-05 11:00 and 2026-01-06 11:00 UTC; each is counted whole, from its beginning\nzai: 1 stop, 2 refusals");
+    expect(stdout).toContain("1. zai, 2026-01-05 10:00 - 2026-01-06 11:00");
+    expect(refusals.report()).toMatchObject({ counts: "whole-stop" });
+  });
+
+  it("keeps a stop that the period only saw end, and leaves out one that ended before", async () => {
+    const { refusals, clock } = await history(), facts = { opensAt: NOW + 3 * DAY };
+    refusals.refused(caller(), "POOL_QUOTA_THRESHOLD", facts);
+    refusals.refused(caller({ provider: "kimi" }), "POOL_QUOTA_THRESHOLD", facts);
+    clock.now += HOUR;
+    refusals.served(caller({ provider: "kimi" }));
+    clock.now += 2 * DAY;
+    refusals.served(caller());
+    const { providers, stops } = refusals.report({ from: clock.now - DAY });
+    expect(providers.map(({ provider, refusals }) => [provider, refusals])).toEqual([["zai", 1]]);
+    expect(stops).toMatchObject([{ from: NOW, to: clock.now }]);
   });
 
   it("refuses wrong options and says when nothing was refused", async () => {

@@ -29,8 +29,9 @@ the refusal, or ask the owner to open it on the Account Pooler page. `bb pool mo
 shows the allowed models and the current permissions; it changes nothing.
 
 To learn why requests were refused, how long chats waited and which other providers were open at that
-moment, use `bb pool refusals [--days <1..30>] [--provider <provider>] [--json]`. It only reads, covers
-30 days at most and does not cover Antigravity chats.
+moment, use `bb pool refusals [--days <1..30>] [--provider <provider>] [--json]`. It lists
+the stops that were open in the period; each is counted whole, from its beginning, so the counts of
+`--days 1` can hold older refusals. It only reads, covers 30 days at most and does not cover Antigravity chats.
 
 For account login/import, secret handling, quota refresh, routing settings,
 ordering, or failover, read

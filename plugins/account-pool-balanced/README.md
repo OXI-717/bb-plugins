@@ -159,11 +159,13 @@ on the machine) is not checked either.
 
 ## Why requests were refused
 
-`bb pool refusals [--days <1..30>] [--provider <provider>] [--json]` shows the refusals of the last
-14 days, or of as many days as you ask for. Times are in UTC.
+`bb pool refusals [--days <1..30>] [--provider <provider>] [--json]` shows the stops that were
+open in the last 14 days, or in as many days as you ask for; each is counted whole, from its beginning. So with
+`--days 1` the refusals of a stop that began two days ago are all in its count. A stop that only ended in this time, with an
+answer to a waiting chat, is shown too. In JSON this is `"counts": "whole-stop"`. Times are in UTC.
 
 ```
-Refused requests, 2030-01-01 12:00 - 2030-01-15 12:00 UTC
+Stops open between 2030-01-01 12:00 and 2030-01-15 12:00 UTC; each is counted whole, from its beginning
 zai: 1 stop, 5 refusals (chat 5), 2 chats
 
 1. zai, 2030-01-14 08:10 - 2030-01-14 10:05

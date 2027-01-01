@@ -489,7 +489,7 @@ function formatRefusals({ from, to, recordedSince, evictedRows, failuresSinceSta
   const time = (at: number) => new Date(at).toISOString().slice(0, 16).replace("T", " "), percent = (share: number) => `${Number((share * 100).toFixed(2))}%`;
   const wait = (ms: number) => { const minutes = Math.round(ms / 60_000); return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`; };
   const several = (count: number, name: string) => `${count} ${name}${count === 1 ? "" : "s"}`;
-  const lines = [`Refused requests, ${time(from)} - ${time(to)} UTC`];
+  const lines = [`Stops open between ${time(from)} and ${time(to)} UTC; each is counted whole, from its beginning`];
   for (const { provider, stops, refusals, chats, refusalsBy } of providers) {
     const by = (["chat", "autopilot", "key", "plugin"] as const).flatMap(who => refusalsBy[who] ? `${who} ${refusalsBy[who]}` : []).join(", ");
     lines.push(`${provider}: ${several(stops, "stop")}, ${several(refusals, "refusal")} (${by}), ${several(chats, "chat")}`);
@@ -645,7 +645,7 @@ export function registerPoolCli(
       },
       {
         name: "refusals",
-        summary: "Show why requests were refused, how long chats waited and which other providers were open (read-only)",
+        summary: "Show why requests were refused, how long chats waited and which other providers were open (read-only). Lists the stops open in the period; each is counted whole, from its beginning",
         usage: "bb pool refusals [--days <1..30>] [--provider <provider>] [--json]",
       },
       {

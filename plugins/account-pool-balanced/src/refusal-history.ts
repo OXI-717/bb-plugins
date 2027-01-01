@@ -236,6 +236,7 @@ export class RefusalHistory {
     for (const row of this.rows) if (row.last < since) this.drop(row);
   }
 
+  /** The stops open in the period, also those that only ended in it. Each is counted whole: a row has one count, not one for every day. */
   report({ from = this.now() - REFUSALS_TTL_MS, provider }: { from?: number; provider?: PoolProvider } = {}) {
     this.prune();
     const found = [...this.rows].filter(row => (provider === undefined || row.provider === provider) && Math.max(row.last, row.resumedAt ?? 0) >= from);
@@ -257,7 +258,7 @@ export class RefusalHistory {
         callers: [...rows].sort((left, right) => left.from - right.from).map(({ who, threadId, clientHash, projectId, model, from, last, count, open, resumedAt }) =>
           ({ who, threadId, clientHash, projectId, model, from, last, count, open, resumedAt })) };
     }).sort((left, right) => left.from - right.from || left.stop - right.stop);
-    return { schema: "bb-account-pool/refusal-report/1" as const, from, to: this.now(), recordedSince: this.startedAt,
+    return { schema: "bb-account-pool/refusal-report/1" as const, counts: "whole-stop" as const, from, to: this.now(), recordedSince: this.startedAt,
       retentionMs: REFUSALS_TTL_MS, maxRows: REFUSALS_MAX_ROWS, evictedRows: this.evictedRows, failuresSinceStart: this.failures,
       omittedRows: found.length - shown.length, providers, stops };
   }
