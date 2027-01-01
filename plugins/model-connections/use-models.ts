@@ -19,7 +19,7 @@ const MODELS_TIMEOUT_MS = 30_000;
  * The models of a provider, asked for only when it is opened or searched, and once per list.
  * BB caches the models of some providers by folder, so the first request of a chat with its own
  * folder can take many seconds, while the list of the machine is there at once. A search takes
- * that one; an opened provider is asked for this very place.
+ * that one; an opened provider shows it until the answer for this very place comes.
  */
 export function useModels(place: Place | null, hostId: string | null) {
   const sdk = useSdk();
@@ -75,7 +75,9 @@ export function useModels(place: Place | null, hostId: string | null) {
       running.current--;
       if (signal.aborted) return;
       if (!forSearch && list.status === "ready") exact.current.add(providerId);
-      if (!forSearch || !exact.current.has(providerId)) replace(list);
+      // The list of the machine never covers the answer for the place, nor its failure the wait for it.
+      const other = list.status === "ready" ? exact.current : opened.current;
+      if (!forSearch || !other.has(providerId)) replace(list);
       if (list.status === "ready")
         setAnswered((ids) => (ids.includes(providerId) ? ids : [...ids, providerId]));
       while (running.current < SEARCH_REQUESTS && waiting.current.length > 0)
@@ -89,6 +91,13 @@ export function useModels(place: Place | null, hostId: string | null) {
       if (opened.current.has(providerId) && !again) return;
       opened.current.add(providerId);
       void ask(providerId, false);
+      const { place, hostId } = where.current;
+      const queued = waiting.current.indexOf(providerId);
+      if (!hostId || !place || !("environmentId" in place)) return;
+      if (searched.current.has(providerId) && queued < 0) return;
+      if (queued >= 0) waiting.current.splice(queued, 1);
+      searched.current.add(providerId);
+      void ask(providerId, true);
     },
     [ask],
   );

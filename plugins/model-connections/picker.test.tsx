@@ -370,6 +370,29 @@ describe("the search", () => {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
     expect(places()).toHaveLength(4);
   });
+  it("shows the list of the machine while an opened provider answers for the chat", async () => {
+    inThread();
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    const own: ((answer: unknown) => void)[] = [];
+    let machine: () => Promise<unknown> = async () => modelsOf("codex");
+    host.models.mockImplementation(({ environmentId }: { environmentId?: string }) =>
+      environmentId ? new Promise((resolve) => own.push(resolve)) : machine());
+    fireEvent.click(providerRow("codex"));
+    expect(await screen.findByRole("button", { name: /^Codex Two/ })).toBeTruthy();
+    await act(async () => own[0]!({ modelLoadError: null, models: [{ model: "own", displayName: "Codex own" }] }));
+    expect(screen.queryByRole("button", { name: /^Codex Two/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Codex own/ })).toBeTruthy();
+    // A refusal of the machine says nothing while the chat still has to answer.
+    fireEvent.click(screen.getByRole("button", { name: "Back to providers" }));
+    machine = async () => { throw Error("down"); };
+    fireEvent.click(providerRow("claude-code"));
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => own[1]!(modelsOf("claude-code")));
+    expect(screen.getByRole("button", { name: /^Claude Code Two/ })).toBeTruthy();
+    expect(host.models).toHaveBeenCalledTimes(4);
+  });
   it("asks for nothing more once the search is cleared", async () => {
     await open();
     await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
