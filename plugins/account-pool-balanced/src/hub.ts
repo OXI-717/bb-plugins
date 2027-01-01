@@ -43,7 +43,8 @@ import { projectTier, projectRole, projectRule, admittedByDrainOnly } from "./pr
 import { MODEL_CLOSED_CODE, MODEL_CLOSED_STATUS, modelClosedText, type ModelAccess, type ModelCaller } from "./model-access.js";
 import { MODEL_ID, modelRuleConflict, modelRulesApply, resolveModelRules, type ModelRuleReason } from "./model-rules.js";
 import { CLIENT_VERSION, CODEX_CATALOG_CLIENT_VERSION, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_SCHEMA, codexCatalogModels, type SubscriptionManifest } from "./subscription-wire.js";
-import { budgetAccount, currentWeeklyBudget } from "./weekly-budget.js";
+import { budgetAccount, currentWeeklyBudget, weeklyStep } from "./weekly-budget.js";
+import { PROVIDER_LIMIT, supplierCode, type RefusalCaller, type RefusalFacts } from "./refusal-history.js";
 import type { QuotaNeed } from "./quota-wake.js";
 import { policyThresholds, reserveHours, scheduleAllows, scheduleOpenings, type QuotaThresholds } from "./account-policy.js";
 import { freshCodexDenial } from "./codex-budget.js";
@@ -102,6 +103,7 @@ import {
   governingWeeklyResetAt,
   hasUnknownResetRejection,
   isMonthlyQuotaExhausted,
+  MONTHLY_WINDOW_MINUTES,
   isQuotaExhausted,
   thresholdFor,
   isSharedQuotaExhausted,
@@ -144,6 +146,7 @@ const ASSIGNED_RATE_LIMIT_MS = 30_000;
 const MAX_REFRESH_BACKOFF_MS = 60_000;
 const MAX_REFRESH_BACKOFFS = 1_024;
 const MAX_FAILURE_DETAIL_BYTES = 1_024;
+const MAX_REFUSAL_BYTES = 4_096;
 const MAX_QUOTA_REJECTION_BODY_BYTES = 16_384;
 const QUOTA_REJECTION_PEEK_TIMEOUT_MS = 1_000;
 const FAILURE_DISPOSAL_TIMEOUT_MS = 250;
@@ -249,6 +252,8 @@ interface UpstreamResult {
   response: Response;
   controller: AbortController;
   release: (outcome?: "complete"|"error"|"canceled") => void;
+  /** Gets the beginning of a refusal of the provider once the client has received it. */
+  refused?: (body: string) => void;
 }
 
 interface RefreshBackoff {
@@ -1613,7 +1618,16 @@ export class AccountPoolHub {
     const egressRetry = { used: false };
     let lastAccount: string|null = null;
     const distinctAccounts = new Set<string>();
+    // Only for the history of refusals. Model lists, settings and token counts do not stop a chat.
+    const journal = isModelRequest(request, adapter.provider) ? this.options.journal?.refusals : undefined;
+    const caller = (): RefusalCaller => ({ provider: trace.provider, projectId: trace.projectId, threadId: trace.threadId, clientHash: trace.clientHash, model: trace.model, family,
+      who: purpose === "autopilot" ? "autopilot" : isPluginPrincipal(hostId) ? "plugin" : isExternalClient(hostId) ? "key" : "chat" });
     const result = (response:Response) => {
+      const code = response.headers.get("x-bb-pool-error");
+      if (code === null) {
+        // A free model is served whatever the limits are.
+        if (response.ok && !freeTier) journal?.served(caller());
+      } else if (code !== "POOL_REQUEST_CANCELED") journal?.refused(caller(), code, this.refusalFacts.get(response));
       this.observe(trace,{event:'result',attempt,accountId:lastAccount,status:response.status,durationMs:Math.max(0,this.options.now()-startedAt),
         outcome:distinctAccounts.size>1?'failed-over':'returned',failover:distinctAccounts.size>1?(response.ok?'succeeded':'failed'):'none'});
       return response;
@@ -2081,6 +2095,10 @@ export class AccountPoolHub {
           if (catalog && response.status !== 401) {
             return result(this.catalogResponse(adapter, request, this.clientResponse(upstream, false, audience, true), catalogTrace));
           }
+          if (response.status === 429 && journal) {
+            const at = this.options.now();
+            upstream.refused = body => journal.refused(caller(), PROVIDER_LIMIT, { supplierCode: supplierCode(body) }, at);
+          }
           let peekedBody: Uint8Array | null = null;
           if (response.status === 429 && adapter.quotaRejectionFromBody !== undefined) {
             const peeked = await peekResponseBody(
@@ -2333,13 +2351,10 @@ export class AccountPoolHub {
       if (failure === null && rulePinned.length > 0 && !ruleFallbackActive) {
         return result(this.pinnedUnavailableResponse(adapter, request, model, rulePinned, family, quotaException(), { threadId, projectId, purpose }, audience));
       }
-      return result(failure === null
-        ? noEligible(candidates)
-        : this.errorResponse(adapter, request,
-            failure.status,
-            failure.message,
-            failure.headers,
-          ));
+      if (failure === null) return result(noEligible(candidates));
+      const failed = this.errorResponse(adapter, request, failure.status, failure.message, failure.headers);
+      if (failure.status === 429) this.refusalFacts.set(failed, { supplierCode: supplierCode(failure.message) });
+      return result(failed);
     } catch (error) {
       if (maintenanceSignal?.aborted) return result(this.errorResponse(adapter,request,503,"Account Pooler is paused for maintenance.",{"x-bb-pool-error":"POOL_MAINTENANCE","retry-after":"30"}));
       if (error instanceof PoolMaintenanceError) return result(this.errorResponse(adapter,request,503,error.message,{"x-bb-pool-error":error.code,"retry-after":"30"}));
@@ -3588,8 +3603,16 @@ export class AccountPoolHub {
     // must continue to use the original upstream MIME.
     if (upstream.inferredEventStream) headers.set('content-type','text/event-stream');
     if (upstream.poolRequestId) headers.set("x-bb-pool-request-id", upstream.poolRequestId);
+    const seen: Uint8Array[] = [];
+    let seenBytes = 0;
+    const ended = () => {
+      const tell = upstream.refused;
+      upstream.refused = undefined;
+      tell?.(Buffer.concat(seen).toString());
+    };
     if (upstream.response.body === null) {
       upstream.release();
+      ended();
       return new Response(null, {
         status: upstream.response.status,
         statusText: upstream.response.statusText,
@@ -3609,10 +3632,19 @@ export class AccountPoolHub {
           const chunk = await reader.read();
           if (chunk.done) {
             upstream.release();
+            ended();
             controller.close();
-          } else controller.enqueue(chunk.value);
+          } else {
+            if (upstream.refused && seenBytes < MAX_REFUSAL_BYTES) {
+              const part = chunk.value.slice(0, MAX_REFUSAL_BYTES - seenBytes);
+              seen.push(part);
+              seenBytes += part.byteLength;
+            }
+            controller.enqueue(chunk.value);
+          }
         } catch (error) {
           upstream.release("error");
+          ended();
           if (!eventStream) {
             controller.error(
               error instanceof Error ? error : new Error(String(error)),
@@ -3631,6 +3663,7 @@ export class AccountPoolHub {
         upstream.controller.abort();
         await reader.cancel().catch(() => undefined);
         upstream.release();
+        ended();
       },
     });
     return new Response(body, {
@@ -3683,7 +3716,7 @@ export class AccountPoolHub {
       const held = quota.heldUntil !== null && quota.heldUntil > now ? quota.heldUntil : null;
       const reason = !account.enabled ? "отключён / disabled" : quota.error !== null ? "ошибка аккаунта / account error" : held !== null ? "временно удерживается / temporarily held" : isMonthlyQuotaExhausted(quota, now) ? "месячный лимит / monthly limit" : "нет квоты / no quota";
       const until = reset ?? held;
-      return { label: account.label, reason, until: until !== null && until > now ? until : null };
+      return { account, label: account.label, reason, until: until !== null && until > now ? until : null };
     });
     const soonest = Math.min(...details.map(item => item.until ?? Number.POSITIVE_INFINITY));
     // The holder of an issued key learns why and until when, not whose account it is.
@@ -3691,11 +3724,18 @@ export class AccountPoolHub {
     const [textRu, textEn] = [0, 1].map(language => details.map(item =>
       `${unnamed[language] ?? item.label} (${item.reason}${item.until === null ? "" : " до / until " + new Date(item.until).toISOString()})`).join(", "));
     const [ru, en] = typeof model === "string" && MODEL_ID.test(model) ? [`Модель ${model}`, `Model ${model}`] : ["Эта модель", "This model"];
-    return this.errorResponse(adapter, request, 429,
+    const first = details.find(item => item.until === soonest) ?? details[0], opensAt = first?.until ?? null;
+    const limit = first && first.account.enabled ? this.closingLimit(first.account, family, now, opensAt, exempt) : null;
+    const response = this.errorResponse(adapter, request, 429,
       `${ru} закреплена правилом моделей за ${textRu}; другие аккаунты её не обслуживают. Дождитесь этого аккаунта или выберите другую модель / ${en} is pinned by a model rule to ${textEn}; no other account may serve it. Wait for that account or choose another model.`,
       { "x-bb-pool-error": "POOL_MODEL_PINNED_UNAVAILABLE",
         ...(Number.isFinite(soonest) ? { "retry-after": String(Math.max(1, Math.ceil((soonest - now) / 1000))) } : {}) });
+    this.refusalFacts.set(response, { opensAt, ...(limit && { window: limit.window, used: limit.used, limit: limit.limit, step: limit.step, readAt: limit.readAt }) });
+    return response;
   }
+
+  /** What a refusal says, for the history. */
+  private readonly refusalFacts = new WeakMap<Response, RefusalFacts>();
 
   private rememberQuotaRefusal(threadId: string | null, need: QuotaNeed): void {
     if (threadId === null) return;
@@ -3757,6 +3797,25 @@ export class AccountPoolHub {
     return [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right);
   }
 
+  /** The limit that closes an account: of several, the one that keeps it closed the longest. */
+  private closingLimit(account: Account, family: ModelFamily, now: number, opensAt: number | null, exempt: boolean) {
+    const settings = this.options.getSettings(), q = this.options.quotas.get(account.id), member = budgetAccount(account, settings);
+    const limitsAt = (at: number): QuotaThresholds => exempt ? { other: 1, fiveHour: 1, weekly: 1 } : policyThresholds(account, settings, q, at);
+    type Name = NonNullable<RefusalFacts["window"]>;
+    const windows: { name: Name; used: number | null; reset: number | null; readAt: number | null; limit: (limits: QuotaThresholds) => number; weekly?: boolean }[] = [
+      { name: "5h", used: q.fiveHourUtilization, reset: q.fiveHourResetAt, readAt: q.observedAt, limit: l => l.fiveHour },
+      { name: "week", used: q.sevenDayUtilization, reset: q.sevenDayResetAt, readAt: q.observedAt, limit: l => l.weekly, weekly: true },
+      { name: "week", used: q.familyWeekly[family]?.utilization ?? null, reset: q.familyWeekly[family]?.resetAt ?? null, readAt: q.observedAt, limit: l => l.familyWeekly ?? l.weekly },
+      ...q.limitWindows.map(w => ({ name: (w.windowMinutes === 300 ? "5h" : w.windowMinutes === 10_080 ? "week" : w.windowMinutes === MONTHLY_WINDOW_MINUTES ? "month" : "other") as Name,
+        used: w.utilization, reset: w.resetAt, readAt: w.observedAt, limit: (l: QuotaThresholds) => thresholdFor(l, w.windowMinutes), weekly: w.windowMinutes === 10_080 })),
+    ];
+    const closedAt = (at: number) => windows.filter(w => w.used !== null && w.used >= w.limit(limitsAt(at)) && (w.reset === null || w.reset > at));
+    const closed = closedAt(now), found = (opensAt !== null ? closedAt(opensAt - 1)[0] : closed.find(w => w.reset === null)) ?? closed[0];
+    if (!found) return null;
+    return { window: found.name, used: found.used!, limit: found.limit(limitsAt(now)), readAt: found.readAt, step: found.weekly ? weeklyStep(member, q, now) : null,
+      providerRule: found.weekly === true && !account.weeklyBudget && currentWeeklyBudget(member, q, now) !== null };
+  }
+
   private noEligibleResponse(
     accounts: readonly Account[],
     family: ModelFamily,
@@ -3769,7 +3828,7 @@ export class AccountPoolHub {
     plugin: boolean,
     blockedByPin?: "thread" | "external",
   ): Response {
-    const refusal = (status: number, code: string, message: string, pinnedReason: string) => {
+    const refusal = (status: number, code: string, message: string, pinnedReason: string, facts?: RefusalFacts) => {
       if (blockedByPin) {
         message = `${adapter.upstreamName}: Закреплённый за этим разговором аккаунт недоступен / The account pinned to this conversation is unavailable. ${pinnedReason}` +
           " Другие разрешённые аккаунты доступны, но автоматический переход между выходами выключен" +
@@ -3779,7 +3838,9 @@ export class AccountPoolHub {
             " / Choose another account via Pool in the thread header or enable switching between exits in Pooler settings.";
         }
       }
-      return this.errorResponse(adapter, request, status, message, {"x-bb-pool-error": code});
+      const response = this.errorResponse(adapter, request, status, message, {"x-bb-pool-error": code});
+      if (facts) this.refusalFacts.set(response, facts);
+      return response;
     };
     accounts = accounts.filter(account => purpose !== "autopilot" || account.autopilotAllowed);
     if (purpose === "autopilot" && !accounts.some(account => account.enabled)) {
@@ -3842,25 +3903,18 @@ export class AccountPoolHub {
       : quotaBlocked ? "Достигнут порог квоты / Pool quota threshold reached."
       : "Ограничение настроек пула / Pool policy restriction.";
     let details = "";
-    if (quotaBlocked && !providerSpent) {
+    const facts: RefusalFacts = { opensAt: opening?.at ?? null };
+    if (quotaBlocked) {
       // The share, the threshold and the time belong to one account: the one that opens first.
-      const account = opening?.account ?? usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now));
-      if (account) {
-        const q = this.options.quotas.get(account.id);
-        const limitsAt = (at: number) => policyThresholds(account, settings, q, at);
-        const windows: { used: number | null; reset: number | null; limit: (limits: QuotaThresholds) => number; weekly?: boolean }[] = [
-          {used:q.fiveHourUtilization,reset:q.fiveHourResetAt,limit:l=>l.fiveHour},
-          {used:q.sevenDayUtilization,reset:q.sevenDayResetAt,limit:l=>l.weekly,weekly:true},
-          {used:q.familyWeekly[family]?.utilization??null,reset:q.familyWeekly[family]?.resetAt??null,limit:l=>l.familyWeekly??l.weekly},
-          ...q.limitWindows.map(w=>({used:w.utilization,reset:w.resetAt,limit:(l:QuotaThresholds)=>thresholdFor(l, w.windowMinutes),weekly:w.windowMinutes===10080})),
-        ];
-        const closedAt = (at: number) => windows.filter(w=>w.used!==null&&w.used>=w.limit(limitsAt(at))&&(w.reset===null||w.reset>at));
-        const closed = closedAt(now);
-        // Of several closed windows, the one that keeps the account closed the longest.
-        const window = (opening ? closedAt(opening.at - 1)[0] : closed.find(w=>w.reset===null)) ?? closed[0];
-        if (window) details += ` Использовано / used ${Number((window.used!*100).toFixed(2))}%, порог / threshold ${Number((window.limit(limitsAt(now))*100).toFixed(2))}%.`;
-        if (window?.weekly && !account.weeklyBudget && currentWeeklyBudget(budgetAccount(account, settings), q, now))
-          details += " Общее правило / Provider weekly rule.";
+      const account = opening?.account ?? usable.find(account => !isQuotaExhausted(this.options.quotas.get(account.id), family, 1, now)) ?? usable[0];
+      const limit = account ? this.closingLimit(account, family, now, facts.opensAt!, exempt) : null;
+      if (limit) {
+        const { providerRule, ...shown } = limit;
+        Object.assign(facts, shown);
+        if (!providerSpent) {
+          details += ` Использовано / used ${Number((limit.used * 100).toFixed(2))}%, порог / threshold ${Number((limit.limit * 100).toFixed(2))}%.`;
+          if (providerRule) details += " Общее правило / Provider weekly rule.";
+        }
       }
     }
     // OpenCode ACP treats 403 as an authentication failure. Only known quota
@@ -3875,7 +3929,7 @@ export class AccountPoolHub {
     }
     // So does bb harness, which reaches the pool as a plugin.
     const status = openCodeQuota || (plugin && quotaBlocked) ? 400 : 403;
-    return refusal(status, reason, message + details, pinnedReason + details);
+    return refusal(status, reason, message + details, pinnedReason + details, facts);
   }
 
   private markError(accountId: string, message: string): void {

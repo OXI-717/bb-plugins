@@ -178,6 +178,22 @@ large counts alone cannot make stale failures current. Output remains below the
 BB one-MiB CLI limit at admitted capacity; persisted data limits remain unchanged.
 
 
+## Causes of refusals (0.4.212)
+
+`refusals.json` lies beside `recent.json` and is read by `bb pool refusals`. It is separate from the
+events above, which did not change. One row is one caller and one cause within one stop; a repeated
+refusal raises its `count` and replaces its numbers with the newest ones. A caller is a BB chat, or for
+Autopilot, issued keys and plugins without a chat the same `clientHash` as above.
+
+A refusal of Pooler is recognized by its `x-bb-pool-error` header. The share, the threshold, the step and
+the opening time are the values from which the text of the refusal is made. A 429 of the provider is
+recorded after its body has gone to the client, with the number from `error.code` or `code`. A 429 that
+Pooler answers by trying another account is not a refusal.
+
+Rows are kept in memory and written with the hourly history, so a request performs no disk I/O. The file is
+limited to 30 days, 4,096 rows and 8 MiB, with mode 0600. A damaged file is replaced by an empty record. Any failure
+raises `failuresSinceStart` and does not reach the request. Earlier versions do not read this file.
+
 ## Codex token counts and the prompt cache (0.4.172)
 
 `bb pool history --json` has a `codexUsage` part: how many input, cached, output and reasoning tokens the

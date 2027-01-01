@@ -157,6 +157,39 @@ agent could call the same method by itself. Every permission is in the journal. 
 does not go through Pooler at all (routing off, `bb pool bypass`, or the provider's own sign-in
 on the machine) is not checked either.
 
+## Why requests were refused
+
+`bb pool refusals [--days <1..30>] [--provider <provider>] [--json]` shows the stops that were
+open in the last 14 days, or in as many days as you ask for; each is counted whole, from its beginning. So with
+`--days 1` the refusals of a stop that began two days ago are all in its count. A stop that only ended in this time, with an
+answer to a waiting chat, is shown too. In JSON this is `"counts": "whole-stop"`. Times are in UTC.
+
+```
+Stops open between 2030-01-01 12:00 and 2030-01-15 12:00 UTC; each is counted whole, from its beginning
+zai: 1 stop, 5 refusals (chat 5), 2 chats
+
+1. zai, 2030-01-14 08:10 - 2030-01-14 10:05
+   POOL_QUOTA_THRESHOLD · week: used 50%, threshold 50% (step 1) · opens 2030-01-14 10:00
+   5 refusals · glm-5.2: 2 · longest wait 1 h 55 min
+   Other providers open then: opencode-go, kimi
+   thr_example1, thr_example2
+
+Recorded since 2030-01-01 09:00.
+```
+
+- **A stop** is one cause of one provider. It ends when a refused caller is answered again, when the
+  named opening time has passed, or after an hour without a refusal if no time was known.
+- **The numbers** are those of the newest refusal text. `PROVIDER_429` is a
+  refusal of the provider as it came, `POOL_RATE_LIMITED` the answer of Pooler after one; the number after a code is the one from the body of its answer.
+- **Other providers open then** is checked once, when the stop begins for a project. It is a fact about
+  that moment and no advice. `not checked` means that the check failed or has not run yet.
+- **Not covered:** chats of Antigravity, which do not pass through this route; model lists, token counts
+  and settings; a request that the client canceled; the spending limits of an issued key.
+- The record is the private file `refusals.json` beside the other observations. It keeps 30 days and at most
+  4,096 rows; a full record gives up its 256 oldest ones, and the command says how many were dropped. One caller
+  has at most 32 rows that still wait for an answer; the last one takes further causes as `other model`. It holds ids of chats and projects, and no text
+  of requests or answers, headers, keys, titles, account names or addresses.
+
 ## Public Codex resets
 
 The monitor is off by default. To opt in, set `BB_POOL_CODEX_RESET_MONITOR=1`

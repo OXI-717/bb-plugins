@@ -1240,6 +1240,7 @@ export function createAccountPoolPlugin(
       adminJournal,
     );
     operations.uncertainNativeLeases=()=>nativeSessions.uncertainLeases();
+    journal.refusals.openProviders=async projectId=>(await operations.readiness(projectId)).filter(({ready})=>ready).map(({provider})=>provider);
     operations.nativeReadiness=async projectId=>{
       const found=await nativeSessions.newChats(projectId);
       return found&&nativeReadiness(found,projectId,now(),maintenance.nativeAdmission!=='open');
@@ -1277,7 +1278,7 @@ export function createAccountPoolPlugin(
       reorder:async ids=>{await nativeSessions.reorder(ids);},
     };
     operations.routeTracking=async()=>{await egress.cleanup();return egress.capacity();};
-    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats,pluginClients,()=>modelAccess.report());
+    registerPoolCli(managementCli(bb,telemetry,adminJournal), operations, login, codexLogin, config, externalClients,browser,nativeSessions,egress,grokLogin,input=>runGuardProbe(guardAccess,input),(threadId,requestId)=>hub.cursorStreamProbe(threadId,requestId),maintenanceApi,input=>nativeSessions.preflight(input,()=>browserHost.call('nativeProbeCapabilities',{executorId:input.executorId},{hostId:input.hostId,timeoutMs:5000})),checkNativeStopped,nativeEgress,adminJournal,accountChats,pluginClients,()=>modelAccess.report(),options=>journal.refusals.report(options));
     registerUsageSource(bb, hub, false, nativeQuota);
     operations.prunePluginKeys = () => pluginClients.prune();
     operations.pluginProjects = () => pluginClients.bound();
