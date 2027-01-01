@@ -1,3 +1,4 @@
+import type {NativeSessions} from './native-sessions.js';
 import { isPluginPrincipal } from "./plugin-principal.js";
 import { projectTier } from "./project-policy.js";
 import { changeWeeklyBudget } from "./weekly-budget.js";
@@ -70,6 +71,10 @@ export class PoolOperations {
   routeTracking?:()=>Promise<NonNullable<PoolStatus["routeTracking"]>>;
   /** Accounts of the official Antigravity client. They live in a registry of their own and take the same calls. */
   native?: NativeAccountActions;
+  /** How the pauses of Antigravity sessions without a connection ended in a period. */
+  nativeLinkPauses?: NativeSessions['linkPauseCounts'];
+  /** Who waited for a place on an Antigravity account in a period, and who went without one. */
+  nativeQueue?: NativeSessions['queueTraceReport'];
   /** Null while the official client is not managed here. */
   nativeReadiness?: (projectId: string | null) => Promise<ProviderReadiness | null>;
   private nativeFor(id: string): NativeAccountActions | undefined {
@@ -448,6 +453,8 @@ export class PoolOperations {
       codexOverloads:'history' in first?first.codexOverloads:[],
       codexOverloadCoverage:'history' in first?first.codexOverloadCoverage:{unavailable:true},
       history:'history' in first?first.history:[],
+      ...(this.nativeLinkPauses?{nativeLinkPauses:this.nativeLinkPauses(from,to)}:{}),
+      ...(this.nativeQueue?{nativeQueue:this.nativeQueue(from,to)}:{}),
     };
   }
 

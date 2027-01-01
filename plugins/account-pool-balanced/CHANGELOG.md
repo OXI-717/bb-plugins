@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.207
+
+**A chat with a reminder for later now makes room for one that waits.** When all places of an Antigravity account are taken, Pooler asks an idle chat to stop its process. BB counts a message for later among the messages that wait, so a chat that had set itself a reminder kept its place all the time until then, and others left the queue without one. Such a message no longer counts until a minute before it is due. The reminder starts the chat again, with its history.
+
+- A chat with a message that waits now, is held by a plugin or has failed keeps its place, as before.
+- The same holds for a chat that was moved to another account and ends its process there once it is idle.
+
+**A session that goes without a place now leaves a record of the reason.** It says how long the session waited, how many places were taken, how many of them idle chats held, how many chats were asked to make room and did, and why each of the others could not be asked. `bb pool diagnostics` shows the records in `nativeQueue`, with counters of how many waited, got a place, went without and how many places became free on request.
+
+- The last 100 records and the counters of 14 days are kept, across restarts. There is no text of messages in them.
+- Limits, the priority reserve and the order of the queue have not changed.
+
+## 0.4.206
+
+**A pause of an Antigravity session without a connection now leaves a trace, also when all went well.** So far only a turn that ended showed that there had been a pause. The log of the plugin gets one line per pause: machine, chat, how long there was no confirmed connection, and how it ended: `resumed`, `expired`, `guard-refused`, `launcher-gone` or `ended`.
+
+- `bb pool diagnostics` counts these outcomes for the chosen period in `nativeLinkPauses`. The count is kept in memory and begins with the start of the plugin (`countedSince`).
+- Terms, places and the rules of admission have not changed.
+
 ## 0.4.205
 
 **An update no longer leaves an error of the previous version behind.** When an account was recovering from a hold of its provider and a long response was still open, the stopped version set one more timer. It read the database that BB had closed by then, and BB showed `The database connection is not open` at the plugin. A stopped version sets this timer no more. The open responses go on as before.
