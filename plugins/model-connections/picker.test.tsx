@@ -393,6 +393,40 @@ describe("the search", () => {
     expect(screen.getByRole("button", { name: /^Claude Code Two/ })).toBeTruthy();
     expect(host.models).toHaveBeenCalledTimes(4);
   });
+  it("keeps the failure of an opened provider when a search finds no models on the machine either", async () => {
+    host.models.mockImplementation(async ({ projectId }: { projectId?: string }) =>
+      projectId ? Promise.reject(Error("down")) : { modelLoadError: null, models: [] });
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    fireEvent.click(providerRow("codex"));
+    await screen.findByRole("alert");
+    type("two");
+    await waitFor(() => expect(host.models).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText(/^Searching models/)).toBeNull();
+    type("");
+    fireEvent.click(providerRow("codex"));
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+  it.each(["the machine first", "the chat first"])("reports a failure for the chat when the machine has no models: %s", async (first) => {
+    inThread();
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    const answers: { own?: () => void; machine?: () => void } = {};
+    host.models.mockImplementation(({ environmentId }: { environmentId?: string }) =>
+      new Promise((resolve, reject) => {
+        if (environmentId) answers.own = () => reject(Error("down"));
+        else answers.machine = () => resolve({ modelLoadError: null, models: [] });
+      }));
+    fireEvent.click(providerRow("codex"));
+    const [now, later] = first === "the machine first" ? [answers.machine, answers.own] : [answers.own, answers.machine];
+    await act(async () => now!());
+    expect(screen.queryByText("The provider has no available models")).toBeNull();
+    await act(async () => later!());
+    expect(screen.getByRole("alert")).toBeTruthy();
+    host.models.mockImplementation(async () => modelsOf("codex"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: /^Codex Two/ })).toBeTruthy();
+  });
   it("asks for nothing more once the search is cleared", async () => {
     await open();
     await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));

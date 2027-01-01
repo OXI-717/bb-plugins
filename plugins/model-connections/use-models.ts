@@ -47,14 +47,17 @@ export function useModels(place: Place | null, hostId: string | null) {
       const { place, hostId } = where.current;
       if (!place || !signal || signal.aborted) return;
       running.current++;
-      // A list that is there stays until a better one comes.
+      const filled = (list?: ModelList) =>
+        list?.status === "ready" && list.models.length > 0;
+      // Models that are there stay until an answer with a better list comes.
       const replace = (list: ModelList) =>
         setLists((all) =>
-          list.status !== "ready" && all[providerId]?.status === "ready"
+          list.status !== "ready" && filled(all[providerId])
             ? all
             : { ...all, [providerId]: list },
         );
-      replace({ status: "loading" });
+      if (!forSearch || !opened.current.has(providerId))
+        replace({ status: "loading" });
       const request = {
         ...(forSearch && hostId ? { hostId } : place),
         providerId,
@@ -75,8 +78,9 @@ export function useModels(place: Place | null, hostId: string | null) {
       running.current--;
       if (signal.aborted) return;
       if (!forSearch && list.status === "ready") exact.current.add(providerId);
-      // The list of the machine never covers the answer for the place, nor its failure the wait for it.
-      const other = list.status === "ready" ? exact.current : opened.current;
+      // The models of the machine never cover the answer for the place. Without any models it says
+      // nothing about a provider that is asked for the place too.
+      const other = filled(list) ? exact.current : opened.current;
       if (!forSearch || !other.has(providerId)) replace(list);
       if (list.status === "ready")
         setAnswered((ids) => (ids.includes(providerId) ? ids : [...ids, providerId]));
