@@ -48,6 +48,7 @@ import {z} from "zod";
 import { describeTransportError } from "./transport-diagnostics.js";
 import type { EgressEvent } from "./egress-diagnostics.js";
 import { NativePollLog } from "./native-poll-log.js";
+import { readTurnState } from "./native-turn-state.js";
 import { createUpstreamHosts, keptOrigins, UPSTREAM_ORIGINS_ENV, type KeptOrigins } from "./upstream-hosts.js";
 import { envContributor, type Timed } from "./env-delivery.js";
 import { MissedSettings } from "./lost-turns.js";
@@ -376,15 +377,10 @@ export function createAccountPoolPlugin(
     nativeSessions.onSettingsUnreadable=()=>bb.log.warn('Account Pooler native account settings cannot be read. Accounts run without weekly rules, personal limits and schedules until these are set again.');
     nativeSessions.onPausesUnreadable=()=>bb.log.warn('Account Pooler native pauses cannot be read. No machine is paused until the next pause is set.');
     nativeSessions.onIdleStopAsked=entry=>bb.log.info('Account Pooler asked an idle Antigravity session to stop '+JSON.stringify(entry));
-    nativeSessions.turnState=async({hostId,projectId,threadId},signal)=>{
-      const thread=await bb.sdk.threads.get({threadId,include:'environment',signal});
-      const own=thread.id===threadId&&thread.projectId===projectId&&thread.providerId==='acp-agy'&&
-        'environment' in thread&&thread.environment?.hostId===hostId;
-      // Only a settled thread with nothing queued has finished its turn. A failed one is told apart; any other state proves nothing.
-      const settled=own&&thread.queuedMessageCount===0;
-      return {finished:settled&&thread.status==='idle',failed:settled&&thread.status==='error',
-        held:own&&!settled&&(thread.status==='idle'||thread.status==='error'),since:thread.updatedAt};
-    };
+    nativeSessions.onLinkPauseEnded=entry=>bb.log.info('Account Pooler pause of an Antigravity session without connection '+JSON.stringify(entry));
+    nativeSessions.turnState=(scope,signal)=>readTurnState(bb.sdk,scope,signal,now);
+    nativeSessions.onQueueLeft=entry=>bb.log.info('Account Pooler Antigravity session got no place '+JSON.stringify(entry));
+    nativeSessions.onQueueTraceUnstored=()=>bb.log.warn('Account Pooler cannot store what it notes about the Antigravity queue; it is kept in memory and written with the next change.');
     // What the next turn of a chat runs with: its last request, which BB records before it starts the agent.
     nativeSessions.readModel=async(threadId,signal)=>(await bb.sdk.threads.defaultExecutionOptions({threadId,signal}))?.model??null;
     nativeSessions.onModelUnknown=entry=>bb.log.info('Account Pooler could not tell which Antigravity quota this chat spends, both count for it '+JSON.stringify(entry));
@@ -1209,6 +1205,8 @@ export function createAccountPoolPlugin(
       const found=await nativeSessions.newChats(projectId);
       return found&&nativeReadiness(found,projectId,now(),maintenance.nativeAdmission!=='open');
     };
+    operations.nativeLinkPauses=(from,to)=>nativeSessions.linkPauseCounts(from,to);
+    operations.nativeQueue=(from,to)=>nativeSessions.queueTraceReport(from,to);
     operations.native={
       add:async({label,...extra})=>{
         const added=await addNativeAccount(label,extra);

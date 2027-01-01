@@ -954,7 +954,8 @@ it('asks a session to stop for a waiting one only when BB shows its own turn as 
   let shown:(threadId:string)=>object=threadId=>({...settled(threadId),status:'active'});
   const get=vi.fn(async({threadId}:{threadId:string})=>shown(threadId));
   const dataDir=await mkdtemp(path.join(tmpdir(),'native-pool-'));
-  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:nativeTestHosts('host-one'),threads:{get:get as never}}});
+  let rows:object[]=[];
+  const host=createFakePluginHost({pluginId:'account-pool',dataDir,sdk:{hosts:nativeTestHosts('host-one'),threads:{get:get as never,queue:{list:(async()=>rows) as never}}}});
   vi.useFakeTimers({toFake:['Date']});
   try{
     await createAccountPoolPlugin({fetch:vi.fn(async()=>new Response('{}'))})(host.bb);
@@ -991,7 +992,11 @@ it('asks a session to stop for a waiting one only when BB shows its own turn as 
     }
     shown=()=>{throw Error('not available');};
     expect(await asked()).toBe(false);
-    shown=settled;
+    // A reminder for later does not keep the chat from making room, a message that is due does.
+    shown=threadId=>({...settled(threadId),queuedMessageCount:1});
+    rows=[{sendAt:Date.now()+20*60_000,failureReason:null,waitingOn:{kind:'plugin'}}];
+    expect(await asked()).toBe(false);
+    rows=[{sendAt:Date.now()+20*60_000,failureReason:null,waitingOn:{kind:'time'}}];
     expect(await asked()).toBe(true);
   }finally{vi.useRealTimers();await host.harness.lifecycle.dispose();await rm(dataDir,{recursive:true,force:true});}
 });

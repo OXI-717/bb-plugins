@@ -111,6 +111,16 @@ it('separates hosts, bounds their number and flushes the last window on close',(
   expect(f.lines).toHaveLength(1);
 });
 
+it('starts no window for a poll that ends after the close',()=>{
+  const f=fixture();
+  f.poll(1);
+  f.log.close();
+  f.poll(2);
+  expect(vi.getTimerCount()).toBe(0);
+  f.log.close();
+  expect(f.lines).toHaveLength(1);
+});
+
 it('does not take a check settled by another one for a changed decision',()=>{
   const f=fixture();
   f.guard({});
