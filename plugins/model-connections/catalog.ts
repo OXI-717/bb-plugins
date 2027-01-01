@@ -33,6 +33,15 @@ export const pooledRoutes: Readonly<Record<string, string>> = {
   "acp-opencode-zai": "zai",
   "acp-opencode-go": "opencode-go",
   "acp-opencode-neuraldeep": "neuraldeep",
+  "acp-agy": "agy",
+};
+// The pool keeps Antigravity accounts in a list of their own and does not show it to other
+// plugins. For this route the sign-in state that BB reports stands in for the account check.
+const accountsNotReported = "agy";
+const signInProblems: Readonly<Record<string, DetailCode>> = {
+  unauthenticated: "loginRequired",
+  expired: "reloginRequired",
+  unsupported_version: "updateRequired",
 };
 export function classifyConnections(
   providers: CatalogProvider[],
@@ -65,7 +74,9 @@ export function classifyConnections(
     const configured =
       key !== undefined &&
       pool?.routing[key] === true &&
-      pool.accounts.some((a) => a.provider === key && a.enabled);
+      (key === accountsNotReported
+        ? state === "ready"
+        : pool.accounts.some((a) => a.provider === key && a.enabled));
     let detailCode: DetailCode = local
       ? "needsCheck"
       : pool === null
@@ -75,17 +86,16 @@ export function classifyConnections(
         : pool.routing[key] !== true
           ? "routeDisabled"
           : !configured
-            ? "noEnabledAccounts"
+            ? key === accountsNotReported
+              ? (signInProblems[state] ?? "needsCheck")
+              : "noEnabledAccounts"
             : "viaPool";
     if (onServer) {
       if (modelCount) detailCode = "onServer";
       else if (modelCount === 0) detailCode = "serverNoModels";
     } else if (local && state === "ready") detailCode = "localAuth";
     if (state === "not_installed") detailCode = "notInstalled";
-    else if (local && state === "unauthenticated") detailCode = "loginRequired";
-    else if (local && state === "expired") detailCode = "reloginRequired";
-    else if (local && state === "unsupported_version")
-      detailCode = "updateRequired";
+    else if (local) detailCode = signInProblems[state] ?? detailCode;
     if (!p.available) detailCode = "connectionUnavailable";
     const marks: Record<string, string> = {
       kimi: "K",

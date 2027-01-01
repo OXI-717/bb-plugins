@@ -62,6 +62,45 @@ describe("connection grouping", () => {
       group: "pool", selectable: false, detailCode: "routeDisabled",
     });
   });
+  it("lists Antigravity through the pool by its route and the state of the client", () => {
+    // As the pool answers: the route is there, the Antigravity accounts are not.
+    const row = (routed: boolean, state?: string) =>
+      classifyConnections(
+        [provider("acp-agy", "Antigravity")],
+        new Map(state ? [["acp-agy", state]] : []),
+        { routing: { agy: routed }, accounts: [{ provider: "codex", enabled: true }] },
+        [],
+        null,
+      )[0]!;
+    expect(row(true, "ready")).toMatchObject({
+      group: "pool", selectable: true, detailCode: "viaPool",
+    });
+    for (const [routed, state, detailCode] of [
+      [false, "ready", "routeDisabled"],
+      [false, "unauthenticated", "routeDisabled"],
+      [true, undefined, "needsCheck"],
+      [true, "unauthenticated", "loginRequired"],
+      [true, "expired", "reloginRequired"],
+      [true, "unsupported_version", "updateRequired"],
+      [true, "not_installed", "notInstalled"],
+    ] as const)
+      expect(row(routed, state)).toMatchObject({
+        group: "pool", selectable: false, detailCode,
+      });
+  });
+  it("keeps the Antigravity client that BB brings itself apart from the pooled one", () => {
+    const rows = classifyConnections(
+      [provider("acp-antigravity", "Antigravity"), provider("acp-agy", "Antigravity")],
+      new Map([["acp-antigravity", "ready"], ["acp-agy", "ready"]]),
+      { routing: { agy: true }, accounts: [] },
+      [],
+      null,
+    );
+    expect(rows.map((x) => [x.id, x.group, x.detailCode])).toEqual([
+      ["acp-antigravity", "local", "localAuth"],
+      ["acp-agy", "pool", "viaPool"],
+    ]);
+  });
   it("does not offer confirmed missing Pi or unknown local auth as usable", () => {
     const rows = classifyConnections(
       [provider("pi"), provider("acp-grok")],

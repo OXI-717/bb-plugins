@@ -21,8 +21,9 @@ const poolOutput = z.object({
     cursor: z.boolean(),
     devin: z.boolean(),
     "opencode-go": z.boolean(),
-    // A pool released before NeuralDeep does not send it. That must not hide the other routes.
+    // A pool released before one of these does not send it. That must not hide the other routes.
     neuraldeep: z.boolean().default(false),
+    agy: z.boolean().default(false),
   }),
   accounts: z
     .array(z.object({ provider: z.string(), enabled: z.boolean() }))
