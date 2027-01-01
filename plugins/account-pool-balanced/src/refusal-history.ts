@@ -15,6 +15,10 @@ const MAX_BYTES = 8 * 1024 * 1024;
 /** A report of more rows would not fit into one answer of the command line. */
 export const REPORT_MAX_ROWS = 1000;
 const MAX_WAITING_CHECKS = 32;
+/** Rows that wait for one caller. The last of them takes all further causes, without a model. */
+const MAX_CALLER_ROWS = 32;
+/** A full history gives up this many of its oldest rows at once, so that not every refusal has to look for one. */
+const EVICTED_AT_ONCE = 256;
 const SCHEMA = "bb-account-pool/refusals/1";
 /** The provider itself answered 429. All other codes are those of Pooler. */
 export const PROVIDER_LIMIT = "PROVIDER_429";
@@ -61,10 +65,13 @@ export type RefusalRow = z.infer<typeof rowSchema>;
 export type RefusalFacts = Partial<Pick<Refusal, keyof typeof factsShape>>;
 export type RefusalCaller = Pick<Refusal, keyof typeof callerShape>;
 
+/** Which other providers were open to a project, and the rows that wait for that answer. */
+type Others = { open: RefusalRow["open"]; rows: RefusalRow[] | null };
+/** A stop that refusals with the same cause join. */
+type Stop = { id: number; until: number; projects: Map<string | null, Others> };
 /** A stop whose opening time has passed is over. So is one without a known time after a quiet hour. */
 const OPENING_GRACE_MS = 5 * MINUTE_MS, QUIET_MS = HOUR_MS;
-const current = (row: Pick<RefusalRow, "opensAt" | "last">, at: number) =>
-  at <= (row.opensAt === null ? row.last + QUIET_MS : row.opensAt + OPENING_GRACE_MS);
+const lasts = ({ opensAt }: Pick<Refusal, "opensAt">, at: number) => opensAt === null ? at + QUIET_MS : opensAt + OPENING_GRACE_MS;
 const callerKey = (caller: RefusalCaller) => JSON.stringify([caller.provider, caller.who, caller.projectId, caller.threadId ?? caller.clientHash]);
 const causeKey = (row: Refusal) => JSON.stringify([row.provider, row.code, row.supplierCode, row.window]);
 /** A rule for a model refuses that model only, and a weekly limit of a model family only that family. */
@@ -80,13 +87,16 @@ export function supplierCode(body: string): string | null {
   return null;
 }
 
-/** No disk I/O while a request is served: rows live in memory and are written together with the other histories. */
+/**
+ * No disk I/O while a request is served: rows live in memory and are written together with the other histories.
+ * A refusal looks at the rows of its caller only; the whole history is read for a report, a snapshot or a full history.
+ */
 export class RefusalHistory {
-  private rows: RefusalRow[] = [];
+  private readonly rows = new Set<RefusalRow>();
   /** Rows whose caller has not been served again. */
   private readonly waiting = new Map<string, RefusalRow[]>();
-  /** The stop that a new refusal with the same cause joins. */
-  private readonly stops = new Map<string, number>();
+  /** The running stop of every cause. */
+  private readonly stops = new Map<string, Stop>();
   private nextStop = 1;
   private startedAt: number;
   private evictedRows = 0;
@@ -110,7 +120,7 @@ export class RefusalHistory {
         if (stat.size > MAX_BYTES) throw Error("oversized refusals");
         const saved = fileSchema.parse(JSON.parse(await fs.readFile(this.file, "utf8")));
         if (saved.startedAt > this.now()) throw Error("future refusals");
-        this.rows = saved.rows;
+        for (const row of saved.rows) this.rows.add(row);
         this.startedAt = saved.startedAt;
         this.evictedRows = saved.evictedRows;
       }
@@ -123,12 +133,18 @@ export class RefusalHistory {
     try {
       if (this.closed) return;
       const refusal = refusalSchema.parse({ ...caller, clientHash: caller.threadId === null ? caller.clientHash : null, code, ...facts });
-      const key = callerKey(refusal), cause = causeKey(refusal);
-      const row = this.waiting.get(key)?.find(row => causeKey(row) === cause && concerns(row, refusal) && current(row, at));
+      const key = callerKey(refusal), cause = causeKey(refusal), stop = this.stop(cause, at), own = this.waiting.get(key) ?? [];
+      const known = () => own.find(row => row.stop === stop.id && causeKey(row) === cause && concerns(row, refusal));
+      let row = known();
+      if (!row && own.length >= MAX_CALLER_ROWS - 1) {
+        refusal.model = null;
+        row = known();
+      }
+      stop.until = lasts(refusal, at);
       this.dirty = true;
       // The row keeps the numbers of the newest refusal, the one a person sees last.
       if (row) Object.assign(row, refusal, { last: Math.max(row.last, at), count: row.count + 1 });
-      else this.add(key, cause, refusal, at);
+      else this.add(key, stop, refusal, at);
     } catch { this.failures++; }
   }
 
@@ -142,7 +158,7 @@ export class RefusalHistory {
       for (const row of rows) if (concerns(row, caller)) {
         row.resumedAt = Math.max(row.last, at);
         // Whoever is refused from now on has met a new stop.
-        if (this.stops.get(causeKey(row)) === row.stop) this.stops.delete(causeKey(row));
+        if (this.stops.get(causeKey(row))?.id === row.stop) this.stops.delete(causeKey(row));
         this.dirty = true;
       }
       const left = rows.filter(row => row.resumedAt === null);
@@ -150,60 +166,79 @@ export class RefusalHistory {
     } catch { this.failures++; }
   }
 
-  private add(key: string, cause: string, refusal: Refusal, at: number): void {
-    this.prune();
-    while (this.rows.length >= REFUSALS_MAX_ROWS) {
-      this.rows.splice(this.rows.reduce((oldest, row, index) => row.last < this.rows[oldest]!.last ? index : oldest, 0), 1);
-      this.evictedRows++;
-      this.index();
-    }
-    const known = this.stops.get(cause);
-    const stop = known !== undefined && this.rows.some(row => row.stop === known && current(row, at)) ? known : this.nextStop++;
-    this.stops.set(cause, stop);
-    const beside = this.rows.find(row => row.stop === stop && row.projectId === refusal.projectId);
-    const row: RefusalRow = { ...refusal, stop, from: at, last: at, count: 1, open: beside?.open ?? null, resumedAt: null };
-    this.rows.push(row);
-    this.waiting.set(key, [...this.waiting.get(key) ?? [], row]);
-    if (!beside) this.check(row);
+  private stop(cause: string, at: number): Stop {
+    let stop = this.stops.get(cause);
+    if (!stop || at > stop.until) this.stops.set(cause, stop = { id: this.nextStop++, until: at, projects: new Map() });
+    return stop;
   }
 
-  private check({ stop, provider, projectId }: RefusalRow): void {
-    const ask = this.openProviders;
-    if (!ask || this.waitingChecks >= MAX_WAITING_CHECKS) return;
+  private add(key: string, stop: Stop, refusal: Refusal, at: number): void {
+    if (this.rows.size >= REFUSALS_MAX_ROWS) this.evict([...this.rows].sort((left, right) => left.last - right.last).slice(0, EVICTED_AT_ONCE));
+    const own = this.waiting.get(key) ?? [];
+    if (own.length >= MAX_CALLER_ROWS) this.evict([own.reduce((oldest, row) => row.last < oldest.last ? row : oldest)]);
+    const beside = stop.projects.get(refusal.projectId);
+    const row: RefusalRow = { ...refusal, stop: stop.id, from: at, last: at, count: 1, open: beside?.open ?? null, resumedAt: null };
+    this.rows.add(row);
+    this.wait(key, row);
+    if (beside) beside.rows?.push(row); else this.check(stop, row);
+  }
+
+  private check(stop: Stop, row: RefusalRow): void {
+    const ask = this.waitingChecks < MAX_WAITING_CHECKS ? this.openProviders : undefined, project: Others = { open: null, rows: ask ? [row] : null };
+    stop.projects.set(row.projectId, project);
+    if (!ask) return;
     this.waitingChecks++;
     this.checks = this.checks.then(async () => {
       // The answer to the client goes first.
       await new Promise<void>(resolve => { setImmediate(resolve); });
       if (this.closed) return;
-      const open = (await ask(projectId)).filter(other => other !== provider);
-      for (const row of this.rows) if (row.stop === stop && row.projectId === projectId) row.open = [...open];
+      project.open = (await ask(row.projectId)).filter(other => other !== row.provider);
+      for (const waiting of project.rows!) waiting.open = [...project.open];
       this.dirty = true;
-    }).catch(() => { this.failures++; }).finally(() => { this.waitingChecks--; });
+    }).catch(() => { this.failures++; }).finally(() => { this.waitingChecks--; project.rows = null; });
   }
 
+  private wait(key: string, row: RefusalRow): void {
+    const rows = this.waiting.get(key);
+    if (rows) rows.push(row); else this.waiting.set(key, [row]);
+  }
+
+  private drop(row: RefusalRow): void {
+    this.rows.delete(row);
+    this.dirty = true;
+    if (row.resumedAt !== null) return;
+    const key = callerKey(row), left = (this.waiting.get(key) ?? []).filter(other => other !== row);
+    if (left.length) this.waiting.set(key, left); else this.waiting.delete(key);
+  }
+
+  private evict(rows: readonly RefusalRow[]): void {
+    for (const row of rows) this.drop(row);
+    this.evictedRows += rows.length;
+  }
+
+  /** Once, after the file has been read. */
   private index(): void {
-    this.waiting.clear();
-    this.stops.clear();
-    const over = new Set(this.rows.filter(row => row.resumedAt !== null).map(row => row.stop));
-    for (const row of this.rows) {
+    const over = new Set([...this.rows].filter(row => row.resumedAt !== null).map(row => row.stop));
+    for (const row of [...this.rows].sort((left, right) => left.last - right.last)) {
       this.nextStop = Math.max(this.nextStop, row.stop + 1);
-      const cause = causeKey(row), key = callerKey(row);
-      if (!over.has(row.stop)) this.stops.set(cause, Math.max(row.stop, this.stops.get(cause) ?? 0));
-      if (row.resumedAt === null) this.waiting.set(key, [...this.waiting.get(key) ?? [], row]);
+      if (row.resumedAt === null) this.wait(callerKey(row), row);
+      const cause = causeKey(row), known = this.stops.get(cause);
+      if (over.has(row.stop) || (known && known.id > row.stop)) continue;
+      const stop: Stop = known?.id === row.stop ? known : { id: row.stop, until: 0, projects: new Map() };
+      stop.until = lasts(row, row.last);
+      stop.projects.set(row.projectId, { open: row.open, rows: null });
+      this.stops.set(cause, stop);
     }
   }
 
   private prune(): void {
-    const since = this.now() - REFUSALS_TTL_MS, kept = this.rows.filter(row => row.last >= since);
-    if (kept.length === this.rows.length) return;
-    this.rows = kept;
-    this.index();
-    this.dirty = true;
+    const since = this.now() - REFUSALS_TTL_MS;
+    for (const row of this.rows) if (row.last < since) this.drop(row);
   }
 
   report({ from = this.now() - REFUSALS_TTL_MS, provider }: { from?: number; provider?: PoolProvider } = {}) {
     this.prune();
-    const found = this.rows.filter(row => (provider === undefined || row.provider === provider) && Math.max(row.last, row.resumedAt ?? 0) >= from);
+    const found = [...this.rows].filter(row => (provider === undefined || row.provider === provider) && Math.max(row.last, row.resumedAt ?? 0) >= from);
     const providers = [...new Set(found.map(row => row.provider))].sort().map(name => {
       const rows = found.filter(row => row.provider === name);
       const refusals = (who?: RefusalRow["who"]) => rows.reduce((sum, row) => sum + (who === undefined || row.who === who ? row.count : 0), 0);
@@ -235,7 +270,7 @@ export class RefusalHistory {
     this.writing = (async () => {
       const temporary = `${this.file}.tmp`;
       try {
-        const text = JSON.stringify({ schema: SCHEMA, startedAt: this.startedAt, evictedRows: this.evictedRows, rows: this.rows });
+        const text = JSON.stringify({ schema: SCHEMA, startedAt: this.startedAt, evictedRows: this.evictedRows, rows: [...this.rows] });
         if (Buffer.byteLength(text) > MAX_BYTES) throw Error("oversized refusals");
         await fs.writeFile(temporary, text, { mode: 0o600 });
         await fs.chmod(temporary, 0o600);

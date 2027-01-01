@@ -182,9 +182,10 @@ Recorded since 2030-01-01 09:00.
 - **Other providers open then** is checked once, when the stop begins for a project. It is a fact about
   that moment and no advice. `not checked` means that the check failed or has not run yet.
 - **Not covered:** chats of Antigravity, which do not pass through this route; model lists, token counts
-  and settings; a request that the client canceled; a model that is not open, which `bb pool models` lists.
+  and settings; a request that the client canceled; the spending limits of an issued key.
 - The record is the private file `refusals.json` beside the other observations. It keeps 30 days and at most
-  4,096 rows; the command says how many were dropped. It holds ids of chats and projects, and no text
+  4,096 rows; a full record gives up its 256 oldest ones, and the command says how many were dropped. One caller
+  has at most 32 rows that still wait for an answer; the last one takes further causes as `other model`. It holds ids of chats and projects, and no text
   of requests or answers, headers, keys, titles, account names or addresses.
 
 ## Public Codex resets

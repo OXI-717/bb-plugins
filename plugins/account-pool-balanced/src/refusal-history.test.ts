@@ -7,7 +7,7 @@ import { registerPoolCli } from "./cli.js";
 import { accountPoolConfigSchema, type Account, type AccountQuota, type PoolProvider } from "./contracts.js";
 import { createHub } from "./hub.js";
 import { pluginPrincipal } from "./plugin-principal.js";
-import { REFUSALS_MAX_ROWS, REFUSALS_TTL_MS, RefusalHistory, supplierCode, type RefusalCaller, type RefusalReport } from "./refusal-history.js";
+import { REFUSALS_MAX_ROWS, REFUSALS_TTL_MS, RefusalHistory, supplierCode, type RefusalCaller, type RefusalReport, type RefusalRow } from "./refusal-history.js";
 import { RequestJournal } from "./request-journal.js";
 import { AccountStore, PoolAffinityStore, QUOTA_MIGRATIONS, QuotaStore } from "./store.js";
 
@@ -188,6 +188,23 @@ describe("one stop", () => {
     expect(f.report().stops.map(stop => [stop.from, stop.refusals])).toEqual([[NOW, 2], [NOW + 21 * MINUTE, 1]]);
   });
 
+  it("does not go on for a chat that is refused again after the end", async () => {
+    const { refusals, clock } = await history(), facts = { opensAt: NOW + DAY };
+    const ask = vi.fn(async (): Promise<PoolProvider[]> => ["kimi"]);
+    refusals.openProviders = ask;
+    refusals.refused(caller(), "POOL_QUOTA_THRESHOLD", facts);
+    refusals.refused(caller({ threadId: OTHER_CHAT }), "POOL_QUOTA_THRESHOLD", facts);
+    clock.now += MINUTE;
+    refusals.served(caller());
+    refusals.refused(caller({ threadId: OTHER_CHAT }), "POOL_QUOTA_THRESHOLD", facts);
+    await settled();
+    expect(refusals.report().stops.map(stop => stop.callers.map(({ threadId, count }) => [threadId, count]))).toEqual([[[CHAT, 1], [OTHER_CHAT, 1]], [[OTHER_CHAT, 1]]]);
+    expect(ask).toHaveBeenCalledTimes(2);
+    clock.now += MINUTE;
+    refusals.served(caller({ threadId: OTHER_CHAT }));
+    expect(refusals.report().stops.flatMap(stop => stop.callers.map(({ resumedAt }) => resumedAt))).toEqual([NOW + MINUTE, NOW + 2 * MINUTE, NOW + 2 * MINUTE]);
+  });
+
   it("is over when its opening time has passed, or after a quiet hour without one", async () => {
     const { refusals, clock } = await history();
     refusals.refused(caller(), "POOL_QUOTA_THRESHOLD", { opensAt: NOW + HOUR });
@@ -246,8 +263,50 @@ describe("the file", () => {
     expect(refusals.report().stops).toEqual([]);
     for (let index = 0; index <= REFUSALS_MAX_ROWS; index++) refusals.refused(caller({ threadId: `thr_row${1000 + index}` }), "POOL_ACCOUNT_HELD", {}, clock.now + index);
     const report = refusals.report();
-    expect(report).toMatchObject({ evictedRows: 1, providers: [{ chats: REFUSALS_MAX_ROWS }], omittedRows: REFUSALS_MAX_ROWS - 1000 });
+    expect(report).toMatchObject({ evictedRows: 256, providers: [{ chats: REFUSALS_MAX_ROWS - 255 }], omittedRows: REFUSALS_MAX_ROWS - 255 - 1000 });
     expect(report.stops[0]!.callers.at(-1)!.threadId).toBe(`thr_row${1000 + REFUSALS_MAX_ROWS}`);
+  });
+
+  /** Counts how often the record looks at a row, in the whole history and among the rows of one caller. */
+  function looks(refusals: RefusalHistory) {
+    const seen = { history: 0, most: 0, now: 0 };
+    class Counted extends Set<RefusalRow> {
+      override add(row: RefusalRow) {
+        const { stop } = row;
+        Object.defineProperty(row, "stop", { enumerable: true, get: () => { seen.now++; return stop; } });
+        return super.add(row);
+      }
+      override *[Symbol.iterator](): ReturnType<Set<RefusalRow>["values"]> { for (const row of super.values()) { seen.history++; yield row; } return undefined; }
+    }
+    Object.assign(refusals, { rows: new Counted() });
+    return { seen, refuse: (...args: Parameters<RefusalHistory["refused"]>) => { seen.now = 0; refusals.refused(...args); seen.most = Math.max(seen.most, seen.now); } };
+  }
+
+  it("gives one caller 32 rows, whatever models it makes up, and looks at no others", async () => {
+    const { refusals } = await history(), { seen, refuse } = looks(refusals), key = caller({ who: "key", threadId: null, clientHash: "a".repeat(24) });
+    refuse(caller(), "POOL_ACCOUNT_HELD");
+    for (let number = 1; number <= 10_000; number++) refuse({ ...key, model: `glm-${number}` }, "POOL_MODEL_NOT_OPEN", {}, NOW + number);
+    expect(seen.history).toBe(0);
+    expect(seen.most).toBeLessThanOrEqual(2 * 32);
+    const { providers, stops, evictedRows, failuresSinceStart } = refusals.report();
+    expect([evictedRows, failuresSinceStart]).toEqual([0, 0]);
+    expect(providers[0]!.refusalsBy).toEqual({ chat: 1, autopilot: 0, key: 10_000, plugin: 0 });
+    const rows = stops.find(stop => stop.code === "POOL_MODEL_NOT_OPEN")!.callers;
+    expect(rows).toHaveLength(32);
+    expect(rows.at(-1)).toMatchObject({ model: null, count: 10_000 - 31 });
+  });
+
+  it("gives up the oldest rows of a caller that is never answered over many stops", async () => {
+    const { refusals, clock } = await history();
+    for (let number = 1; number <= 40; number++, clock.now += 2 * HOUR) refusals.refused(caller(), "POOL_ACCOUNT_HELD");
+    expect(refusals.report()).toMatchObject({ evictedRows: 8, providers: [{ stops: 32, refusals: 32 }] });
+  });
+
+  it("looks at the whole history only when it is full", async () => {
+    const { refusals } = await history(), { seen, refuse } = looks(refusals), count = 10_000;
+    for (let number = 1; number <= count; number++) refuse(caller({ threadId: `thr_row${10_000 + number}` }), "POOL_ACCOUNT_HELD", {}, NOW + number);
+    expect(seen.history / count).toBeLessThan(16);
+    expect(seen.most).toBeLessThanOrEqual(2 * 32);
   });
 
   it.each(["{", "{\"schema\":\"other\"}", "[]"])("starts empty from a damaged file (%s)", async text => {
