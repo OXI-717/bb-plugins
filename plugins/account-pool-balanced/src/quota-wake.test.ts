@@ -171,13 +171,17 @@ it('names the end of the schedule pause when a window resets at night', async ()
   expect([refused.code, refused.text.includes(opens(NOW + 47 * HOUR))]).toEqual(['POOL_QUOTA_EXHAUSTED', true]);
 });
 
-it('names the next allowed day of a schedule', async () => {
+it.each([
+  ['after the end of the allowed day', 12 * HOUR, 167 * HOUR],
+  ['at the hour of the start on another day', 191 * HOUR, 335 * HOUR],
+  ['within the minute of the start on another day', 191 * HOUR + 30_000, 335 * HOUR],
+])('names the next allowed day of a schedule when the reset is %s', async (_name, reset, open) => {
   const f = await pool();
-  // NOW is a Monday. The five hours reset at 22:00, after the end of the only allowed day.
-  const account = await f.add('mondays', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + 12 * HOUR });
+  // NOW is a Monday, the only allowed day.
+  const account = await f.add('mondays', { fiveHourUtilization: 0.9, fiveHourResetAt: NOW + reset });
   await f.accounts.setPolicy(account.id, { enabled: true, fiveHourKeep: null, weeklyKeep: null, reserveDrainHours: null,
     schedule: { timeZone: 'UTC', intervals: [{ days: [1], start: '09:00', end: '18:00' }] } });
-  expect(said(await f.send())).toBe(`${share(90, 50)} ${opens(NOW + 167 * HOUR)}`);
+  expect(said(await f.send())).toBe(`${share(90, 50)} ${opens(NOW + open)}`);
 });
 
 it('names the moment at which the cap of a reserve has grown enough', async () => {

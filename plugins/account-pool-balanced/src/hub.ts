@@ -3746,14 +3746,15 @@ export class AccountPoolHub {
       if (grown !== null) moments.add(grown);
     }
     for (const from of [...moments]) for (let day = 0; day < 8; day++) {
-      const open = scheduleOpenings(account.policy, from + day * 86_400_000).filter(at => scheduleAllows(account.policy, at));
+      // From just before the minute, or an interval that starts in it is passed over every day.
+      const open = scheduleOpenings(account.policy, Math.floor(from / 60_000) * 60_000 - 1 + day * 86_400_000).filter(at => scheduleAllows(account.policy, at));
       if (open.length === 0) continue;
       moments.add(Math.min(...open));
       break;
     }
     // With a limit, look in between as well. A refusal has none: its reset may be years away.
     if (Number.isFinite(until)) for (let at = now + QUOTA_SCAN_MS; at <= until; at += QUOTA_SCAN_MS) moments.add(at);
-    return [...moments].filter(at => at <= until).sort((left, right) => left - right);
+    return [...moments].filter(at => at >= now && at <= until).sort((left, right) => left - right);
   }
 
   private noEligibleResponse(
