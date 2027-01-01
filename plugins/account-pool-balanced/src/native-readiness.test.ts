@@ -112,7 +112,8 @@ describe('the read-only snapshots of a project',()=>{
 
   it('judge the account by its role in the project, both alike',async()=>{
     // A reserve keeps part of its week for others, a primary account does not.
-    const target=await scoped({gemini:[10,90],claude:[10,20]},{onlySelected:true,rules:[{projectId:'project-one',role:'reserve'}]});
+    // The cap of a reserve grows over the working days up to 98 %, so 99 % is closed on any day of the week.
+    const target=await scoped({gemini:[10,99],claude:[10,20]},{onlySelected:true,rules:[{projectId:'project-one',role:'reserve'}]});
     const [account]=(await target.read('status')).native.accounts,{entries}=await target.read('readiness');
     expect(account).toMatchObject({role:'reserve',modelGroups:[{group:'gemini',state:'reserve-only',weekly:{closed:true}},{group:'claude',state:'open',weekly:{closed:false}}]});
     expect(entries.find(({provider}:{provider:string})=>provider==='agy').groups).toEqual([
