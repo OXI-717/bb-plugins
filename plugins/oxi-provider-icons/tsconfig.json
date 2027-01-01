@@ -19,12 +19,8 @@
     "jsx": "react-jsx"
   },
   "include": [
-    "icons.tsx",
-    "app.tsx",
-    "server.ts",
-    "app.test.tsx",
-    "icons.test.tsx",
-    "preview.test.tsx",
+    "*.ts",
+    "*.tsx",
     "preview/main.tsx",
     "preview/sdk.tsx"
   ]

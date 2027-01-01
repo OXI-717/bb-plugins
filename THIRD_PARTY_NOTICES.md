@@ -20,10 +20,11 @@ preserved in `plugins/auto-archive/LICENSE`.
 ## Provider Icons
 
 `plugins/oxi-provider-icons` reuses upstream BB (get-bb/bb, MIT License,
-Copyright (c) 2026 Michael Yong) `provider-acp` registry icon geometry for six
-marks: `registry-antigravity-acp.svg`, `registry-gemini.svg` (used for
-`acp-oxi-google-ultra`), `registry-kimi-code.svg`, `cursor.svg` and
-`registry-devin.svg` (both with a small local pool badge) and `opencode.svg`
-(with a small local go badge). The badges and the Z.ai and NeuralDeep monograms are local
+Copyright (c) 2026 Michael Yong) icon geometry for eight marks. From
+`provider-acp`: `registry-antigravity-acp.svg`, `registry-gemini.svg` (used for
+`acp-oxi-google-ultra`), `registry-kimi-code.svg`, `cursor.svg`,
+`registry-devin.svg` and `opencode.svg`. From `provider-codex`: `codex.svg`.
+From `provider-claude-code`: `claude-code.svg`. The names and logos belong to
+their owners. The pool badge and the Z.ai and NeuralDeep monograms are local
 original geometry, not official logos. The upstream MIT notice is preserved in
 `plugins/oxi-provider-icons/LICENSE`.
