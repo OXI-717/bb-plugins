@@ -8,7 +8,7 @@ import { describeTransportError } from "./transport-diagnostics.js";
 export const cursorQuotaDiagnostic = z.object({
   stage: z.enum(["guard", "route", "exchange", "usage", "commit"]),
   reason: z.enum(["timeout", "rpc_failed", "blocked", "invalid_decision", "unavailable", "policy",
-    "network", "egress", "busy", "stopped", "changed", "superseded", "http", "refused",
+    "network", "egress", "stopped", "changed", "superseded", "http", "refused",
     "missing", "invalid", "expired", "unknown"]),
   retry: z.boolean(),
 }).strict();
@@ -21,7 +21,7 @@ type Reason = CursorQuotaDiagnostic["reason"];
 
 export interface CursorBackground {
   signal: AbortSignal;
-  check(): "busy" | "stopped" | "policy" | undefined;
+  check(): "stopped" | "policy" | undefined;
   guard(): Promise<void>;
   route(beforeSend: (send: () => Promise<Response>) => Promise<Response>): Promise<void>;
   wait(): Promise<void>;

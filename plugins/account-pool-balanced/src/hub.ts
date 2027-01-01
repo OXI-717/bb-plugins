@@ -1242,8 +1242,7 @@ export class AccountPoolHub {
         ...(backgroundCursor && { cursorBackground: {
           signal: stop,
           check: () => stop.aborted || this.options.maintenance?.status().lease ? "stopped"
-            : cursorPolicy() !== policy ? "policy"
-            : (this.inFlightByAccount.get(account.id) ?? 0) > 0 ? "busy" : undefined,
+            : cursorPolicy() !== policy ? "policy" : undefined,
           guard: () => this.assertNetworkAllowed("cursor"),
           route: async admit => {
             const next = await this.acquireRoute(account);
