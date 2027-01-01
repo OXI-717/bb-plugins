@@ -171,6 +171,24 @@ export function createRoleAddressStore(
     serialize<T>(task: () => Promise<T>): Promise<T>;
   },
 ) {
+  // Address by thread id, for `agents.configure`, which cannot wait for storage.
+  let known = new Map<string, string>();
+
+  /** Fill the copy that `knownAddress` reads. Later writes keep it current. */
+  function load(): Promise<void> {
+    return roleStore.serialize(async () => {
+      const { entries } = await readRegistry();
+      known = new Map();
+      for (const [address, { threadId }] of entries) {
+        if (threadId !== null) known.set(threadId, address);
+      }
+    });
+  }
+
+  function knownAddress(threadId: string): string | undefined {
+    return known.get(threadId);
+  }
+
   async function readRegistry(): Promise<Registry> {
     const value = await bb.storage.kv.get<unknown>(ROLE_ADDRESSES_KV_KEY);
     if (value === undefined) return { raw: {}, entries: new Map(), invalid: [] };
@@ -226,6 +244,8 @@ export function createRoleAddressStore(
       throw new RoleAddressError("registry_full", "The role address registry is full.");
     }
     await bb.storage.kv.set(ROLE_ADDRESSES_KV_KEY, next);
+    for (const [threadId, held] of known) if (held === address) known.delete(threadId);
+    if (saved.threadId !== null) known.set(saved.threadId, address);
     return saved;
   }
 
@@ -378,7 +398,7 @@ export function createRoleAddressStore(
     };
   }
 
-  return { set, unset, list, resolve, rebindEnds };
+  return { set, unset, list, resolve, rebindEnds, load, knownAddress };
 }
 
 export type RoleAddressStore = ReturnType<typeof createRoleAddressStore>;
