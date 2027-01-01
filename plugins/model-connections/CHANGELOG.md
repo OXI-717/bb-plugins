@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.1.14
 
 - A **Models** button at the message field opens a list of every provider with its name: a sheet from the bottom on a phone, a window above the field on a computer. BB's own model button stays where it is.
 - The list shows the providers of BB at once. What the machine and the pool say about them comes later: it changes the text of a row and never moves the rows. When the pool does not answer, you can still choose.

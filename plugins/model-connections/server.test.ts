@@ -170,6 +170,14 @@ describe("model connections RPC", () => {
       expect(connections).toHaveLength(ids.length);
       expect(closed).toEqual(expected);
     });
+  it("checks the external route against the project of a new chat", async () => {
+    const f = await setup({ pin: { hostId: "host-one", projectId: "project-one" }, configured: true });
+    f.setPooled(false);
+    for (const [projectId, selectable] of [["project-one", true], ["other", false]] as const) {
+      const result = catalogOutput.parse(await f.harness.behavior.callRpc("catalog", { hostId: "host-one", projectId }));
+      expect(result.connections.find(row => row.id === "codex")).toMatchObject({ group: "pool", selectable });
+    }
+  });
   it("marks the external route unavailable for another machine or a missing credential", async () => {
     for (const [hostId, configured] of [["other", true], ["host-one", false]] as const) {
       const f = await setup({ pin: { hostId, projectId: "project-one" }, configured });

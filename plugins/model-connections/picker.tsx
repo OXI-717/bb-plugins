@@ -108,7 +108,10 @@ export function PickerButton() {
 }
 
 /** What places the rows, and what the machine and the pool say about them. */
-function useArrangement(place: ReturnType<typeof placeOf>) {
+function useArrangement(
+  place: ReturnType<typeof placeOf>,
+  newChatProject: string | null,
+) {
   const rpc = useRpc<typeof contract>();
   const [shown, setShown] = useState<Arrangement | null>(null);
   const [known, setKnown] = useState<Arrangement>(EMPTY_ARRANGEMENT);
@@ -124,7 +127,13 @@ function useArrangement(place: ReturnType<typeof placeOf>) {
       try {
         const answer = await rpc.call(
           "catalog",
-          threadId ? { threadId } : host ? { hostId: host } : {},
+          threadId
+            ? { threadId }
+            : {
+                ...(host ? { hostId: host } : {}),
+                // A connection can belong to one project only.
+                ...(newChatProject ? { projectId: newChatProject } : {}),
+              },
         );
         if (!alive.current) return;
         setCatalog(answer);
@@ -141,7 +150,7 @@ function useArrangement(place: ReturnType<typeof placeOf>) {
         if (alive.current) setCheck("failed");
       }
     },
-    [rpc, threadId],
+    [rpc, threadId, newChatProject],
   );
   useEffect(() => {
     alive.current = true;
@@ -221,7 +230,9 @@ function ModelList() {
   const [openedWith] = useState(() => composer.selection?.providerId ?? null);
   const directory = useProviders();
   const providers: readonly PickerProvider[] = directory.providers;
-  const list = useArrangement(place);
+  const newChatProject =
+    composer.scope.kind === "new-thread" ? composer.scope.projectId : null;
+  const list = useArrangement(place, newChatProject);
   const { shown, known, catalog, check } = list;
   const hostId = list.kept?.hostId ?? catalog?.hostId ?? place.hostId ?? null;
   const environmentId =
@@ -230,7 +241,7 @@ function ModelList() {
     place.environmentId;
   const projectId =
     composer.scope.kind === "new-thread"
-      ? composer.scope.projectId
+      ? newChatProject
       : (list.kept?.projectId ?? catalog?.projectId);
   // Until the machine of this composer is known, its models would come from another one.
   const placed =

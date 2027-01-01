@@ -88,10 +88,10 @@ export default function plugin(bb: BbPluginApi) {
   }
   // By machine: what the pool confirmed last. The list beside the composer starts from it.
   const confirmedGroups = new Map<string, Record<string, Connection["group"]>>();
-  async function catalog(input: z.infer<typeof catalogInput>, targetProject?: string) {
+  async function catalog(input: z.infer<typeof catalogInput>) {
     const signal = AbortSignal.timeout(CATALOG_TIMEOUT_MS);
     try {
-      return await readCatalog(input, targetProject, signal);
+      return await readCatalog(input, signal);
     } catch (error) {
       if (signal.aborted)
         throw Error(copy.ru.server.bbTimeout, { cause: error });
@@ -100,7 +100,6 @@ export default function plugin(bb: BbPluginApi) {
   }
   async function readCatalog(
     input: z.infer<typeof catalogInput>,
-    targetProject: string | undefined,
     signal: AbortSignal,
   ) {
     const thread = input.threadId
@@ -227,7 +226,7 @@ export default function plugin(bb: BbPluginApi) {
     const subscription = poolResult?.remoteSubscription?.state ?? "none";
     const codex = connections.find(row => row.id === "codex");
     if (codex && (remote || !["none", "conflict"].includes(subscription))) {
-      const projectId = thread?.projectId ?? targetProject;
+      const projectId = thread?.projectId ?? input.projectId;
       codex.group = "pool";
       codex.selectable = codex.available &&
         (remote ? remote.configured && remote.pin?.hostId === hostId && (!projectId || remote.pin.projectId === projectId)
@@ -394,7 +393,10 @@ export default function plugin(bb: BbPluginApi) {
       // BB gives a provider in its own server no environment: the choice is only a hint for the agent.
       if (!hostId && !(await bb.sdk.providers.list()).some((p) => p.id === expectedProviderId && isOnServer(p)))
         throw Error(copy.ru.server.chooseMachineEnvironment);
-      const snapshot = await catalog(hostId ? { hostId } : {}, request.projectId);
+      const snapshot = await catalog({
+        ...(hostId ? { hostId } : {}),
+        projectId: request.projectId,
+      });
       const row = snapshot.connections.find((r) => r.id === expectedProviderId);
       requireUsable(row, expectedGroup);
       if (sourceThreadId) {

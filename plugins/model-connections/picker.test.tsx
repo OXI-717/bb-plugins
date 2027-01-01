@@ -218,7 +218,7 @@ describe("the list while the pool is silent", () => {
     let answer!: (value: unknown) => void;
     answers.catalog = () => new Promise((resolve) => (answer = resolve));
     await open();
-    await waitFor(() => expect(calls("catalog")).toEqual([{ hostId: "host-one" }]));
+    await waitFor(() => expect(calls("catalog")).toEqual([{ hostId: "host-one", projectId: "project-one" }]));
     const before = Array.from(document.querySelectorAll("[data-provider]"));
     await act(async () => answer(catalog()));
     expect(Array.from(document.querySelectorAll("[data-provider]"))).toEqual(before);

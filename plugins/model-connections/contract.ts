@@ -36,7 +36,12 @@ export const rowSchema = z.object({
   placement: z.literal("server").optional(),
 });
 export const catalogInput = z
-  .object({ threadId: id.optional(), hostId: id.optional() })
+  .object({
+    threadId: id.optional(),
+    hostId: id.optional(),
+    // The project of a new chat; a started one has its own.
+    projectId: id.optional(),
+  })
   .strict();
 export const catalogOutput = z.object({
   hostId: id,
