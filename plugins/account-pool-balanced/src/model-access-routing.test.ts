@@ -64,8 +64,9 @@ async function setup(provider: PoolProvider = "opencode-go") {
   const call = async (method: Method, input: unknown, caller: Caller = { kind: "client" }) =>
     await handlers[method]!(accountPoolRpcContract[method].input.parse(input), { experimental_caller: caller }) as ModelAccessView;
   const cli = async (...argv: string[]) => await harness.behavior.runCli(argv);
+  let keys = 0;
   const key = async (name: string) => {
-    const output = path.join(dir, `${name}.token`);
+    const output = path.join(dir, `key-${++keys}.token`);
     expect((await cli("client", "add", name, "--output", output)).exitCode).toBe(0);
     return (await readFile(output, "utf8")).trim();
   };
@@ -205,6 +206,9 @@ describe("the owner opens a refused model", () => {
     await f.call("models.grant", { provider: "opencode-go", model: "glm-5.3", threadId: null, client: "external_laptop", hours: 1 });
     expect((await f.send(laptop, "glm-5.3")).status).toBe(200);
     expect(await f.send(other, "glm-5.3")).toMatchObject(CLOSED);
+    // A new key of the same name is another client.
+    expect((await f.cli("client", "revoke", "laptop")).exitCode).toBe(0);
+    expect(await f.send(await f.key("laptop"), "glm-5.3")).toMatchObject(CLOSED);
   });
 
   it("on the page only: no plugin may, and the command shows but does not change", async () => {

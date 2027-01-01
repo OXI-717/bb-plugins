@@ -107,6 +107,15 @@ export class ModelAccess {
     });
   }
 
+  /** A revoked key leaves nothing to a later one of the same name. Written also when nothing is left in memory: an earlier write may have failed. */
+  forgetClient(client: string): Promise<void> {
+    return this.change(async () => {
+      for (const list of [this.grants, this.refusals]) for (const [key, row] of list) if (row.client === client) list.delete(key);
+      this.writeRefusalsSoon();
+      await this.storage.set(GRANTS_KEY, [...this.grants.values()].filter(grant => this.active(grant)));
+    });
+  }
+
   /** Writes what is still only in memory. */
   async close(): Promise<void> {
     if (this.refusalsTimer === undefined) return;

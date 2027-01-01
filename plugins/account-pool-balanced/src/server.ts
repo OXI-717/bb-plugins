@@ -581,7 +581,7 @@ export function createAccountPoolPlugin(
     bb.onDispose(()=>{clearTimeout(legacyTimer);legacyCleanup.abort();return legacyRemoval;});
     const clientUsage = new ClientUsage(db, now);
     const externalClients = new ExternalClients(path.join(secretDir, "external-clients"),
-      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id) });
+      { usage: clientUsage, validateScope: scope => assertClientScopeRoutable(scope, accounts, egress), forgetRoutes: id => egress.forgetClient(id), closeModels: id => modelAccess.forgetClient(id) });
     await externalClients.tokens.initialize();
     bb.onDispose(()=>Promise.all([hubTokens.settled(),externalClients.tokens.settled()]).then(()=>undefined));
     const manualSelection=new ThreadAccountSelection(bb.storage.kv,async id=>(await accounts.list()).some(a=>a.id===id));

@@ -105,6 +105,24 @@ describe("a model opened by the owner", () => {
     expect(access.closed("opencode-go", "glm-5.3", { threadId: "thread-one", client: KEY.client })).toEqual([FLASH]);
   });
 
+  it("is closed with the key it was given to, for good", async () => {
+    const { access, storage, saved } = await limited();
+    for (const caller of [KEY, { threadId: null, client: "external_other" }]) {
+      access.closed("opencode-go", "glm-5.3", caller);
+      access.closed("opencode-go", "mimo-v2.6-pro", caller);
+      await access.grant({ ...pair("glm-5.3", null, caller.client), hours: 24 });
+    }
+    storage.set.mockRejectedValueOnce(Error("disk full"));
+    await expect(access.forgetClient(KEY.client)).rejects.toThrow("disk full");
+    expect(access.closed("opencode-go", "glm-5.3", KEY)).toEqual([FLASH]);
+    // The repeated revocation writes what the first one could not.
+    await access.forgetClient(KEY.client);
+    await access.close();
+    const { access: later } = await start(saved);
+    expect(later.report().grants.map(row => row.client)).toEqual(["external_other"]);
+    expect(later.report().refusals.map(row => row.client)).toEqual(["external_other"]);
+  });
+
   it("can only be one that was refused", async () => {
     const { access } = await limited();
     await expect(access.grant({ ...pair("glm-5.3"), hours: 1 })).rejects.toThrow(/refresh the page/);

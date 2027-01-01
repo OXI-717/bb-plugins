@@ -32,6 +32,8 @@ export class ExternalClients {
     usage?: Pick<ClientUsage, "snapshot" | "forget">;
     /** Frees what is saved for the conversations of a revoked client. */
     forgetRoutes?: (clientId: string) => Promise<void>;
+    /** Closes the models that the owner opened for it: the next key of this name is another client. */
+    closeModels?: (clientId: string) => Promise<void>;
   } = {}) { this.tokens = new HubTokenStore(directory); }
   async add(name: string, outputFile: string, projectId: string | null = null, purpose?: "autopilot", accountScope?:ClientAccountScope) {
     const id = this.id(name);
@@ -54,6 +56,7 @@ export class ExternalClients {
   async revoke(name: string) {
     const id = this.id(name);
     await this.tokens.remove(id);
+    await this.options.closeModels?.(id);
     this.options.usage?.forget(id);
     await this.options.forgetRoutes?.(id);
   }
