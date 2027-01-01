@@ -1,5 +1,5 @@
 // What the model list beside the composer shows and in which order. No React here.
-import { markOf, type Connection } from "./catalog";
+import type { Connection } from "./catalog";
 import type { Copy, DetailCode } from "./copy";
 import { connectionDetail } from "./server-text";
 
@@ -56,9 +56,6 @@ export function stateOf(
     blocked: false,
   };
 }
-
-export const markFor = (provider: PickerProvider): string | null =>
-  markOf(provider.id, provider.logoUrl, provider.icon?.glyph ?? "Bot");
 
 export const sameModel = (
   a: { providerId: string; model: string },

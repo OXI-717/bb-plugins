@@ -320,6 +320,21 @@ describe("model connections RPC", () => {
     await f.harness.behavior.callRpc("catalog", { hostId: "host-one" });
     expect(await groups()).toMatchObject({ codex: "pool" });
   });
+  it("keeps the confirmed groups in storage, where a restart finds them, and writes only a change", async () => {
+    const f = await setup();
+    const set = vi.spyOn(f.bb.storage.kv, "set");
+    const check = () => f.harness.behavior.callRpc("catalog", { hostId: "host-one" });
+    await check();
+    await check();
+    expect(set.mock.calls).toEqual([["groups:host-one", { codex: "pool", pi: "local" }]]);
+    f.setPooled(false);
+    await check();
+    expect(set).toHaveBeenCalledTimes(2);
+    await f.bb.storage.kv.set("groups:host-one", { codex: "pool" });
+    expect(await f.harness.behavior.callRpc("picker", { hostId: "host-one" })).toMatchObject({ groups: { codex: "pool" } });
+    await f.bb.storage.kv.set("groups:host-one", { codex: "other" });
+    expect(await f.harness.behavior.callRpc("picker", { hostId: "host-one" })).toMatchObject({ groups: null });
+  });
   it("hides and restores without waiting for the pool, and only what the machine has", async () => {
     const f = await setup();
     f.harness.sdk.stub("plugins.callRpc", () => new Promise(() => {}));

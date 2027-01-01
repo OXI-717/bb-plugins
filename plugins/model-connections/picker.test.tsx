@@ -158,6 +158,15 @@ describe("the button at the message field", () => {
     expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
     expect(screen.getByText("Hidden · 1")).toBeTruthy();
   });
+  it("keeps a press beside the buttons from the message field, which would close the list", async () => {
+    const field = vi.fn();
+    render(<form onMouseDown={field}><ModelPopup /></form>);
+    await waitFor(() => expect(providerRow("codex")).not.toBeNull());
+    for (const target of [screen.getByText("All providers"), screen.getByRole("status"), providerRow("codex")])
+      // The browser still handles it: it selects text and moves the focus.
+      expect(fireEvent.mouseDown(target)).toBe(true);
+    expect(field).not.toHaveBeenCalled();
+  });
   it("closes on Escape and walks through the rows with the arrows", async () => {
     await open();
     const shown = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as never);
@@ -335,6 +344,88 @@ describe("the search", () => {
     type("zzz");
     expect(screen.getByText("Nothing found")).toBeTruthy();
     expect(host.models).toHaveBeenCalledTimes(3);
+  });
+  it("searches the lists of the machine and asks for this very chat when a provider is opened", async () => {
+    inThread();
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    const places = () => host.models.mock.calls.map(([args]) => [args.providerId, args.hostId, args.environmentId]);
+    const late: (() => void)[] = [];
+    host.models.mockImplementation(({ providerId, environmentId }: { providerId: string; environmentId?: string }) =>
+      environmentId
+        ? new Promise((resolve) => late.push(() => resolve({ modelLoadError: null, models: [{ model: "own", displayName: "Codex own" }] })))
+        : Promise.resolve(modelsOf(providerId)));
+    type("two");
+    await waitFor(() => expect(places()).toHaveLength(3));
+    expect(places().every(([, hostId, environmentId]) => hostId === "host-one" && environmentId === undefined)).toBe(true);
+    type("");
+    fireEvent.click(providerRow("codex"));
+    await waitFor(() => expect(places().at(-1)).toEqual(["codex", undefined, "environment-one"]));
+    // The list of the machine stays on screen until the answer for the chat comes.
+    expect(screen.getByRole("button", { name: /^Codex Two/ })).toBeTruthy();
+    await act(async () => late[0]!());
+    expect(screen.queryByRole("button", { name: /^Codex Two/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Codex own/ })).toBeTruthy();
+    type("own");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
+    expect(places()).toHaveLength(4);
+  });
+  it("shows the list of the machine while an opened provider answers for the chat", async () => {
+    inThread();
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    const own: ((answer: unknown) => void)[] = [];
+    let machine: () => Promise<unknown> = async () => modelsOf("codex");
+    host.models.mockImplementation(({ environmentId }: { environmentId?: string }) =>
+      environmentId ? new Promise((resolve) => own.push(resolve)) : machine());
+    fireEvent.click(providerRow("codex"));
+    expect(await screen.findByRole("button", { name: /^Codex Two/ })).toBeTruthy();
+    await act(async () => own[0]!({ modelLoadError: null, models: [{ model: "own", displayName: "Codex own" }] }));
+    expect(screen.queryByRole("button", { name: /^Codex Two/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Codex own/ })).toBeTruthy();
+    // A refusal of the machine says nothing while the chat still has to answer.
+    fireEvent.click(screen.getByRole("button", { name: "Back to providers" }));
+    machine = async () => { throw Error("down"); };
+    fireEvent.click(providerRow("claude-code"));
+    await act(async () => {});
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => own[1]!(modelsOf("claude-code")));
+    expect(screen.getByRole("button", { name: /^Claude Code Two/ })).toBeTruthy();
+    expect(host.models).toHaveBeenCalledTimes(4);
+  });
+  it("keeps the failure of an opened provider when a search finds no models on the machine either", async () => {
+    host.models.mockImplementation(async ({ projectId }: { projectId?: string }) =>
+      projectId ? Promise.reject(Error("down")) : { modelLoadError: null, models: [] });
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    fireEvent.click(providerRow("codex"));
+    await screen.findByRole("alert");
+    type("two");
+    await waitFor(() => expect(host.models).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText(/^Searching models/)).toBeNull();
+    type("");
+    fireEvent.click(providerRow("codex"));
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+  it.each(["the machine first", "the chat first"])("reports a failure for the chat when the machine has no models: %s", async (first) => {
+    inThread();
+    await open();
+    await waitFor(() => expect(providerRow("codex").textContent).toContain("Via pool"));
+    const answers: { own?: () => void; machine?: () => void } = {};
+    host.models.mockImplementation(({ environmentId }: { environmentId?: string }) =>
+      new Promise((resolve, reject) => {
+        if (environmentId) answers.own = () => reject(Error("down"));
+        else answers.machine = () => resolve({ modelLoadError: null, models: [] });
+      }));
+    fireEvent.click(providerRow("codex"));
+    const [now, later] = first === "the machine first" ? [answers.machine, answers.own] : [answers.own, answers.machine];
+    await act(async () => now!());
+    expect(screen.queryByText("The provider has no available models")).toBeNull();
+    await act(async () => later!());
+    expect(screen.getByRole("alert")).toBeTruthy();
+    host.models.mockImplementation(async () => modelsOf("codex"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: /^Codex Two/ })).toBeTruthy();
   });
   it("asks for nothing more once the search is cleared", async () => {
     await open();

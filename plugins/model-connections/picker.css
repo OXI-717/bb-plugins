@@ -27,6 +27,7 @@
   overflow: hidden;
   overflow-wrap: anywhere;
   font-size: 0.85rem;
+  outline: none;
 }
 .mc-picker * {
   box-sizing: border-box;
