@@ -85,8 +85,8 @@ account reservation nor a new quota API for other providers.
 ## Collecting usage during active requests
 
 Starting with Pooler 0.4.39, Codex usage reads may run while the same account is
-serving inference. The Codex adapter opts into this capability; other providers
-retain their busy-account refusal. Concurrent usage checks coalesce into the
+serving inference. The Codex adapter opts into this capability, and since 0.4.208
+the Cursor adapter does too; other providers retain their busy-account refusal. Concurrent usage checks coalesce into the
 existing per-account single flight. Usage and inference share the existing OAuth
 refresh lock, persisted refresh-token ownership and network policy checks; this
 does not create an independent token refresh owner or bypass authentication.

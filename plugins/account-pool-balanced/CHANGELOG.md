@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.208
+
+**Prepared for the way newer versions of BB look for the pool.** From the 0.52.2 preview on, `bb harness` no longer calls `account-pool.v1.route`. It looks for the service `account-pool/route`, which BB accepts only from a plugin written for its new API. Without it the rows **Claude through Account Pooler** and **ChatGPT through Account Pooler** are missing. Pooler now answers a small companion plugin, `account-pool-route`, that provides this service.
+
+- The companion passes on the id of the plugin that asked, as BB stated it. The key, the project, VPN Guard, limits and the journal stay those of that plugin, for example `plugin-bb--harness`. The companion has no access of its own and gets no key.
+- No other plugin, page, command or agent can ask in the name of a plugin.
+- BB 0.52.1 and older go on with `account-pool.v1.route` and need no companion.
+
+**The quota of a Cursor account is now read while the account works.** A check that met a running request was given up and shown as an error, and an account with much work kept old numbers for long. The check only reads, uses the same token and the same lock on it as the requests, and the Cursor client asks the same question while it works. Codex accounts have been read this way since 0.4.39.
+
+- The interval between checks has not changed. A manual refresh of a busy Cursor account works too. Other providers wait for the end of the request, as before.
+
 ## 0.4.207
 
 **A chat with a reminder for later now makes room for one that waits.** When all places of an Antigravity account are taken, Pooler asks an idle chat to stop its process. BB counts a message for later among the messages that wait, so a chat that had set itself a reminder kept its place all the time until then, and others left the queue without one. Such a message no longer counts until a minute before it is due. The reminder starts the chat again, with its history.

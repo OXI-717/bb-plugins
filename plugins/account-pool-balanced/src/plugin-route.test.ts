@@ -7,7 +7,7 @@ import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountSchema, statusReportSchema, type ProviderReadiness } from "./contracts.js";
 import { adminJournalPageSchema } from "./admin-journal.js";
-import { pluginRouteContract, pluginRouteMethod, pluginRouteSchema } from "./plugin-route.js";
+import { forwardedRouteContract, forwardedRouteMethod, pluginRouteContract, pluginRouteMethod, pluginRouteSchema, ROUTE_BRIDGE_ID } from "./plugin-route.js";
 import { createAccountPoolPlugin, type AccountPoolPluginOptions } from "./server.js";
 import { HubTokenStore } from "./store.js";
 import { vpnProof } from "./vpn-test-fixture.js";
@@ -143,6 +143,55 @@ describe("who may ask for a route", () => {
     expect((await f.routed()).token).not.toBe(first.token);
     // Harness keeps a key for ten minutes, and so long the replaced one goes on.
     expect((await f.claude(first)).status).toBe(200);
+  });
+});
+
+describe("a question that the route plugin passes on", () => {
+  const by = (pluginId: string, kind = "plugin") => ({ experimental_caller: { kind, pluginId } });
+  const BRIDGE = by(ROUTE_BRIDGE_ID);
+
+  it("gets the key of the plugin that asked, the same as without the route plugin", async () => {
+    const f = await pool();
+    const forward = async (plugin: string) => pluginRouteSchema.parse(await f.handlers[forwardedRouteMethod]!({ api: "anthropic-messages", plugin }, BRIDGE));
+    const direct = await f.routed();
+    expect(await forward("bb--harness")).toEqual(direct);
+    expect(await forward("other")).not.toEqual(direct);
+    const clients = (await f.runCli(["status", "--json"])).stdout;
+    expect(clients).toContain("plugin-bb--harness");
+    expect(clients).not.toContain(`plugin-${ROUTE_BRIDGE_ID}`);
+    expect((await f.claude(direct)).status).toBe(200);
+  });
+
+  it("keeps the project of the plugin that asked", async () => {
+    const f = await pool();
+    const forward = (plugin: string) => f.handlers[forwardedRouteMethod]!({ api: "anthropic-messages", plugin }, BRIDGE);
+    await f.callRpc("account.setProjects", { accountId: f.accounts[0]!.id, projects: only("project-one") });
+    await f.runCli(["client", "project", "bb--harness", "--project", "project-one"]);
+    expect(await forward("bb--harness")).toMatchObject({ kind: "routed" });
+    expect(await forward("other")).toEqual({ kind: "unavailable" });
+  });
+
+  it("is taken from no one else, and never for a person or for the route plugin itself", async () => {
+    const f = await pool();
+    const ask = (plugin: string, context?: unknown) => f.handlers[forwardedRouteMethod]!({ api: "anthropic-messages", plugin }, context);
+    for (const context of [undefined, HARNESS, by("other"), by(ROUTE_BRIDGE_ID, "client")])
+      await expect(ask("bb--harness", context)).rejects.toMatchObject({ code: "forbidden" });
+    for (const plugin of ["bb", ROUTE_BRIDGE_ID]) await expect(ask(plugin, BRIDGE)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(ask("../host-one", BRIDGE)).rejects.toMatchObject({ code: "invalid" });
+    // BB checks the input by these forms: a name in the method for everyone is an error and not left out of account.
+    expect(pluginRouteContract[pluginRouteMethod].input.safeParse({ api: "anthropic-messages", plugin: "bb--harness" }).success).toBe(false);
+    expect((await f.status()).hosts.map(host => host.hostId)).toEqual([]);
+    // Other plugins do not find this method by its name.
+    expect(f.published[forwardedRouteMethod]).toBeUndefined();
+  });
+});
+
+describe("the route plugin itself", () => {
+  it("has no access of its own, with and without the method for everyone", async () => {
+    const f = await pool(), bridge = { experimental_caller: { kind: "plugin", pluginId: ROUTE_BRIDGE_ID } };
+    await expect(f.ask("anthropic-messages", bridge)).rejects.toMatchObject({ code: "forbidden" });
+    expect(forwardedRouteContract[forwardedRouteMethod].input.safeParse({ api: "anthropic-messages" }).success).toBe(false);
+    expect((await f.status()).hosts.map(host => host.hostId)).not.toContain(`plugin-${ROUTE_BRIDGE_ID}`);
   });
 });
 

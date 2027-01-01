@@ -5,15 +5,31 @@ import { pluginIdOf, pluginPrincipal, ROUTED_APIS, type RoutedApi, type RoutedPr
 /** BB plugins find the pool by this name, whatever the plugin that answers is called. */
 export const pluginRouteMethod = "account-pool.v1.route";
 
+/**
+ * Newer versions of BB look for the pool by a service, which only a plugin of the new API can provide. The plugin
+ * `account-pool-route` provides it and passes each question on with the id that BB gave it of the plugin that asked.
+ */
+export const forwardedRouteMethod = "account-pool-balanced.v1.forwardedRoute";
+export const ROUTE_BRIDGE_ID = "account-pool-route";
+
 export const pluginRouteSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("routed"), baseUrl: z.string().url(), token: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("unavailable") }).strict(),
 ]);
 export type PluginRoute = z.infer<typeof pluginRouteSchema>;
 
+const routedApiSchema = z.enum(Object.keys(ROUTED_APIS) as [RoutedApi, ...RoutedApi[]]);
+
+export const forwardedRouteContract = defineRpcContract({
+  [forwardedRouteMethod]: {
+    input: z.object({ api: routedApiSchema, plugin: z.string().min(1).max(120) }).strict(),
+    output: pluginRouteSchema,
+  },
+});
+
 export const pluginRouteContract = defineRpcContract({
   [pluginRouteMethod]: {
-    input: z.object({ api: z.enum(Object.keys(ROUTED_APIS) as [RoutedApi, ...RoutedApi[]]) }).strict(),
+    input: z.object({ api: routedApiSchema }).strict(),
     output: pluginRouteSchema,
     experimental_description:
       "A route through Account Pooler for a plugin that calls a model API from inside the bb server. anthropic-messages is served at <baseUrl>/v1/messages by the Claude accounts, openai-codex-responses at <baseUrl>/responses (HTTP, no WebSocket) by the Codex accounts. Routed gives the base URL and a bearer token of the calling plugin; the pool picks the account for each request and signs it. Unavailable means that routing is off for these accounts, the network is not allowed, or none can serve. Only plugins may call it.",
@@ -54,21 +70,47 @@ function callingPlugin(context: unknown): string {
   const caller = (context as { experimental_caller?: { kind?: unknown; pluginId?: unknown } } | undefined)?.experimental_caller;
   if (caller?.kind !== "plugin" || typeof caller.pluginId !== "string")
     throw new RouteRefused("forbidden", "Only a plugin can ask Account Pooler for a route.");
-  const principal = pluginPrincipal(caller.pluginId);
+  return caller.pluginId;
+}
+
+function principalOf(pluginId: string): string {
+  const principal = pluginPrincipal(pluginId);
   if (principal === null) throw new RouteRefused("invalid", "Account Pooler cannot route a plugin with this id.");
   return principal;
 }
 
+/** The route plugin has no access of its own: it has to say who asked. */
+function askingPlugin(context: unknown): string {
+  const plugin = callingPlugin(context);
+  if (plugin === ROUTE_BRIDGE_ID)
+    throw new RouteRefused("forbidden", "The route plugin of Account Pooler gets no route for itself.");
+  return principalOf(plugin);
+}
+
+/** The key, the project and the rules are those of the plugin that asked, never those of the bridge. */
+function forwardedPlugin(context: unknown, plugin: string): string {
+  if (callingPlugin(context) !== ROUTE_BRIDGE_ID)
+    throw new RouteRefused("forbidden", "Only the route plugin of Account Pooler can ask for another plugin.");
+  // BB names a person, the CLI or an agent "bb".
+  if (plugin === "bb" || plugin === ROUTE_BRIDGE_ID)
+    throw new RouteRefused("forbidden", "Only a plugin can ask Account Pooler for a route.");
+  return principalOf(plugin);
+}
+
 export function registerPluginRoute(bb: Pick<BbPluginApi, "rpc">, source: PluginRouteSource): void {
+  const route = async (api: RoutedApi, principal: string): Promise<PluginRoute> => {
+    const provider = ROUTED_APIS[api];
+    if (!await source.canServe(provider, principal)) return { kind: "unavailable" };
+    return { kind: "routed", baseUrl: source.baseUrl(provider), token: await source.tokenFor(principal) };
+  };
   bb.rpc.register(pluginRouteContract, {
-    async [pluginRouteMethod]({ api }: { api: RoutedApi }, context?: unknown): Promise<PluginRoute> {
-      const principal = callingPlugin(context);
-      const provider = ROUTED_APIS[api];
-      if (!await source.canServe(provider, principal)) return { kind: "unavailable" };
-      return { kind: "routed", baseUrl: source.baseUrl(provider), token: await source.tokenFor(principal) };
-    },
+    [pluginRouteMethod]: async ({ api }: { api: RoutedApi }, context?: unknown) => route(api, askingPlugin(context)),
   }, {
     experimental_discoverable: true,
     experimental_description: "Account Pooler routes for plugins that call the model API of a provider from inside the bb server.",
+  });
+  bb.rpc.register(forwardedRouteContract, {
+    [forwardedRouteMethod]: async ({ api, plugin }: { api: RoutedApi; plugin: string }, context?: unknown) =>
+      route(api, forwardedPlugin(context, plugin)),
   });
 }
