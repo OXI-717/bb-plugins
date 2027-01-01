@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## 0.1.5
 
 - Every provider behind the account pool carries the same "P" badge in the lower right corner: Antigravity, Z.ai, Kimi, OpenCode Go, NeuralDeep, Cursor and Devin. It replaces the two dots on Cursor and Devin and the arrow on OpenCode Go, and stays readable at 14 px. The Antigravity provider of the pool no longer looks like the one built into BB.
 - New setting "Extra icons": one line per provider with its id, one or two letters or a ready mark, and the word `pool` if it goes through the pool. It works for any provider id, also for `codex` and `claude-code`, and can replace an icon of this plugin. Nothing is added by default.
