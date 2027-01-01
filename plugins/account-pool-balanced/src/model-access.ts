@@ -79,6 +79,9 @@ export class ModelAccess {
       if (JSON.stringify(this.open.get(provider) ?? []) !== JSON.stringify(expected))
         throw Error("Список моделей изменился, обновите страницу / The list of models changed; refresh the page.");
       const next = new Map(this.open), list = [...new Set(models.map(model => bareModel(provider, model)))];
+      // `codex/` is an id by its form, but names no model. Saved, it could not be read at the next start.
+      if (list.some(model => !MODEL_ID.test(model)))
+        throw Error(`После ${provider}/ нужно название модели / The name of a model must follow ${provider}/.`);
       if (list.length) next.set(provider, list); else next.delete(provider);
       await this.storage.set(OPEN_KEY, Object.fromEntries(next));
       this.open = next;

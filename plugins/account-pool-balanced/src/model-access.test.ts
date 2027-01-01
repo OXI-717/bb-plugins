@@ -65,6 +65,14 @@ describe("the list of models without approval", () => {
     expect(access.report().providers).toEqual([{ provider: "opencode-go", models: [FLASH] }]);
   });
 
+  it("does not save the name of a provider without a model, which could not be read at the next start", async () => {
+    const { access, saved } = await limited();
+    for (const model of ["opencode-go/", "opencode-go//x"])
+      await expect(access.setOpen({ provider: "opencode-go", models: [FLASH, model], expected: [FLASH] }), model).rejects.toThrow(/must follow opencode-go/);
+    const { access: later } = await start(saved);
+    expect(later.report().providers).toEqual([{ provider: "opencode-go", models: [FLASH] }]);
+  });
+
   it("does not start with a damaged list: that would open everything", async () => {
     await expect(start(new Map([["open-models:v1", { "opencode-go": "all" }]]))).rejects.toThrow();
   });
