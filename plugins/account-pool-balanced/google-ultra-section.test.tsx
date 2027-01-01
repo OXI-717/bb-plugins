@@ -107,7 +107,7 @@ it("signs in and shows the result without a reload", async () => {
   await dialog.findByText("Вход выполнен");
   expect(rpc.submit).toHaveBeenCalledWith({ hostId: "host_one", loginId: ID, pasted: ADDRESS });
   expect(dialog.getByText("someone@gmail.com · Подключён до T7")).toBeTruthy();
-  expect(dialog.getByText("В новом чате разрешённого проекта выберите «OXI · Google AI Ultra».")).toBeTruthy();
+  expect(dialog.getByText("В новом чате разрешённого проекта выберите «Google AI Ultra · Direct».")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(ui.queryByRole("dialog")).toBeNull());
   expect(ui.getByRole("status").textContent).toBe("Подключён до T7");
@@ -182,7 +182,7 @@ it("allows and forbids projects one by one", async () => {
 });
 
 it("tells the next step only when it leads somewhere", async () => {
-  const step = "В новом чате разрешённого проекта выберите «OXI · Google AI Ultra».";
+  const step = "В новом чате разрешённого проекта выберите «Google AI Ultra · Direct».";
   for (const [info, shown] of [[signedIn(), true], [{ ...signedIn(), projects: [] }, false], [signedIn("someone@gmail.com", 8 * DAY), false],
     [{ login: null, projects: ["proj_a"] }, false], [{ ...signedIn(), projects: null }, false]] as const) {
     const { ui } = setup(info as GoogleUltraInfo);

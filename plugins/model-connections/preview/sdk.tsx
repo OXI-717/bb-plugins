@@ -14,6 +14,7 @@ const providers: CatalogProvider[] = [
   ["acp-opencode-zai", "Z.ai"],
   ["acp-opencode-go", "OpenCode Go"],
   ["acp-opencode-neuraldeep", "NeuralDeep"],
+  ["acp-agy", "Antigravity"],
   ["acp-oxi-devin-pool", "Devin"],
   ["pi", "Pi"],
   ["acp-grok", "Grok Build"],
@@ -47,6 +48,7 @@ const snapshot = () => ({
       ["claude-code", "ready"],
       ["codex", "ready"],
       ["acp-cursor", "ready"],
+      ["acp-agy", "ready"],
       ["pi", "not_installed"],
       ["acp-grok", "unauthenticated"],
     ]),
@@ -59,6 +61,7 @@ const snapshot = () => ({
         zai: true,
         "opencode-go": true,
         neuraldeep: true,
+        agy: true,
         devin: true,
       },
       accounts: ["codex", "cursor", "kimi", "zai", "opencode-go", "neuraldeep", "devin"].map(
