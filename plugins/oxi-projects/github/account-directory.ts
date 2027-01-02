@@ -36,6 +36,10 @@ async function readCredential(directory: string, account: string): Promise<strin
   }
 }
 
+export const tokenRequest = (account: string) => ['auth', 'token', '--hostname', 'github.com', '--user', account];
+export const isTokenRequest = (args: readonly string[]) =>
+  args.length === 6 && args.slice(0, 5).join(' ') === 'auth token --hostname github.com --user';
+
 /**
  * The directory bounds which host logins the project connections can use. `cliFallback` is the
  * administrator's permission to go beyond it; without it an account that has no file is an error.
@@ -44,7 +48,7 @@ export function accountDirectoryRunner(
   base: Runner, directory: () => Promise<string>, cliFallback: () => Promise<boolean> = async () => false,
 ): Runner {
   return async (args, env, timeout, options) => {
-    if (args.length !== 6 || args.slice(0, 5).join(' ') !== 'auth token --hostname github.com --user') {
+    if (!isTokenRequest(args)) {
       return base(args, env, timeout, options);
     }
     const root = await directory();
@@ -56,7 +60,9 @@ export function accountDirectoryRunner(
       if (await cliFallback() === true) return base(args, env, timeout, options);
       throw Error(copy.ru.server.noCredentialFile(account));
     }
-    const identity = await base(['api', 'user', '--jq', '.login'], {...env, GH_TOKEN: value}, 15000, {retryRead: false});
+    // GitHub has just rejected this very value; the caller reports that answer.
+    if (value === options?.rejected) return value;
+    const identity = await base(['api', 'user', '--jq', '.login'], {...env, GH_TOKEN: value}, 15000, {retryRead: false, signal: options?.signal});
     if (identity.trim().toLowerCase() !== account.toLowerCase()) throw Error('GitHub account identity mismatch.');
     return value;
   };

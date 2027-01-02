@@ -56,6 +56,12 @@ credentials without switching the globally active account. BB can find standard
 Homebrew CLI installations when its desktop PATH is minimal. `GH_PATH` can select
 an explicit executable. A `.gh-account` file does not select the plugin account.
 
+Projects reads GitHub from the BB process and keeps the login that `gh` returned in
+memory for up to ten minutes; it asks `gh` again when GitHub answers 401. Changes
+run through `gh`. Reads use a proxy when BB runs with `--use-env-proxy`; with
+`HTTPS_PROXY` set but without that option they run through `gh`, which finds the
+proxy itself.
+
 Tracker credentials stay in server-side BB storage. Do not put them into thread
 messages or ordinary JSON settings. Jira supports site URL plus optional cloud ID
 for scoped API tokens. Project connections do not automatically create BB projects.

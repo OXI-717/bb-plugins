@@ -7,7 +7,18 @@ import { resolveGhPath, invalidateGhPath } from "../sources/github";
 import {copy} from "../copy";
 import {cliFailureKind,GithubCliError,isRetryableGithubRead} from './cli-failure';
 import {setTimeout as delay} from 'node:timers/promises';
-type RunnerOptions={retryRead?:boolean};
+import {untilAborted} from './abort';
+import {tokenRequest} from './account-directory';
+import {githubRead} from './http';
+export type RunnerOptions={
+  retryRead?:boolean;
+  /** Replaces the runner's own signal, so it must also abort when that one does. */
+  signal?:AbortSignal;
+  /** For a login: accept a remembered one only when it is younger than this. */
+  maxAge?:number;
+  /** For a login: the token GitHub has just answered with 401. */
+  rejected?:string;
+};
 export type Runner = (
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -74,8 +85,9 @@ export async function readRepositoryPages(
  }
 }
 export const makeRunner =
-  (signal?: AbortSignal): Runner =>
+  (ownSignal?: AbortSignal): Runner =>
   async (args, env, timeout = 30_000,options={}) => {
+    const signal=options.signal??ownSignal;
     const deadline=Date.now()+timeout;
     const stage=args[0]==='auth'?copy.ru.server.stageAuth:args[0]==='api'?copy.ru.server.stageApi:copy.ru.server.stageCommand;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -147,19 +159,31 @@ export async function accounts(runner = run) {
     ),
   ];
 }
-export async function accountClient(account: string, runner = run) {
+export async function accountClient(account: string, runner = run, options?: RunnerOptions) {
   login.parse(account);
   const env = cleanEnv();
-  const token = (
-    await runner(
-      ["auth", "token", "--hostname", "github.com", "--user", account],
-      env,
-    )
-  ).trim();
+  const signIn = async (extra?: RunnerOptions) =>
+    (await runner(tokenRequest(account), env, undefined, {...options, ...extra})).trim();
+  let token = await signIn();
   if (!token) throw Error(copy.ru.server.noToken(account));
-  // Tokens remain inside this request's subprocess environment; never persist or return them.
-  return (args: string[], timeout?: number,options?:RunnerOptions) =>
-    runner(args, { ...env, GH_TOKEN: token }, timeout,options);
+  // Tokens stay in memory: in a request header or a subprocess environment; never persist or return them.
+  return async (args: string[], timeout = 30_000, options?: RunnerOptions) => {
+    const deadline = Date.now() + timeout;
+    // Reads run side by side, and another one may replace the login while this one waits.
+    const used = token;
+    try {
+      return await runner(args, { ...env, GH_TOKEN: used }, timeout, options);
+    } catch (error) {
+      // The remembered login may have been replaced since. Only reads are repeated, and only with a new one.
+      if (!(error instanceof GithubCliError) || error.kind !== 'authentication' || !githubRead(args)) throw error;
+      const wait = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+      const next = await untilAborted(signIn({rejected: used}), wait).catch(() => used);
+      const remaining = deadline - Date.now();
+      if (!next || next === used || remaining <= 0) throw error;
+      token = next;
+      return runner(args, { ...env, GH_TOKEN: next }, remaining, options);
+    }
+  };
 }
 export function selectedRepositories(
   project: Project,

@@ -57,6 +57,8 @@ export interface FakeServer {
     ctx?: Record<string, unknown>
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   store: ReturnType<typeof createWorkItemStore>;
+  /** Aborts the sync service the way BB does and waits for it to finish. */
+  stopSync(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -156,6 +158,10 @@ export async function startServer(options: {
     }
   ) as FakeServer['rpc'];
   const store = createWorkItemStore(bb);
+  const stopSync = async () => {
+    service.controller.abort();
+    await service.done.catch(() => undefined);
+  };
   return {
     rpc,
     cli: (argv: string[], ctx: Record<string, unknown> = {}) =>
@@ -165,9 +171,9 @@ export async function startServer(options: {
         stderr: string;
       }>,
     store,
+    stopSync,
     async dispose() {
-      service.controller.abort();
-      await service.done.catch(() => undefined);
+      await stopSync();
       await harness.dispose();
     }
   };
